@@ -448,9 +448,16 @@ class _EditorScreenState extends State<EditorScreen>
     });
   }
 
+  /// Persists what is on screen. Returns false when it could not: the editor
+  /// stays dirty, so the text is kept and the next edit (or close) tries again.
   Future<bool> _save() async {
     _saveTimer?.cancel();
-    if (_stored == null) return true;
+    // A sync can remove the document while it is open. Writing it back would
+    // revive a deletion made elsewhere, and there is nothing to write to.
+    if (_stored == null) {
+      _dirty.value = false;
+      return true;
+    }
     // Snapshot exactly what is being persisted, before the await.
     final savedContent = _contentController.text;
     final savedTitle = _titleController.text;
@@ -478,18 +485,21 @@ class _EditorScreenState extends State<EditorScreen>
       }
       return true;
     } catch (error) {
-      debugPrint('sepia: could not save document: $error');
-      if (mounted && !_reportedSaveFailure) {
-        setState(() => _reportedSaveFailure = true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(context.l10n.documentSaveFailed),
-            action: SnackBarAction(
-              label: context.l10n.saveAppearance,
-              onPressed: _save,
+      debugPrint('sepia: saving the document failed: $error');
+      if (mounted) {
+        _dirty.value = true;
+        if (!_reportedSaveFailure) {
+          setState(() => _reportedSaveFailure = true);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(context.l10n.saveFailed),
+              action: SnackBarAction(
+                label: context.l10n.saveAppearance,
+                onPressed: _save,
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
       return false;
     }
@@ -914,7 +924,7 @@ class _EditorScreenState extends State<EditorScreen>
                 child: _reportedSaveFailure
                     ? IconButton(
                         key: const ValueKey('save-failed'),
-                        tooltip: context.l10n.documentSaveFailed,
+                        tooltip: context.l10n.saveFailed,
                         icon: const Icon(Icons.error_outline_rounded),
                         onPressed: _save,
                       )

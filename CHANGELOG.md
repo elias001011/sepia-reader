@@ -7,18 +7,21 @@
 - Mostra a apresentação da biblioteca no primeiro uso e permite reativá-la em qualquer layout. A busca fica disponível na mesma posição e os menus de criar e importar usam o painel padrão.
 - Reduz o carregamento inicial da web com fontes de leitura sob demanda, mostra o progresso de abertura e prepara a prévia Markdown depois da transição do editor.
 - Evita abrir o mesmo editor duas vezes, dispensa gravações ao mover o cursor, preserva o rascunho se a gravação falhar e mantém a configuração de sincronização ao migrar de versões antigas.
-- Compacta os painéis, os cartões da biblioteca e o player no desktop. Substitui sombras pesadas por bordas discretas e mantém os textos de apoio na área rolável dos painéis.
+- Reduz as margens internas dos painéis e compacta os cartões da biblioteca e o player no desktop. Substitui sombras pesadas por bordas discretas e mantém os textos de apoio na área rolável dos painéis.
 - Evita que os controles de reprodução interrompam a inicialização dos modelos. Cancelar a preparação interrompe o pedido de voz, e uma falha ao parar o áudio já não impede a liberação dos recursos.
 
 ## 2.6.0 — 2026-11-16
 
 - Padroniza todas as janelas em um único componente, o mesmo painel dos marcadores: criação e renomeação de pastas e documentos, exclusão, mover para, seleção de cor, tema, idioma, fonte, paleta de leitura, voz, provedor remoto, formato, layout e capítulos de edição. Não sobram `AlertDialog`, `showDialog`, `PopupMenuButton` nem `DropdownButton` no app.
-- Centraliza os painéis em janelas largas (limite de 480 px), mantém a apresentação inferior no celular e passa a crescer acima do teclado em vez de esconder os campos atrás dele.
+- Painéis em largura total na base da janela, com cantos arredondados e barra de arrastar maior, como no Musify; só o conteúdo tem limite (880 px), então em telas largas e em paisagem não sobra uma coluna estreita no meio. Passa a crescer acima do teclado em vez de esconder os campos atrás dele.
 - Fecha painéis com Esc no desktop e mantém as ações alcançáveis em janelas baixas e com texto ampliado.
 - Corrige o seletor de cor: um valor hexadecimal inválido agora bloqueia o botão de aplicar em vez de aplicar a cor anterior sem avisar.
 - Formulários de nome passam a ser donos do próprio controller, liberado junto com a janela.
 - Tema, idioma, fonte, paleta, voz, provedor, formato, layout e menus de ações passam a abrir o painel em vez de listas suspensas e menus flutuantes.
 - Liga as regras de análise exigidas na revisão (`unused_import` e `dead_code` como erro, `always_declare_return_types`, `avoid_print`, `cancel_subscriptions`, `prefer_const_constructors`), formata os arquivos fora do padrão e passa a verificar formatação, cobertura e dependências desatualizadas no CI.
+- Guarda uma cópia e avisa quando a biblioteca salva no aparelho não pode ser lida, em vez de recriá-la em silêncio por cima do conteúdo.
+- Editor: não falha mais ao salvar um documento apagado pela sincronização, e mostra um aviso (mantendo o texto aberto) quando a escrita falha.
+- Configurações: o botão Salvar ignora um segundo toque enquanto o primeiro termina.
 - Adiciona `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` e modelo de pull request.
 
 ## 2.5.9 — 2026-10-27

@@ -440,12 +440,6 @@ abstract class AppLocalizations {
   /// **'Displays the welcome card on the library home screen in every layout.'**
   String get showLibraryIntroHint;
 
-  /// No description provided for @documentSaveFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Couldn\'t save the document. Your text is still in the editor. Try saving again.'**
-  String get documentSaveFailed;
-
   /// No description provided for @searchHint.
   ///
   /// In en, this message translates to:
@@ -1045,6 +1039,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Erase from server'**
   String get syncWipeFromServer;
+
+  /// No description provided for @saveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The document could not be saved. Your text is still open here.'**
+  String get saveFailed;
+
+  /// No description provided for @libraryUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'The library saved on this device could not be read. A copy of it was kept and the library was recreated.'**
+  String get libraryUnreadable;
 
   /// No description provided for @syncWipeFailed.
   ///

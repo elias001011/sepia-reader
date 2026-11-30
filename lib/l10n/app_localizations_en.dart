@@ -188,10 +188,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Displays the welcome card on the library home screen in every layout.';
 
   @override
-  String get documentSaveFailed =>
-      'Couldn\'t save the document. Your text is still in the editor. Try saving again.';
-
-  @override
   String get searchHint => 'Search by title or content…';
 
   @override
@@ -581,6 +577,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get syncWipeFromServer => 'Erase from server';
+
+  @override
+  String get saveFailed =>
+      'The document could not be saved. Your text is still open here.';
+
+  @override
+  String get libraryUnreadable =>
+      'The library saved on this device could not be read. A copy of it was kept and the library was recreated.';
 
   @override
   String get syncWipeFailed =>

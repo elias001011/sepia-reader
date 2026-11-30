@@ -188,10 +188,6 @@ class AppLocalizationsPt extends AppLocalizations {
       'Exibe o cartão de boas-vindas na tela inicial, em todos os layouts.';
 
   @override
-  String get documentSaveFailed =>
-      'Não foi possível salvar. O texto ainda está no editor. Tente salvar novamente.';
-
-  @override
   String get searchHint => 'Buscar por título ou conteúdo…';
 
   @override
@@ -583,6 +579,14 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get syncWipeFromServer => 'Apagar do servidor';
+
+  @override
+  String get saveFailed =>
+      'Não foi possível salvar o documento. O texto continua aberto aqui.';
+
+  @override
+  String get libraryUnreadable =>
+      'Não foi possível ler a biblioteca salva neste aparelho. Uma cópia dela foi guardada e a biblioteca foi recriada.';
 
   @override
   String get syncWipeFailed =>
