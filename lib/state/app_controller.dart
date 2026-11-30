@@ -9,6 +9,7 @@ import '../models/folder_import.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
 import '../models/syncable.dart';
+import '../services/bundled_reader_fonts.dart';
 import '../services/document_kind.dart';
 import '../services/custom_fonts.dart';
 import '../services/storage_service.dart';
@@ -49,6 +50,7 @@ class AppController extends ChangeNotifier {
   final List<LibraryFolder> _folders = [];
   final List<ReadingBookmark> _bookmarks = [];
   AppSettings _settings = const AppSettings();
+  bool _firstLibraryIntro = false;
   Future<SyncRunResult>? _syncInFlight;
 
   List<LibraryDocument>? _visibleDocuments;
@@ -67,6 +69,7 @@ class AppController extends ChangeNotifier {
   }
 
   AppSettings get settings => _settings;
+  bool get firstLibraryIntro => _firstLibraryIntro;
 
   List<LibraryFolder> get folders {
     final cached = _visibleFolders;
@@ -103,9 +106,11 @@ class AppController extends ChangeNotifier {
     // until they completed or timed out.
     _settings = await _storage.loadLocalSettings();
     await CustomFonts.load(selectedFamily: _settings.readerFont);
+    await _loadReaderFont();
     _folders.addAll(await _storage.loadLocalFolders());
     _documents.addAll(await _storage.loadLocalDocuments());
     _bookmarks.addAll(await _storage.loadLocalBookmarks());
+    _firstLibraryIntro = await _storage.claimFirstLibraryIntro();
     _observeMutationTimes();
     // "Empty" means no *live* documents: a library whose documents were all
     // deleted should still get the welcome document back.
@@ -633,6 +638,9 @@ class AppController extends ChangeNotifier {
     // holds: without it, the next load let a stale server copy overwrite the
     // edit, and appearance settings appeared to reset themselves on upgrade.
     final stamped = settings.copyWith(settingsUpdatedAt: _nextMutationTime());
+    if (settings.showLibraryIntro != _settings.showLibraryIntro) {
+      _firstLibraryIntro = false;
+    }
     _settings = stamped;
     // Persist the sync preferences locally *before* saving, so that turning
     // sync off takes effect immediately (this very save must not be pushed)
@@ -753,7 +761,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> _loadReaderFont() async {
     try {
-      await CustomFonts.ensureLoaded(_settings.readerFont);
+      final family = _settings.readerFont;
+      await CustomFonts.ensureLoaded(family);
+      await BundledReaderFonts.ensureLoaded(family);
     } catch (error) {
       debugPrint('sepia: could not load selected local font: $error');
     }

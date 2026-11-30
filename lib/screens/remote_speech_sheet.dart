@@ -249,12 +249,18 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
   @override
   Widget build(BuildContext context) => SheetScaffold(
     title: context.l10n.remoteTitle,
-    description: context.l10n.remotePrivacy,
     footer: FilledButton(
       onPressed: _ready && !_busy ? _save : null,
       child: Text(context.l10n.apply),
     ),
     children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          context.l10n.remotePrivacy,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ),
       if (!_ready && _error == null)
         const Center(child: CircularProgressIndicator()),
       if (_ready) ...[

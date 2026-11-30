@@ -31,33 +31,6 @@ import 'listen_sheet.dart';
 import 'reader_settings_sheet.dart';
 import 'speech_settings_sheet.dart';
 
-int _countWords(Iterable<String> parts) {
-  var words = 0;
-  var inWord = false;
-  for (final part in parts) {
-    for (final unit in part.codeUnits) {
-      final whitespace =
-          unit <= 0x20 ||
-          unit == 0x85 ||
-          unit == 0xA0 ||
-          unit == 0x1680 ||
-          (unit >= 0x2000 && unit <= 0x200A) ||
-          unit == 0x2028 ||
-          unit == 0x2029 ||
-          unit == 0x202F ||
-          unit == 0x205F ||
-          unit == 0x3000;
-      if (whitespace) {
-        inWord = false;
-      } else if (!inWord) {
-        words++;
-        inWord = true;
-      }
-    }
-  }
-  return words;
-}
-
 String _joinEditorSections(List<String> parts) => parts.join();
 
 /// Inserts a block construct with a blank line on each occupied side. `---`
@@ -107,6 +80,8 @@ class _EditorScreenState extends State<EditorScreen>
     with WidgetsBindingObserver {
   late final TextEditingController _contentController;
   late final TextEditingController _titleController;
+  late String _observedContent;
+  late String _observedTitle;
   final UndoHistoryController _undoController = UndoHistoryController();
   final ItemScrollController _itemScrollController = ItemScrollController();
   final ItemPositionsListener _itemPositionsListener =
@@ -138,6 +113,11 @@ class _EditorScreenState extends State<EditorScreen>
   /// frame. Only the chrome listens to this now.
   final ValueNotifier<bool> _readerControls = ValueNotifier(true);
   bool _showPreview = false;
+  bool _previewReady = !kIsWeb;
+  Animation<double>? _openingAnimation;
+  late String _untitled;
+  bool _reportedSaveFailure = false;
+  bool _closing = false;
   String? _activeBookmarkPopupId;
 
   /// The document title is a plain label until it is tapped.
@@ -213,17 +193,20 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   void initState() {
     super.initState();
-    final document = _stored!;
-    _configureSections(document.content, index: 0);
-    // When sectioning is on and produced slices, the document is sectionable
-    // by definition — no need for _isSectionable to scan it a second time.
-    _sectionable = _sectioned || _isSectionable(document.content);
-    _contentController = TextEditingController(
-      text: _sectionText(document.content),
-    )..addListener(_onChanged);
-    _titleController = TextEditingController(text: document.title)
+    final document = _stored;
+    final content = document?.content ?? '';
+    final sections = content.length >= sectionedEditingThreshold
+        ? editableSectionsOf(content)
+        : const <EditableSection>[];
+    _sectionable = sections.length >= 2;
+    _configureSections(content, index: 0, sections: sections);
+    _contentController = TextEditingController(text: _sectionText(content))
+      ..addListener(_onChanged);
+    _titleController = TextEditingController(text: document?.title)
       ..addListener(_onTitleChanged);
-    _previewContent = ValueNotifier(_sectionText(document.content));
+    _observedContent = _contentController.text;
+    _observedTitle = _titleController.text;
+    _previewContent = ValueNotifier(_contentController.text);
     _stats.value = _currentStats();
     _titleFocus.addListener(() {
       if (!_titleFocus.hasFocus && _editingTitle && mounted) {
@@ -232,6 +215,26 @@ class _EditorScreenState extends State<EditorScreen>
     });
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_refresh);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _untitled = context.l10n.untitled;
+    if (_previewReady || _openingAnimation != null) return;
+    final opening = ModalRoute.of(context)?.animation;
+    if (opening == null || opening.isCompleted) {
+      _previewReady = true;
+    } else {
+      _openingAnimation = opening..addStatusListener(_onOpeningStatus);
+    }
+  }
+
+  void _onOpeningStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _openingAnimation?.removeStatusListener(_onOpeningStatus);
+    _openingAnimation = null;
+    setState(() => _previewReady = true);
   }
 
   @override
@@ -246,6 +249,7 @@ class _EditorScreenState extends State<EditorScreen>
 
   @override
   void dispose() {
+    _openingAnimation?.removeStatusListener(_onOpeningStatus);
     unawaited(_updateWakeLock(resumed: false));
     _saveTimer?.cancel();
     _statsTimer?.cancel();
@@ -267,10 +271,9 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   ({int words, int minutes}) _currentStats() {
-    final words = _sectioned
-        ? _outsideSectionWords + _countWords([_contentController.text])
-        : _countWords([_contentController.text]);
-    return (words: words, minutes: words == 0 ? 0 : (words / 220).ceil());
+    final words =
+        _outsideSectionWords + countDocumentWords(_contentController.text);
+    return (words: words, minutes: (words / 220).ceil());
   }
 
   void _refresh() {
@@ -279,6 +282,9 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _onChanged() {
+    final text = _contentController.text;
+    if (text == _observedContent) return;
+    _observedContent = text;
     if (_programmaticTextChange) return;
     // No setState here: rebuilding the whole editor on every keystroke made
     // large documents crawl (a full document copy, two regex passes over the
@@ -301,6 +307,9 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _onTitleChanged() {
+    final title = _titleController.text;
+    if (title == _observedTitle) return;
+    _observedTitle = title;
     _dirty.value = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _save);
@@ -316,7 +325,7 @@ class _EditorScreenState extends State<EditorScreen>
     final document = _stored!;
     return document.copyWith(
       title: _titleController.text.trim().isEmpty
-          ? context.l10n.untitled
+          ? _untitled
           : _titleController.text.trim(),
       content: _fullContent,
     );
@@ -339,7 +348,11 @@ class _EditorScreenState extends State<EditorScreen>
 
   /// Decides whether [content] is edited whole or in slices, and selects
   /// which slice. Does not touch the text field — callers set that up.
-  void _configureSections(String content, {required int index}) {
+  void _configureSections(
+    String content, {
+    required int index,
+    List<EditableSection>? sections,
+  }) {
     final needsSectioning =
         widget.controller.settings.sectionedEditing &&
         content.length >= sectionedEditingThreshold;
@@ -352,7 +365,7 @@ class _EditorScreenState extends State<EditorScreen>
       _outsideSectionWords = 0;
       return;
     }
-    final sections = editableSectionsOf(content);
+    sections ??= editableSectionsOf(content);
     if (sections.length < 2) {
       _sectioned = false;
       _editSections = const [];
@@ -372,7 +385,7 @@ class _EditorScreenState extends State<EditorScreen>
     // prefix and suffix every 400 ms made sectioned editing scan the entire
     // book despite keeping only one chapter in EditableText.
     _outsideSectionWords =
-        _countWords([_sectionPrefix]) + _countWords([_sectionSuffix]);
+        countDocumentWords(_sectionPrefix) + countDocumentWords(_sectionSuffix);
   }
 
   String _sectionText(String content) {
@@ -385,8 +398,9 @@ class _EditorScreenState extends State<EditorScreen>
   /// and loads [index]. Re-slicing rather than reusing the old offsets is
   /// what keeps the boundaries right after an edit changed the length.
   Future<void> _openSection(int index) async {
-    if (_dirty.value) await _save();
-    final content = _stored?.content ?? _fullContent;
+    if (_dirty.value && !await _save()) return;
+    final content = _stored?.content;
+    if (!mounted || content == null) return;
     setState(() {
       _configureSections(content, index: index);
       final text = _sectionText(content);
@@ -408,8 +422,9 @@ class _EditorScreenState extends State<EditorScreen>
   /// opens whole from now on — is [_toggleChapterSeparator]'s job; this only
   /// reshapes the field, and is always reached through it.
   Future<void> _editWholeDocument() async {
-    if (_dirty.value) await _save();
-    final content = _stored?.content ?? _fullContent;
+    if (_dirty.value && !await _save()) return;
+    final content = _stored?.content;
+    if (!mounted || content == null) return;
     setState(() {
       _sectioned = false;
       _editSections = const [];
@@ -430,21 +445,20 @@ class _EditorScreenState extends State<EditorScreen>
     });
   }
 
-  Future<void> _save() async {
+  Future<bool> _save() async {
     _saveTimer?.cancel();
+    if (_stored == null) return true;
     // Snapshot exactly what is being persisted, before the await.
     final savedContent = _contentController.text;
     final savedTitle = _titleController.text;
     final persistedTitle = savedTitle.trim().isEmpty
-        ? context.l10n.untitled
+        ? _untitled
         : savedTitle.trim();
-    final document = _stored!;
     final prefix = _sectionPrefix;
     final suffix = _sectionSuffix;
     final wasSectioned = _sectioned;
     final operation = _saveQueue.then(
       (_) => _persistSnapshot(
-        document: document,
         title: persistedTitle,
         rawTitle: savedTitle,
         sectionContent: savedContent,
@@ -454,11 +468,31 @@ class _EditorScreenState extends State<EditorScreen>
       ),
     );
     _saveQueue = operation.then<void>((_) {}, onError: (_, _) {});
-    await operation;
+    try {
+      await operation;
+      if (mounted && _reportedSaveFailure) {
+        setState(() => _reportedSaveFailure = false);
+      }
+      return true;
+    } catch (error) {
+      debugPrint('sepia: could not save document: $error');
+      if (mounted && !_reportedSaveFailure) {
+        setState(() => _reportedSaveFailure = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(context.l10n.documentSaveFailed),
+            action: SnackBarAction(
+              label: context.l10n.saveAppearance,
+              onPressed: _save,
+            ),
+          ),
+        );
+      }
+      return false;
+    }
   }
 
   Future<void> _persistSnapshot({
-    required LibraryDocument document,
     required String title,
     required String rawTitle,
     required String sectionContent,
@@ -473,9 +507,11 @@ class _EditorScreenState extends State<EditorScreen>
     final fullLength = prefix.length + sectionContent.length + suffix.length;
     final fullContent = !wasSectioned
         ? sectionContent
-        : fullLength >= 256 * 1024
+        : !kIsWeb && fullLength >= 256 * 1024
         ? await compute(_joinEditorSections, sectionParts)
         : _joinEditorSections(sectionParts);
+    final document = _stored;
+    if (document == null) return;
     final draft = document.copyWith(title: title, content: fullContent);
     await widget.controller.updateDocument(draft, notify: false);
     // The write above is what mattered; if the editor was torn down during it
@@ -830,9 +866,25 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   Widget build(BuildContext context) {
     if (_stored == null) {
-      return Scaffold(body: Center(child: Text(context.l10n.documentNotFound)));
+      return Scaffold(
+        appBar: AppBar(),
+        body: Center(child: Text(context.l10n.documentNotFound)),
+      );
     }
-    if (_readingMode) return _readerOnly(context);
+    return ValueListenableBuilder<bool>(
+      valueListenable: _dirty,
+      child: _readingMode ? _readerOnly(context) : _editorScaffold(context),
+      builder: (context, dirty, child) => PopScope(
+        canPop: !dirty,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_close());
+        },
+        child: child!,
+      ),
+    );
+  }
+
+  Widget _editorScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -847,7 +899,14 @@ class _EditorScreenState extends State<EditorScreen>
               valueListenable: _dirty,
               builder: (context, dirty, _) => AnimatedSwitcher(
                 duration: const Duration(milliseconds: 180),
-                child: dirty
+                child: _reportedSaveFailure
+                    ? IconButton(
+                        key: const ValueKey('save-failed'),
+                        tooltip: context.l10n.documentSaveFailed,
+                        icon: const Icon(Icons.error_outline_rounded),
+                        onPressed: _save,
+                      )
+                    : dirty
                     ? const Padding(
                         key: ValueKey('saving'),
                         padding: EdgeInsets.symmetric(horizontal: 8),
@@ -1180,13 +1239,15 @@ class _EditorScreenState extends State<EditorScreen>
 
   // Renders from the debounced text so a live preview does not re-parse the
   // whole markdown document on every keystroke.
-  Widget _preview(BuildContext context) => ValueListenableBuilder<String>(
-    valueListenable: _previewContent,
-    builder: (context, content, _) => DocumentView(
-      document: _stored!.copyWith(content: content),
-      settings: widget.controller.settings,
-    ),
-  );
+  Widget _preview(BuildContext context) => !_previewReady
+      ? const Center(child: CircularProgressIndicator.adaptive())
+      : ValueListenableBuilder<String>(
+          valueListenable: _previewContent,
+          builder: (context, content, _) => DocumentView(
+            document: _stored!.copyWith(content: content),
+            settings: widget.controller.settings,
+          ),
+        );
 
   Widget _mobileTabs(BuildContext context) => Container(
     width: double.infinity,
@@ -1891,13 +1952,22 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Future<void> _close() async {
-    unawaited(_tts?.release());
-    if (_dirty.value) await _save();
-    if (mounted) Navigator.pop(context);
+    if (_closing || ModalRoute.of(context)?.isCurrent != true) return;
+    _closing = true;
+    try {
+      if (_dirty.value && !await _save()) return;
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        unawaited(_tts?.release());
+        Navigator.pop(context);
+      }
+    } finally {
+      _closing = false;
+    }
   }
 
   Future<void> _export() async {
-    if (_dirty.value) await _save();
+    if (_dirty.value && !await _save()) return;
+    if (!mounted || _stored == null) return;
     try {
       final outcome = await exportDocument(_draft);
       if (mounted && outcome == ExportOutcome.saved) {
@@ -1918,7 +1988,8 @@ class _EditorScreenState extends State<EditorScreen>
   /// that skipped the save would rebuild the field from whatever was on
   /// disk before this keystroke, dropping it.
   Future<void> _toggleChapterSeparator() async {
-    if (_dirty.value) await _save();
+    if (_dirty.value && !await _save()) return;
+    if (!mounted || _stored == null) return;
     final newValue = !widget.controller.settings.sectionedEditing;
     await widget.controller.updateSettings(
       widget.controller.settings.copyWith(sectionedEditing: newValue),

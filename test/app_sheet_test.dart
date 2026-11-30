@@ -222,4 +222,72 @@ void main() {
     expect(find.byType(SheetScaffold), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('opções sem ícone ou amostra começam no início do seletor', (
+    tester,
+  ) async {
+    var value = 'en';
+    await _openSheet(
+      tester,
+      size: const Size(320, 700),
+      textScale: 2,
+      builder: (_) => SheetScaffold(
+        title: 'Configurações',
+        children: [
+          StatefulBuilder(
+            builder: (context, setState) => SheetChoiceField<String>(
+              label: 'Idioma',
+              value: value,
+              choices: const [
+                SheetChoice(value: 'en', label: 'English'),
+                SheetChoice(
+                  value: 'system',
+                  label: 'Sistema',
+                  icon: Icons.language_rounded,
+                ),
+                SheetChoice(
+                  value: 'sample',
+                  label: 'Cor',
+                  color: Colors.blue,
+                  swatchTextColor: Colors.white,
+                ),
+              ],
+              onChanged: (next) => setState(() => value = next),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    double fieldStart() {
+      final decorator = tester.widget<InputDecorator>(
+        find.byType(InputDecorator),
+      );
+      return tester.getTopLeft(find.byWidget(decorator.child!)).dx;
+    }
+
+    final english = find.text('English');
+    expect(tester.getTopLeft(english).dx, fieldStart());
+
+    await tester.tap(english);
+    await tester.pumpAndSettle();
+
+    for (final label in ['English', 'Sistema', 'Cor']) {
+      final tile = find.widgetWithText(ListTile, label);
+      final title = find.descendant(of: tile, matching: find.text(label));
+      final inset = tester.getTopLeft(title).dx - tester.getTopLeft(tile).dx;
+      expect(inset, label == 'English' ? 0 : greaterThan(0), reason: label);
+    }
+    expect(tester.widget<Text>(find.text('Aa')).style?.color, Colors.white);
+    expect(tester.widget<Text>(find.text('Cor')).style?.color, isNull);
+
+    await tester.tap(find.widgetWithText(ListTile, 'Sistema'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getTopLeft(find.text('Sistema')).dx,
+      greaterThan(fieldStart()),
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

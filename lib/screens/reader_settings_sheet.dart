@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../services/bundled_reader_fonts.dart';
 import '../services/custom_fonts.dart';
 
 import '../l10n/l10n.dart';
@@ -190,9 +191,12 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                   label: font == 'Sistema' ? context.l10n.systemFont : font,
                   // Each name is drawn in its own face, so the list is a set
                   // of specimens rather than just labels.
-                  textStyle: font == 'Sistema'
-                      ? null
-                      : TextStyle(fontFamily: font),
+                  textStyle:
+                      font != 'Sistema' &&
+                          (BundledReaderFonts.isAvailable(font) ||
+                              CustomFonts.families.contains(font))
+                      ? TextStyle(fontFamily: font)
+                      : null,
                 ),
             ],
             onChanged: _selectFont,
@@ -345,6 +349,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     if (font == null) return;
     try {
       await CustomFonts.ensureLoaded(font);
+      await BundledReaderFonts.ensureLoaded(font);
       if (!mounted) return;
       setState(() => _draft = _draft.copyWith(readerFont: font));
     } catch (_) {
@@ -393,7 +398,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
             value: i,
             label: presets[i].label,
             color: presets[i].bg,
-            textStyle: TextStyle(color: presets[i].text, fontSize: 12),
+            swatchTextColor: presets[i].text,
           ),
       ],
       onChanged: (index) {

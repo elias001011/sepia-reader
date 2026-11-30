@@ -4,10 +4,8 @@ import 'sheet_scaffold.dart';
 
 /// One row of a choice sheet.
 ///
-/// A plain icon covers the usual case; [color] and [textStyle] exist because
-/// the reading palette wants a colour sample and the font list wants the font
-/// itself, and both belong in the leading slot rather than as a special case
-/// somewhere else.
+/// [icon] and [color] add a leading visual. [swatchTextColor] adds example
+/// text to a colour swatch. [textStyle] styles the option label.
 class SheetChoice<T> {
   const SheetChoice({
     required this.value,
@@ -15,6 +13,7 @@ class SheetChoice<T> {
     this.subtitle,
     this.icon,
     this.color,
+    this.swatchTextColor,
     this.textStyle,
   });
 
@@ -23,6 +22,7 @@ class SheetChoice<T> {
   final String? subtitle;
   final IconData? icon;
   final Color? color;
+  final Color? swatchTextColor;
   final TextStyle? textStyle;
 }
 
@@ -47,7 +47,7 @@ Future<T?> showSheetChoices<T>({
         final selected = choice.value == value;
         return ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: _ChoiceLeading(choice: choice, selected: selected),
+          leading: _choiceLeading(context, choice, selected: selected),
           title: Text(choice.label, style: choice.textStyle),
           subtitle: choice.subtitle == null ? null : Text(choice.subtitle!),
           trailing: selected ? const Icon(Icons.check_rounded) : null,
@@ -59,39 +59,42 @@ Future<T?> showSheetChoices<T>({
   );
 }
 
-class _ChoiceLeading extends StatelessWidget {
-  const _ChoiceLeading({required this.choice, required this.selected});
-
-  final SheetChoice<dynamic> choice;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = choice.color;
-    if (color != null) {
-      return Container(
-        width: 30,
-        height: 30,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: selected
-                ? Theme.of(context).colorScheme.primary
-                : Theme.of(context).colorScheme.outlineVariant,
-            width: selected ? 2 : 1,
-          ),
+Widget? _choiceLeading<T>(
+  BuildContext context,
+  SheetChoice<T> choice, {
+  bool selected = false,
+}) {
+  final color = choice.color;
+  if (color != null) {
+    final scheme = Theme.of(context).colorScheme;
+    final swatchTextColor = choice.swatchTextColor;
+    return Container(
+      width: 30,
+      height: 30,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+          width: selected ? 2 : 1,
         ),
-        child: choice.textStyle == null
-            ? null
-            : Text('Aa', style: choice.textStyle),
-      );
-    }
-    final icon = choice.icon;
-    if (icon == null) return const SizedBox(width: 30);
-    return Icon(icon);
+      ),
+      child: swatchTextColor == null
+          ? null
+          : ExcludeSemantics(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Aa',
+                  style: TextStyle(color: swatchTextColor, fontSize: 12),
+                ),
+              ),
+            ),
+    );
   }
+  final icon = choice.icon;
+  return icon == null ? null : Icon(icon);
 }
 
 /// A form field that shows the current choice and opens the same panel as
@@ -123,6 +126,7 @@ class SheetChoiceField<T> extends StatelessWidget {
         break;
       }
     }
+    final leading = selected == null ? null : _choiceLeading(context, selected);
     return Semantics(
       button: enabled,
       child: InkWell(
@@ -148,10 +152,7 @@ class SheetChoiceField<T> extends StatelessWidget {
           isEmpty: selected == null,
           child: Row(
             children: [
-              if (selected != null) ...[
-                _ChoiceLeading(choice: selected, selected: false),
-                const SizedBox(width: 10),
-              ],
+              if (leading != null) ...[leading, const SizedBox(width: 10)],
               Expanded(
                 child: Text(
                   selected?.label ?? '',

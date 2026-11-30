@@ -419,7 +419,7 @@ abstract class AppLocalizations {
   /// No description provided for @libraryHero.
   ///
   /// In en, this message translates to:
-  /// **'Your library,\nat your pace.'**
+  /// **'Your library, at your pace.'**
   String get libraryHero;
 
   /// No description provided for @libraryHeroDescription.
@@ -427,6 +427,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Read without noise. Write without leaving.'**
   String get libraryHeroDescription;
+
+  /// No description provided for @showLibraryIntro.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the library introduction'**
+  String get showLibraryIntro;
+
+  /// No description provided for @showLibraryIntroHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Displays the welcome card on the library home screen in every layout.'**
+  String get showLibraryIntroHint;
+
+  /// No description provided for @documentSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the document. Your text is still in the editor. Try saving again.'**
+  String get documentSaveFailed;
 
   /// No description provided for @searchHint.
   ///
