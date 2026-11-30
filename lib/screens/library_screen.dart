@@ -25,6 +25,10 @@ import '../widgets/voice_download_banner.dart';
 import 'editor_screen.dart';
 import 'settings_sheet.dart';
 
+const _libraryMaxWidth = 1180.0;
+const _libraryGutter = 16.0;
+const _libraryCardGap = 12.0;
+
 /// Searches multi-megabyte documents without lowercasing and retaining a
 /// second copy of the whole library. On native platforms [compute] runs this
 /// scan on a worker isolate, so a content query never executes in build/layout.
@@ -375,12 +379,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           child: SizedBox(height: headerSpace + 8),
                         ),
                         SliverPadding(
-                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: _libraryGutter,
+                          ),
                           sliver: SliverToBoxAdapter(
                             child: Center(
                               child: ConstrainedBox(
                                 constraints: const BoxConstraints(
-                                  maxWidth: 1180,
+                                  maxWidth: _libraryMaxWidth,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -390,10 +396,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                         context,
                                         dismissible: !settings.showLibraryIntro,
                                       ),
-                                      const SizedBox(height: 16),
+                                      const SizedBox(height: 12),
                                     ],
                                     _searchField(context),
-                                    const SizedBox(height: 16),
+                                    const SizedBox(height: 12),
                                     _sectionHeader(
                                       context,
                                       documentCount: documents.length,
@@ -436,8 +442,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: grid.columns,
                                         mainAxisExtent: grid.mainAxisExtent,
-                                        crossAxisSpacing: 16,
-                                        mainAxisSpacing: 16,
+                                        crossAxisSpacing: _libraryCardGap,
+                                        mainAxisSpacing: _libraryCardGap,
                                       ),
                                   delegate: SliverChildBuilderDelegate(
                                     (context, index) => _libraryCard(
@@ -682,12 +688,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
             color: scheme.surface.withValues(alpha: .94),
             border: Border.all(color: scheme.primary, width: 3),
             borderRadius: BorderRadius.circular(28),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: .2),
-                blurRadius: 28,
-              ),
-            ],
           ),
           child: Center(
             child: Padding(
@@ -765,10 +765,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 _selecting ? _selectionBar(context) : _topBar(context),
                 if (_currentFolderId != null && !_selecting)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+                    padding: const EdgeInsets.fromLTRB(
+                      _libraryGutter,
+                      6,
+                      _libraryGutter,
+                      0,
+                    ),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1180),
+                        constraints: const BoxConstraints(
+                          maxWidth: _libraryMaxWidth,
+                        ),
                         child: SizedBox(
                           width: double.infinity,
                           child: _breadcrumbs(context),
@@ -778,7 +785,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1180),
+                    constraints: const BoxConstraints(
+                      maxWidth: _libraryMaxWidth,
+                    ),
                     child: VoiceDownloadBanner(
                       downloads: widget.controller.voiceDownloads,
                     ),
@@ -789,7 +798,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1180),
+                        constraints: const BoxConstraints(
+                          maxWidth: _libraryMaxWidth,
+                        ),
                         child: UpdateCard(
                           update: update,
                           onDismiss: () => setState(() => _update = null),
@@ -800,7 +811,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 if (_isImportingFolder || _isImportingFiles)
                   Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1180),
+                      constraints: const BoxConstraints(
+                        maxWidth: _libraryMaxWidth,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                         child: ClipRRect(
@@ -828,7 +841,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1180),
+          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
           child: Container(
             padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
             decoration: BoxDecoration(
@@ -1078,7 +1091,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     double width,
   ) {
-    final side = width > 1220 ? (width - 1180) / 2 : 20.0;
+    final side = width > _libraryMaxWidth + 2 * _libraryGutter
+        ? (width - _libraryMaxWidth) / 2
+        : _libraryGutter;
     final contentWidth = width - side * 2;
     final layout = widget.controller.settings.libraryLayout;
     final columns = layout == 'list'
@@ -1092,10 +1107,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
         : 1;
     final textScaler = MediaQuery.textScalerOf(context);
     final mainAxisExtent = layout == 'list'
-        ? 36 + textScaler.scale(40)
+        ? 22 + textScaler.scale(40)
         : layout == 'grid'
         ? 96 + textScaler.scale(28)
-        : 238 +
+        : 224 +
               (textScaler.scale(160) - 160)
                   .clamp(0.0, double.infinity)
                   .toDouble();
@@ -1117,7 +1132,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // last folders, so the files start in the row that holds them.
     final rows = folderCount ~/ grid.columns;
     final sectionTop = files
-        ? gridTop + rows * (grid.mainAxisExtent + 16)
+        ? gridTop + rows * (grid.mainAxisExtent + _libraryCardGap)
         : gridTop;
     // Leave room for the floating header, as the spacer above the grid does.
     final headerSpace = _headerHeight > 0
@@ -1174,7 +1189,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1180),
+          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             decoration: BoxDecoration(
@@ -1827,7 +1842,7 @@ class _FolderCard extends StatelessWidget {
         onTap: selecting ? onToggleSelect : onOpen,
         onLongPress: onToggleSelect,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1857,7 +1872,7 @@ class _FolderCard extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
               Text(
                 folder.name,
                 maxLines: 2,
@@ -1872,7 +1887,7 @@ class _FolderCard extends StatelessWidget {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Icon(
@@ -1953,7 +1968,7 @@ class _DocumentCard extends StatelessWidget {
         onTap: selecting ? onToggleSelect : onOpen,
         onLongPress: onToggleSelect,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

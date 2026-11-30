@@ -1196,6 +1196,12 @@ abstract class AppLocalizations {
   /// **'Looking for voices…'**
   String get ttsLoadingVoices;
 
+  /// No description provided for @ttsPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the voice…'**
+  String get ttsPreparing;
+
   /// No description provided for @ttsListen.
   ///
   /// In en, this message translates to:

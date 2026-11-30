@@ -7,6 +7,8 @@
 - Mostra a apresentação da biblioteca no primeiro uso e permite reativá-la em qualquer layout. A busca fica disponível na mesma posição e os menus de criar e importar usam o painel padrão.
 - Reduz o carregamento inicial da web com fontes de leitura sob demanda, mostra o progresso de abertura e prepara a prévia Markdown depois da transição do editor.
 - Evita abrir o mesmo editor duas vezes, dispensa gravações ao mover o cursor, preserva o rascunho se a gravação falhar e mantém a configuração de sincronização ao migrar de versões antigas.
+- Compacta os painéis, os cartões da biblioteca e o player no desktop. Substitui sombras pesadas por bordas discretas e mantém os textos de apoio na área rolável dos painéis.
+- Evita que os controles de reprodução interrompam a inicialização dos modelos. Cancelar a preparação interrompe o pedido de voz, e uma falha ao parar o áudio já não impede a liberação dos recursos.
 
 ## 2.6.0 — 2026-11-16
 

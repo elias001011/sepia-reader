@@ -342,6 +342,7 @@
   "ttsPreviewText": "Esta é a voz que vai ler seus documentos.",
   "ttsNoVoices": "Nenhuma voz encontrada neste aparelho.",
   "ttsLoadingVoices": "Procurando vozes…",
+  "ttsPreparing": "Preparando a voz…",
   "ttsListen": "Ouvir",
   "ttsChooseChapter": "Ouvir a partir de",
   "ttsWholeDocument": "Ler o documento inteiro",

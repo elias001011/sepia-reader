@@ -694,6 +694,9 @@ class AppLocalizationsPt extends AppLocalizations {
   String get ttsLoadingVoices => 'Procurando vozes…';
 
   @override
+  String get ttsPreparing => 'Preparando a voz…';
+
+  @override
   String get ttsListen => 'Ouvir';
 
   @override

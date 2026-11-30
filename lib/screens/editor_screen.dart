@@ -178,7 +178,10 @@ class _EditorScreenState extends State<EditorScreen>
   /// it, not the controller listener, decides what the user is told — so a
   /// neural failure that is about to be papered over by the system-voice
   /// fallback is not flashed on screen first.
-  bool _listenStarting = false;
+  LibraryDocument? _listenStartingFor;
+  bool get _listenStarting =>
+      _listenStartingFor != null &&
+      identical(_listenStartingFor, _readerSourceSnapshot);
 
   /// `.html` is shown as a rendered preview by default, with the source one
   /// tap away. The conversion is memoised because it walks the whole file.
@@ -665,6 +668,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Future<void> _openListenSheet() async {
+    if (_listenStarting) return;
     final document = _readerDocument;
     final sections = sectionsOf(document);
     final here = _topVisibleChunk?.index;
@@ -685,35 +689,43 @@ class _EditorScreenState extends State<EditorScreen>
     LibraryDocument document,
     DocumentSection section,
   ) async {
+    final session = _readerSourceSnapshot;
+    if (session == null || _listenStarting) return;
     final settings = widget.controller.settings;
     // While this runs, _startListening owns error reporting: the controller
     // listener must not pop the neural error it is about to swallow by
     // falling back to the system voice. Mid-chapter failures, which arrive
     // after this returns, are the listener's to surface.
-    _listenStarting = true;
+    _listenStartingFor = session;
     try {
       await _ensureEngine();
+      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
       // One rebuild, to put the player bar's listener into the tree. Every
       // update after this comes through the listener instead.
-      if (mounted) setState(() {});
+      setState(() {});
+      final controller = _tts!;
 
-      Future<void> run() => _speech.start(
-        document: document,
-        section: section,
-        voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
-        rate: settings.ttsRate,
-        pitch: settings.ttsPitch,
-      );
+      Future<TtsStartResult> run() async {
+        final result = await controller.start(
+          document: document,
+          section: section,
+          voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
+          rate: settings.ttsRate,
+          pitch: settings.ttsPitch,
+        );
+        return result == TtsStartResult.playing && controller.error != null
+            ? TtsStartResult.failed
+            : result;
+      }
 
-      await run();
-      if (!mounted) return;
-      var controller = _tts!;
+      var result = await run();
+      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
 
       // A neural voice depends on a downloaded model, native inference and the
       // device's audio output — three things that can be missing or broken in
       // ways this app cannot fix. Silence is the wrong answer to "read this to
       // me"; falling back to the platform voice and saying so is not.
-      if (controller.error != null && _engineKey != 'system') {
+      if (result == TtsStartResult.failed && _engineKey != 'system') {
         debugPrint(
           'sepia: speech engine failed, falling back: ${controller.error}',
         );
@@ -721,27 +733,27 @@ class _EditorScreenState extends State<EditorScreen>
         await controller.useEngine(
           SystemTtsEngine(preferredLanguage: _preferredLanguage(settings)),
         );
-        await run();
-        if (!mounted) return;
-        controller = _tts!;
-        if (controller.error == null) {
+        if (!mounted || !identical(_readerSourceSnapshot, session)) return;
+        result = await run();
+        if (!mounted || !identical(_readerSourceSnapshot, session)) return;
+        if (result == TtsStartResult.playing) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(context.l10n.ttsFellBackToSystem)),
           );
         }
       }
 
-      if (controller.error != null) {
+      if (result == TtsStartResult.failed) {
         _surfaceTtsError();
-      } else if (controller.pieceCount == 0) {
+      } else if (result == TtsStartResult.empty) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(context.l10n.ttsNothingToRead)));
-      } else {
+      } else if (result == TtsStartResult.playing) {
         _showReaderControls();
       }
     } finally {
-      _listenStarting = false;
+      if (identical(_listenStartingFor, session)) _listenStartingFor = null;
     }
   }
 
@@ -1617,8 +1629,14 @@ class _EditorScreenState extends State<EditorScreen>
                     ? Positioned(
                         left: 0,
                         right: 0,
-                        bottom: 0,
-                        child: _playerBar(context, compact),
+                        bottom: compact ? 0 : 12,
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 520),
+                            child: _playerBar(context, compact),
+                          ),
+                        ),
                       )
                     : const SizedBox.shrink(),
               ),
@@ -1655,16 +1673,22 @@ class _EditorScreenState extends State<EditorScreen>
   Widget _playerBar(BuildContext context, bool compact) {
     final controller = _tts!;
     final scheme = Theme.of(context).colorScheme;
+    final preparing = controller.state == TtsPlaybackState.preparing;
+    final canControl = controller.canChangePlayback;
     return Material(
       color: scheme.surfaceContainerHighest,
-      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(compact ? 0 : 16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             LinearProgressIndicator(
-              value: controller.progress,
+              value: preparing ? null : controller.progress,
               minHeight: 2,
               backgroundColor: scheme.surfaceContainerHighest,
             ),
@@ -1681,7 +1705,7 @@ class _EditorScreenState extends State<EditorScreen>
                   ),
                   IconButton(
                     tooltip: context.l10n.ttsSpeechSettings,
-                    onPressed: _openSpeechSettings,
+                    onPressed: canControl ? _openSpeechSettings : null,
                     icon: const Icon(Icons.tune_rounded),
                   ),
                 ],
@@ -1698,10 +1722,12 @@ class _EditorScreenState extends State<EditorScreen>
                 children: [
                   Expanded(
                     child: Text(
-                      context.l10n.ttsProgress(
-                        controller.pieceIndex + 1,
-                        controller.pieceCount,
-                      ),
+                      preparing
+                          ? context.l10n.ttsPreparing
+                          : context.l10n.ttsProgress(
+                              controller.pieceIndex + 1,
+                              controller.pieceCount,
+                            ),
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
@@ -1709,14 +1735,16 @@ class _EditorScreenState extends State<EditorScreen>
                   IconButton(
                     tooltip: context.l10n.ttsPrevious,
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => controller.skip(-1),
+                    onPressed: canControl ? () => controller.skip(-1) : null,
                     icon: const Icon(Icons.skip_previous_rounded),
                   ),
                   IconButton.filled(
                     tooltip: controller.isPlaying
                         ? context.l10n.ttsPause
                         : context.l10n.ttsResume,
-                    onPressed: controller.isPlaying
+                    onPressed: !canControl
+                        ? null
+                        : controller.isPlaying
                         ? controller.pause
                         : controller.resume,
                     icon: Icon(
@@ -1728,13 +1756,13 @@ class _EditorScreenState extends State<EditorScreen>
                   IconButton(
                     tooltip: context.l10n.ttsNext,
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => controller.skip(1),
+                    onPressed: canControl ? () => controller.skip(1) : null,
                     icon: const Icon(Icons.skip_next_rounded),
                   ),
                   IconButton(
                     tooltip: context.l10n.ttsStop,
                     visualDensity: VisualDensity.compact,
-                    onPressed: () => controller.stop(),
+                    onPressed: controller.release,
                     icon: const Icon(Icons.close_rounded),
                   ),
                 ],
@@ -1795,7 +1823,6 @@ class _EditorScreenState extends State<EditorScreen>
           Material(
             color: scheme.primary,
             shape: const CircleBorder(),
-            elevation: 2,
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: () => setState(
@@ -1820,12 +1847,7 @@ class _EditorScreenState extends State<EditorScreen>
                 decoration: BoxDecoration(
                   color: scheme.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: .25),
-                      blurRadius: 10,
-                    ),
-                  ],
+                  border: Border.all(color: scheme.outlineVariant),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,

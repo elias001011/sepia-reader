@@ -79,7 +79,7 @@ void main() {
 
         final panel = tester.getRect(find.byType(SheetScaffold));
         expect(tester.takeException(), isNull);
-        expect(panel.width, lessThanOrEqualTo(480));
+        expect(panel.width, lessThanOrEqualTo(448));
         expect(panel.left, greaterThanOrEqualTo(0));
         expect(panel.right, lessThanOrEqualTo(size.width));
         // A janela baixa rola: nada é cortado fora do alcance.
@@ -100,14 +100,40 @@ void main() {
     );
 
     final panel = tester.getRect(find.byType(SheetScaffold));
-    expect(panel.width, 480);
+    expect(panel.width, 448);
     expect(panel.center.dx, closeTo(800, 1));
+    final firstRow = tester.getRect(find.widgetWithText(ListTile, 'Opção 0'));
+    expect(firstRow.left - panel.left, 18);
 
     // Ações do rodapé continuam no lugar com o painel ancorado embaixo.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(SheetScaffold), findsNothing);
     expect(find.text('abrir'), findsOneWidget);
+  });
+
+  testWidgets('descrição longa rola sem esconder o conteúdo em janela baixa', (
+    tester,
+  ) async {
+    await _openSheet(
+      tester,
+      size: const Size(800, 360),
+      textScale: 2,
+      builder: (_) => SheetScaffold.list(
+        title: 'Tema',
+        description: List.filled(30, 'Descrição do painel.').join(' '),
+        itemCount: 1,
+        itemBuilder: (context, index) => const ListTile(title: Text('Claro')),
+      ),
+    );
+
+    await tester.dragUntilVisible(
+      find.text('Claro'),
+      find.byType(ListView),
+      const Offset(0, -80),
+    );
+    expect(find.text('Claro').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('o teclado empurra a janela em vez de cobrir os campos', (
