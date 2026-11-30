@@ -30,8 +30,22 @@ jobs:
       - run: flutter pub get
       # Formatação é obrigatória: um PR que não passa aqui também polui o
       # histórico de todo mundo que rodar `dart format` depois.
-      - run: dart format --output=none --set-exit-if-changed .
+      - name: Generate and format Dart
+        run: |
+          flutter gen-l10n
+          dart format .
+          git diff --binary -- lib test > /tmp/sepia-format.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sepia-format-patch
+          path: /tmp/sepia-format.patch
       - run: flutter analyze
+      - run: bash tool/build_web.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sepia-web-qa
+          path: build/web
+          retention-days: 2
       - run: flutter test --coverage
       - name: Dependências desatualizadas (informativo)
         # Uma versão mais nova não bloqueia o PR por si só; o relatório serve

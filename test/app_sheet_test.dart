@@ -79,7 +79,7 @@ void main() {
 
         final panel = tester.getRect(find.byType(SheetScaffold));
         expect(tester.takeException(), isNull);
-        expect(panel.width, lessThanOrEqualTo(480));
+        expect(panel.width, lessThanOrEqualTo(448));
         expect(panel.left, greaterThanOrEqualTo(0));
         expect(panel.right, lessThanOrEqualTo(size.width));
         // A janela baixa rola: nada é cortado fora do alcance.
@@ -100,14 +100,40 @@ void main() {
     );
 
     final panel = tester.getRect(find.byType(SheetScaffold));
-    expect(panel.width, 480);
+    expect(panel.width, 448);
     expect(panel.center.dx, closeTo(800, 1));
+    final firstRow = tester.getRect(find.widgetWithText(ListTile, 'Opção 0'));
+    expect(firstRow.left - panel.left, 18);
 
     // Ações do rodapé continuam no lugar com o painel ancorado embaixo.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(SheetScaffold), findsNothing);
     expect(find.text('abrir'), findsOneWidget);
+  });
+
+  testWidgets('descrição longa rola sem esconder o conteúdo em janela baixa', (
+    tester,
+  ) async {
+    await _openSheet(
+      tester,
+      size: const Size(800, 360),
+      textScale: 2,
+      builder: (_) => SheetScaffold.list(
+        title: 'Tema',
+        description: List.filled(30, 'Descrição do painel.').join(' '),
+        itemCount: 1,
+        itemBuilder: (context, index) => const ListTile(title: Text('Claro')),
+      ),
+    );
+
+    await tester.dragUntilVisible(
+      find.text('Claro'),
+      find.byType(ListView),
+      const Offset(0, -80),
+    );
+    expect(find.text('Claro').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('o teclado empurra a janela em vez de cobrir os campos', (
@@ -220,6 +246,74 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, 'claro');
     expect(find.byType(SheetScaffold), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('opções sem ícone ou amostra começam no início do seletor', (
+    tester,
+  ) async {
+    var value = 'en';
+    await _openSheet(
+      tester,
+      size: const Size(320, 700),
+      textScale: 2,
+      builder: (_) => SheetScaffold(
+        title: 'Configurações',
+        children: [
+          StatefulBuilder(
+            builder: (context, setState) => SheetChoiceField<String>(
+              label: 'Idioma',
+              value: value,
+              choices: const [
+                SheetChoice(value: 'en', label: 'English'),
+                SheetChoice(
+                  value: 'system',
+                  label: 'Sistema',
+                  icon: Icons.language_rounded,
+                ),
+                SheetChoice(
+                  value: 'sample',
+                  label: 'Cor',
+                  color: Colors.blue,
+                  swatchTextColor: Colors.white,
+                ),
+              ],
+              onChanged: (next) => setState(() => value = next),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    double fieldStart() {
+      final decorator = tester.widget<InputDecorator>(
+        find.byType(InputDecorator),
+      );
+      return tester.getTopLeft(find.byWidget(decorator.child!)).dx;
+    }
+
+    final english = find.text('English');
+    expect(tester.getTopLeft(english).dx, fieldStart());
+
+    await tester.tap(english);
+    await tester.pumpAndSettle();
+
+    for (final label in ['English', 'Sistema', 'Cor']) {
+      final tile = find.widgetWithText(ListTile, label);
+      final title = find.descendant(of: tile, matching: find.text(label));
+      final inset = tester.getTopLeft(title).dx - tester.getTopLeft(tile).dx;
+      expect(inset, label == 'English' ? 0 : greaterThan(0), reason: label);
+    }
+    expect(tester.widget<Text>(find.text('Aa')).style?.color, Colors.white);
+    expect(tester.widget<Text>(find.text('Cor')).style?.color, isNull);
+
+    await tester.tap(find.widgetWithText(ListTile, 'Sistema'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getTopLeft(find.text('Sistema')).dx,
+      greaterThan(fieldStart()),
+    );
     expect(tester.takeException(), isNull);
   });
 }

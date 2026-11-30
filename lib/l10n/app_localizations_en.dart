@@ -174,11 +174,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get newDocument => 'New document';
 
   @override
-  String get libraryHero => 'Your library,\nat your pace.';
+  String get libraryHero => 'Your library, at your pace.';
 
   @override
   String get libraryHeroDescription =>
       'Read without noise. Write without leaving.';
+
+  @override
+  String get showLibraryIntro => 'Show the library introduction';
+
+  @override
+  String get showLibraryIntroHint =>
+      'Displays the welcome card on the library home screen in every layout.';
+
+  @override
+  String get documentSaveFailed =>
+      'Couldn\'t save the document. Your text is still in the editor. Try saving again.';
 
   @override
   String get searchHint => 'Search by title or content…';
@@ -681,6 +692,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ttsLoadingVoices => 'Looking for voices…';
+
+  @override
+  String get ttsPreparing => 'Preparing the voice…';
 
   @override
   String get ttsListen => 'Listen';

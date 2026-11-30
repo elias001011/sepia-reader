@@ -111,6 +111,16 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: scheme.surfaceContainerLow,
       surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      modalElevation: 0,
+      modalBarrierColor: scheme.scrim.withValues(alpha: .36),
+    ),
+    floatingActionButtonTheme: const FloatingActionButtonThemeData(
+      elevation: 1,
+      hoverElevation: 2,
+      focusElevation: 2,
+      highlightElevation: 1,
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerHigh,

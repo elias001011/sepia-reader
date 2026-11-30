@@ -277,9 +277,36 @@ void main() {
     expect(controller.state, TtsPlaybackState.preparing);
     final stop = controller.stop();
     engine.ready.complete();
-    await Future.wait([start, stop]);
+    expect(await start, TtsStartResult.cancelled);
+    await stop;
     expect(engine.spoken, isEmpty);
     expect(controller.state, TtsPlaybackState.idle);
+    controller.dispose();
+  });
+
+  test('os controles não cancelam a inicialização da voz', () async {
+    final engine = DeferredPrepareEngine();
+    final controller = TtsPlaybackController(engine: engine);
+    final document = fic();
+    final start = controller.start(
+      document: document,
+      section: sectionsOf(document).first,
+      voiceId: null,
+      rate: 1,
+      pitch: 1,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.state, TtsPlaybackState.preparing);
+    expect(controller.canChangePlayback, isFalse);
+
+    await controller.skip(1);
+    await controller.reconfigure(rate: 1.5, pitch: 1);
+    engine.ready.complete();
+
+    expect(await start, TtsStartResult.playing);
+    expect(controller.canChangePlayback, isTrue);
+    expect(engine.spoken, ['Capítulo um']);
+    expect(engine.configured.single.rate, 1);
     controller.dispose();
   });
 

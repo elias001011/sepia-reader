@@ -286,6 +286,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
           ),
           const SizedBox(height: 18),
           _interfaceScale(context),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(context.l10n.showLibraryIntro),
+            subtitle: Text(context.l10n.showLibraryIntroHint),
+            value: _draft.showLibraryIntro,
+            onChanged: (value) => setState(
+              () => _draft = _draft.copyWith(showLibraryIntro: value),
+            ),
+          ),
           const SizedBox(height: 4),
           ColorField(
             label: context.l10n.primaryColor,

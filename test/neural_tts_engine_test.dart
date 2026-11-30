@@ -12,6 +12,7 @@ class TestOutput implements SpeechAudioOutput {
   String? source;
   Completer<void>? loading;
   int disposed = 0;
+  bool failStop = false;
   @override
   Stream<void> get completed => events.stream;
   @override
@@ -25,7 +26,9 @@ class TestOutput implements SpeechAudioOutput {
   @override
   Future<void> resume() async => played.add(source!);
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    if (failStop) throw StateError('test stop failure');
+  }
   @override
   Future<void> dispose() async {
     disposed++;
@@ -85,6 +88,13 @@ void main() {
     await settle();
     await output.events.close();
     await temp.delete(recursive: true);
+  });
+
+  test('libera a saída neural mesmo quando parar o áudio falha', () async {
+    await engine.prepare();
+    output.failStop = true;
+    await engine.release();
+    expect(output.disposed, 1);
   });
 
   test(

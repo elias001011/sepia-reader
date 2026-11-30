@@ -14,6 +14,7 @@ class Output implements RemoteAudioOutput {
   final events = StreamController<void>.broadcast();
   final played = <SpeechRecording>[];
   int disposed = 0;
+  bool failStop = false;
   @override
   Stream<void> get completed => events.stream;
   @override
@@ -24,7 +25,9 @@ class Output implements RemoteAudioOutput {
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    if (failStop) throw StateError('test stop failure');
+  }
   @override
   Future<void> dispose() async {
     disposed++;
@@ -37,6 +40,18 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
   }
+
+  test('libera a saída remota mesmo quando parar o áudio falha', () async {
+    final output = Output()..failStop = true;
+    final engine = RemoteTtsEngine(
+      loadConfig: () async => const RemoteSpeechConfig(apiKey: 'test', consent: true),
+      output: output,
+    );
+    await engine.prepare();
+    await engine.release();
+    expect(output.disposed, 1);
+    await output.events.close();
+  });
 
   for (final prefetch in [false, true]) {
     test(

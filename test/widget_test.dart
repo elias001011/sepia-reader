@@ -36,7 +36,7 @@ void main() {
     await tester.pumpWidget(SepiaApp(controller: controller));
     await tester.pump();
 
-    expect(find.text('Sua biblioteca,\nno seu ritmo.'), findsOneWidget);
+    expect(find.text('Sua biblioteca, no seu ritmo.'), findsOneWidget);
     expect(find.text('Novo'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -131,7 +131,7 @@ void main() {
 
     expect(find.text('Library'), findsOneWidget);
     expect(find.text('Welcome to Sépia.md'), findsOneWidget);
-    expect(find.text('Your library,\nat your pace.'), findsOneWidget);
+    expect(find.text('Your library, at your pace.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

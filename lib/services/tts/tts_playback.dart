@@ -9,6 +9,8 @@ import 'tts_engine.dart';
 
 enum TtsPlaybackState { idle, preparing, playing, paused }
 
+enum TtsStartResult { playing, empty, failed, cancelled }
+
 /// One thing to say, and where in the document it came from.
 class SpokenPiece {
   const SpokenPiece({required this.chunkIndex, required this.text});
@@ -60,6 +62,14 @@ class TtsPlaybackController extends ChangeNotifier {
     }
   });
 
+  Future<void> _releaseEngine() async {
+    try {
+      await _engine.release();
+    } catch (error) {
+      debugPrint('sepia: engine release failed: $error');
+    }
+  }
+
   void _notify() {
     if (!_disposed) notifyListeners();
   }
@@ -69,6 +79,8 @@ class TtsPlaybackController extends ChangeNotifier {
   TtsPlaybackState get state => _state;
   bool get isActive => _state != TtsPlaybackState.idle;
   bool get isPlaying => _state == TtsPlaybackState.playing;
+  bool get canChangePlayback =>
+      isPlaying || _state == TtsPlaybackState.paused;
   String? get sectionTitle => _sectionTitle;
   String? get documentId => _documentId;
   String? get error => _error;
@@ -87,7 +99,7 @@ class TtsPlaybackController extends ChangeNotifier {
     if (identical(engine, _engine)) return;
     final stopped = stop();
     final swapped = _serialize(() async {
-      await _engine.release();
+      await _releaseEngine();
       _engine = engine;
     });
     await stopped;
@@ -95,18 +107,18 @@ class TtsPlaybackController extends ChangeNotifier {
   }
 
   /// Builds the queue for [section] of [document] and starts speaking.
-  Future<void> start({
+  Future<TtsStartResult> start({
     required LibraryDocument document,
     required DocumentSection section,
     required String? voiceId,
     required double rate,
     required double pitch,
   }) async {
+    _error = null;
     final stopped = stop();
     final generation = _generation;
     await stopped;
-    if (generation != _generation || _disposed) return;
-    _error = null;
+    if (generation != _generation || _disposed) return TtsStartResult.cancelled;
     _state = TtsPlaybackState.preparing;
     _documentId = document.id;
     _sectionTitle = section.level == 0 ? null : section.title;
@@ -121,14 +133,17 @@ class TtsPlaybackController extends ChangeNotifier {
       );
       final pieces = !kIsWeb && document.content.length >= 32000
           ? await compute(_buildPieces, request)
-          : await _buildPieces(request);
-      if (generation != _generation) return;
+          : await _buildPieces(
+              request,
+              cancelled: () => generation != _generation,
+            );
+      if (generation != _generation) return TtsStartResult.cancelled;
       _pieces = pieces;
 
       if (_pieces.isEmpty) {
         _state = TtsPlaybackState.idle;
         _notify();
-        return;
+        return TtsStartResult.empty;
       }
       await _serialize(() async {
         if (generation != _generation) return;
@@ -137,16 +152,17 @@ class TtsPlaybackController extends ChangeNotifier {
         await _engine.configure(voiceId: voiceId, rate: rate, pitch: pitch);
       });
     } catch (error) {
-      if (generation != _generation) return;
+      if (generation != _generation) return TtsStartResult.cancelled;
       _error = '$error';
       _state = TtsPlaybackState.idle;
       _notify();
-      return;
+      return TtsStartResult.failed;
     }
-    if (generation != _generation) return;
+    if (generation != _generation) return TtsStartResult.cancelled;
     _state = TtsPlaybackState.playing;
     _notify();
     unawaited(_run(generation));
+    return TtsStartResult.playing;
   }
 
   static Future<List<SpokenPiece>> _buildPieces(
@@ -156,8 +172,9 @@ class TtsPlaybackController extends ChangeNotifier {
       bool preservePunctuation,
       int limit,
     })
-    request,
-  ) async {
+    request, {
+    bool Function()? cancelled,
+  }) async {
     final document = request.document;
     final section = request.section;
     final chunks = chunksForDocument(document);
@@ -167,7 +184,10 @@ class TtsPlaybackController extends ChangeNotifier {
         : '';
     final end = section.endChunk.clamp(0, chunks.length);
     for (var i = section.startChunk.clamp(0, chunks.length); i < end; i++) {
-      if (kIsWeb && i % 20 == 0) await Future<void>.delayed(Duration.zero);
+      if (kIsWeb && (i - section.startChunk) % 20 == 0) {
+        await Future<void>.delayed(Duration.zero);
+        if (cancelled?.call() == true) return const [];
+      }
       final spoken = document.isMarkdown
           ? speakableText(chunks[i], linkDefinitions: definitions)
           : chunks[i].trim();
@@ -238,9 +258,11 @@ class TtsPlaybackController extends ChangeNotifier {
   }
 
   Future<void> skip(int delta) async {
-    if (_pieces.isEmpty) return;
+    if (!canChangePlayback || _pieces.isEmpty) return;
+    final target = (_index + delta).clamp(0, _pieces.length - 1);
+    if (target == _index) return;
     final generation = ++_generation;
-    _index = (_index + delta).clamp(0, _pieces.length - 1);
+    _index = target;
     _notify();
     await _interruptEngine();
     if (generation == _generation && isPlaying) unawaited(_run(generation));
@@ -253,7 +275,7 @@ class TtsPlaybackController extends ChangeNotifier {
     required double rate,
     required double pitch,
   }) async {
-    if (!isActive) return;
+    if (!canChangePlayback) return;
     final generation = ++_generation;
     await _interruptEngine();
     if (generation != _generation) return;
@@ -298,7 +320,7 @@ class TtsPlaybackController extends ChangeNotifier {
   /// (and, for a neural engine, its model) alive in memory.
   Future<void> release() async {
     final stopped = stop();
-    final released = _serialize(() => _engine.release());
+    final released = _serialize(_releaseEngine);
     await stopped;
     await released;
   }
@@ -307,7 +329,7 @@ class TtsPlaybackController extends ChangeNotifier {
   void dispose() {
     _generation++;
     _disposed = true;
-    unawaited(_serialize(() => _engine.release()));
+    unawaited(_serialize(_releaseEngine));
     super.dispose();
   }
 }

@@ -32,6 +32,7 @@ void main() {
           const AppSettings(
             syncEnabled: true,
             syncServerUrl: 'http://sepia.example:8888',
+            syncToken: 'token-de-teste',
           ).toJson(),
         ),
       });
@@ -40,6 +41,7 @@ void main() {
 
       expect(config.enabled, isTrue);
       expect(config.serverUrl, 'http://sepia.example:8888');
+      expect(config.token, 'token-de-teste');
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('sepia.syncconfig.v1'), isNotNull);
     });
