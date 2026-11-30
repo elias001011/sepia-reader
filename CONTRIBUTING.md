@@ -42,8 +42,8 @@ já é notificado pelo `AppController`.
 **Toda janela que abre algo usa o mesmo componente.** O painel de referência é o
 dos marcadores:
 
-- `showAppSheet(...)` abre o painel (largura máxima de 480 px, centralizado em
-  janelas largas, preso à borda inferior no celular).
+- `showAppSheet(...)` abre o painel (largura total, preso à borda inferior e com
+  conteúdo centralizado de até 880 px).
 - `SheetScaffold` / `SheetScaffold.list` dão o cabeçalho, o fechamento e a
   rolagem.
 - `SheetPrompt` para confirmações e formulários curtos dentro do mesmo painel.

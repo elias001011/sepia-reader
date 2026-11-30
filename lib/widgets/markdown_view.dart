@@ -240,6 +240,7 @@ String collectLinkDefinitions(String content) {
 }
 
 String _scanLinkDefinitions(String content) {
+  if (!content.contains(']:')) return '';
   final definitions = <String>[];
   for (final line in content.split('\n')) {
     if (_linkDefinition.hasMatch(line)) definitions.add(line.trim());
@@ -294,6 +295,7 @@ String rewriteFootnotes(String chunk) {
 /// Whether a chunk holds nothing but link reference definitions, which are
 /// metadata rather than content and should occupy no space in the reader.
 bool isLinkDefinitionOnly(String chunk) {
+  if (!chunk.contains(']:')) return false;
   final lines = chunk.split('\n').where((l) => l.trim().isNotEmpty);
   return lines.isNotEmpty && lines.every(_linkDefinition.hasMatch);
 }
@@ -474,7 +476,9 @@ class DocumentView extends StatelessWidget {
             bottom: blockSpacing,
           ),
           child: MarkdownBody(
-            data: '${rewriteFootnotes(chunk)}$linkDefinitions',
+            data: chunk.contains('[')
+                ? '${rewriteFootnotes(chunk)}$linkDefinitions'
+                : chunk,
             selectable: false,
             softLineBreak: true,
             syntaxHighlighter: syntaxHighlighter,

@@ -25,6 +25,10 @@ import '../widgets/voice_download_banner.dart';
 import 'editor_screen.dart';
 import 'settings_sheet.dart';
 
+const _libraryMaxWidth = 1180.0;
+const _libraryGutter = 16.0;
+const _libraryCardGap = 12.0;
+
 /// Searches multi-megabyte documents without lowercasing and retaining a
 /// second copy of the whole library. On native platforms [compute] runs this
 /// scan on a worker isolate, so a content query never executes in build/layout.
@@ -39,6 +43,8 @@ List<String> _searchDocumentBodies(Map<String, Object> request) {
         document[0] as String,
   ];
 }
+
+enum _LibraryActionGroup { create, import }
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key, required this.controller});
@@ -63,9 +69,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// frame — when nothing a query could match has actually changed.
   int? _searchedCorpusSignature;
 
-  /// Balances the [_refresh] listener detach/attach in [_open] so a fast
-  /// double-open cannot leave a duplicate registration behind.
-  int _openDepth = 0;
+  bool _openingDocument = false;
+  bool _dismissedFirstIntro = false;
 
   /// Ids picked in multi-select mode. Empty means the screen is in its
   /// normal browsing state; non-empty swaps the top bar for the action bar
@@ -304,6 +309,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final normalizedQuery = _query.trim().toLowerCase();
     final searching = normalizedQuery.isNotEmpty;
+    final settings = widget.controller.settings;
+    final showIntro =
+        _currentFolderId == null &&
+        !searching &&
+        !_selecting &&
+        (settings.showLibraryIntro ||
+            widget.controller.firstLibraryIntro && !_dismissedFirstIntro);
     final allDocuments = widget.controller.documents;
     final allFolders = widget.controller.folders;
     final index = _indexFor(allDocuments, allFolders);
@@ -376,29 +388,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           child: SizedBox(height: headerSpace + 8),
                         ),
                         SliverPadding(
-                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: _libraryGutter,
+                          ),
                           sliver: SliverToBoxAdapter(
                             child: Center(
                               child: ConstrainedBox(
                                 constraints: const BoxConstraints(
-                                  maxWidth: 1180,
+                                  maxWidth: _libraryMaxWidth,
                                 ),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (widget
-                                            .controller
-                                            .settings
-                                            .libraryLayout ==
-                                        'standard') ...[
-                                      _hero(context),
-                                      const SizedBox(height: 22),
-                                    ] else ...[
-                                      _searchField(context),
-                                      const SizedBox(height: 16),
+                                    if (showIntro) ...[
+                                      _libraryIntro(
+                                        context,
+                                        dismissible: !settings.showLibraryIntro,
+                                      ),
+                                      const SizedBox(height: 12),
                                     ],
-                                    _breadcrumbs(context),
-                                    const SizedBox(height: 22),
+                                    _searchField(context),
+                                    const SizedBox(height: 12),
                                     _sectionHeader(
                                       context,
                                       documentCount: documents.length,
@@ -441,8 +451,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       SliverGridDelegateWithFixedCrossAxisCount(
                                         crossAxisCount: grid.columns,
                                         mainAxisExtent: grid.mainAxisExtent,
-                                        crossAxisSpacing: 16,
-                                        mainAxisSpacing: 16,
+                                        crossAxisSpacing: _libraryCardGap,
+                                        mainAxisSpacing: _libraryCardGap,
                                       ),
                                   delegate: SliverChildBuilderDelegate(
                                     (context, index) => _libraryCard(
@@ -687,12 +697,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
             color: scheme.surface.withValues(alpha: .94),
             border: Border.all(color: scheme.primary, width: 3),
             borderRadius: BorderRadius.circular(28),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: .2),
-                blurRadius: 28,
-              ),
-            ],
           ),
           child: Center(
             child: Padding(
@@ -768,9 +772,31 @@ class _LibraryScreenState extends State<LibraryScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _selecting ? _selectionBar(context) : _topBar(context),
+                if (_currentFolderId != null && !_selecting)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      _libraryGutter,
+                      6,
+                      _libraryGutter,
+                      0,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: _libraryMaxWidth,
+                        ),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _breadcrumbs(context),
+                        ),
+                      ),
+                    ),
+                  ),
                 Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1180),
+                    constraints: const BoxConstraints(
+                      maxWidth: _libraryMaxWidth,
+                    ),
                     child: VoiceDownloadBanner(
                       downloads: widget.controller.voiceDownloads,
                     ),
@@ -781,7 +807,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1180),
+                        constraints: const BoxConstraints(
+                          maxWidth: _libraryMaxWidth,
+                        ),
                         child: UpdateCard(
                           update: update,
                           onDismiss: () => setState(() => _update = null),
@@ -792,7 +820,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 if (_isImportingFolder || _isImportingFiles)
                   Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1180),
+                      constraints: const BoxConstraints(
+                        maxWidth: _libraryMaxWidth,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                         child: ClipRRect(
@@ -820,7 +850,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1180),
+          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
           child: Container(
             padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
             decoration: BoxDecoration(
@@ -860,48 +890,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ),
                 if (MediaQuery.sizeOf(context).width >= 620) ...[
                   const SizedBox(width: 8),
-                  MenuAnchor(
-                    builder: (context, menu, _) => OutlinedButton.icon(
-                      onPressed: menu.open,
-                      icon: const Icon(Icons.upload_file_rounded),
-                      label: Text(context.l10n.importLabel),
-                    ),
-                    menuChildren: [
-                      MenuItemButton(
-                        onPressed: _importFiles,
-                        leadingIcon: const Icon(Icons.description_outlined),
-                        child: Text(context.l10n.importFiles),
-                      ),
-                      MenuItemButton(
-                        onPressed: _importFolder,
-                        leadingIcon: const Icon(
-                          Icons.drive_folder_upload_outlined,
-                        ),
-                        child: Text(context.l10n.importFolder),
-                      ),
-                    ],
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        _showLibraryActions(group: _LibraryActionGroup.import),
+                    icon: const Icon(Icons.upload_file_rounded),
+                    label: Text(context.l10n.importLabel),
                   ),
                   const SizedBox(width: 8),
-                  MenuAnchor(
-                    builder: (context, menu, _) => FilledButton.icon(
-                      onPressed: menu.open,
-                      icon: const Icon(Icons.add_rounded),
-                      label: Text(context.l10n.newLabel),
-                    ),
-                    menuChildren: [
-                      MenuItemButton(
-                        onPressed: _createDocument,
-                        leadingIcon: const Icon(Icons.note_add_outlined),
-                        child: Text(context.l10n.newDocument),
-                      ),
-                      MenuItemButton(
-                        onPressed: _createFolder,
-                        leadingIcon: const Icon(
-                          Icons.create_new_folder_outlined,
-                        ),
-                        child: Text(context.l10n.newFolder),
-                      ),
-                    ],
+                  FilledButton.icon(
+                    onPressed: () =>
+                        _showLibraryActions(group: _LibraryActionGroup.create),
+                    icon: const Icon(Icons.add_rounded),
+                    label: Text(context.l10n.newLabel),
                   ),
                 ],
               ],
@@ -927,70 +927,50 @@ class _LibraryScreenState extends State<LibraryScreen> {
     ),
   );
 
-  Widget _hero(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+  Widget _libraryIntro(BuildContext context, {required bool dismissible}) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final isAmoled =
         widget.controller.settings.amoledTheme &&
-        Theme.of(context).brightness == Brightness.dark;
+        theme.brightness == Brightness.dark;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(28),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: isAmoled
             ? Colors.black
             : scheme.primaryContainer.withValues(alpha: .55),
         border: isAmoled ? Border.all(color: scheme.outlineVariant) : null,
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(20),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 680;
-          final intro = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                context.l10n.libraryHero,
-                style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                  fontSize: constraints.maxWidth < 300 ? 28 : null,
-                  fontWeight: FontWeight.w800,
-                  height: 1.05,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                context.l10n.libraryHeroDescription,
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-            ],
-          );
-          final search = _searchField(context);
-          if (compact) {
-            return Column(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                intro,
-                const SizedBox(height: 24),
-                search,
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () => _showLibraryActions(importOnly: true),
-                    icon: const Icon(Icons.upload_file_rounded),
-                    label: Text(context.l10n.importLabel),
+                Text(
+                  context.l10n.libraryHero,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  context.l10n.libraryHeroDescription,
+                  style: theme.textTheme.bodyMedium,
+                ),
               ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: intro),
-              const SizedBox(width: 32),
-              Expanded(child: search),
-            ],
-          );
-        },
+            ),
+          ),
+          if (dismissible)
+            IconButton(
+              tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+              onPressed: () => setState(() => _dismissedFirstIntro = true),
+              icon: const Icon(Icons.close_rounded),
+            ),
+        ],
       ),
     );
   }
@@ -1105,6 +1085,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _searchedCorpusSignature = null;
     setState(() {
       _currentFolderId = folderId;
+      if (folderId != null) _dismissedFirstIntro = true;
       _query = '';
       _searchResultIds = const {};
       _searchRunning = false;
@@ -1119,7 +1100,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     BuildContext context,
     double width,
   ) {
-    final side = width > 1220 ? (width - 1180) / 2 : 20.0;
+    final side = width > _libraryMaxWidth + 2 * _libraryGutter
+        ? (width - _libraryMaxWidth) / 2
+        : _libraryGutter;
     final contentWidth = width - side * 2;
     final layout = widget.controller.settings.libraryLayout;
     final columns = layout == 'list'
@@ -1133,10 +1116,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
         : 1;
     final textScaler = MediaQuery.textScalerOf(context);
     final mainAxisExtent = layout == 'list'
-        ? 36 + textScaler.scale(40)
+        ? 22 + textScaler.scale(40)
         : layout == 'grid'
         ? 96 + textScaler.scale(28)
-        : 238 +
+        : 224 +
               (textScaler.scale(160) - 160)
                   .clamp(0.0, double.infinity)
                   .toDouble();
@@ -1158,7 +1141,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // last folders, so the files start in the row that holds them.
     final rows = folderCount ~/ grid.columns;
     final sectionTop = files
-        ? gridTop + rows * (grid.mainAxisExtent + 16)
+        ? gridTop + rows * (grid.mainAxisExtent + _libraryCardGap)
         : gridTop;
     // Leave room for the floating header, as the spacer above the grid does.
     final headerSpace = _headerHeight > 0
@@ -1215,7 +1198,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1180),
+          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             decoration: BoxDecoration(
@@ -1391,56 +1374,41 @@ class _LibraryScreenState extends State<LibraryScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _showLibraryActions({bool importOnly = false}) async {
-    final action = await showAppSheet<String>(
+  Future<void> _showLibraryActions({_LibraryActionGroup? group}) async {
+    final action = await showSheetChoices<Future<void> Function()>(
       context: context,
-      builder: (sheetContext) => SheetScaffold(
-        title: importOnly
-            ? sheetContext.l10n.importLabel
-            : sheetContext.l10n.newLabel,
-        children: [
-          if (!importOnly) ...[
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.note_add_outlined),
-              title: Text(sheetContext.l10n.newDocument),
-              onTap: () => Navigator.pop(sheetContext, 'document'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.create_new_folder_outlined),
-              title: Text(sheetContext.l10n.newFolder),
-              onTap: () => Navigator.pop(sheetContext, 'folder'),
-            ),
-            const Divider(),
-          ],
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.description_outlined),
-            title: Text(sheetContext.l10n.importFiles),
-            onTap: () => Navigator.pop(sheetContext, 'importFiles'),
+      title: group == _LibraryActionGroup.import
+          ? context.l10n.importLabel
+          : context.l10n.newLabel,
+      choices: [
+        if (group != _LibraryActionGroup.import) ...[
+          SheetChoice(
+            value: _createDocument,
+            label: context.l10n.newDocument,
+            icon: Icons.note_add_outlined,
           ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.drive_folder_upload_outlined),
-            title: Text(sheetContext.l10n.importFolder),
-            subtitle: Text(sheetContext.l10n.compatibleFilesOnly),
-            onTap: () => Navigator.pop(sheetContext, 'importFolder'),
+          SheetChoice(
+            value: _createFolder,
+            label: context.l10n.newFolder,
+            icon: Icons.create_new_folder_outlined,
           ),
         ],
-      ),
+        if (group != _LibraryActionGroup.create) ...[
+          SheetChoice(
+            value: _importFiles,
+            label: context.l10n.importFiles,
+            icon: Icons.description_outlined,
+          ),
+          SheetChoice(
+            value: _importFolder,
+            label: context.l10n.importFolder,
+            subtitle: context.l10n.compatibleFilesOnly,
+            icon: Icons.drive_folder_upload_outlined,
+          ),
+        ],
+      ],
     );
-    if (!mounted) return;
-    switch (action) {
-      case 'document':
-        await _createDocument();
-      case 'folder':
-        await _createFolder();
-      case 'importFiles':
-        await _importFiles();
-      case 'importFolder':
-        await _importFolder();
-    }
+    if (mounted && action != null) await action();
   }
 
   Future<void> _createFolder() async {
@@ -1577,10 +1545,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   );
 
   Future<void> _open(LibraryDocument document) async {
-    // Do not rebuild the hidden library for every editor autosave. The depth
-    // counter keeps a fast double-open (two pushes before the first settles)
-    // from detaching once and re-attaching twice, which would leak a listener.
-    if (_openDepth++ == 0) widget.controller.removeListener(_refresh);
+    if (_openingDocument ||
+        widget.controller.documentById(document.id) == null) {
+      return;
+    }
+    _openingDocument = true;
+    _dismissedFirstIntro = true;
+    // Do not rebuild the hidden library for every editor autosave.
+    widget.controller.removeListener(_refresh);
     try {
       await Navigator.of(context).push(
         MaterialPageRoute(
@@ -1591,9 +1563,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
       );
     } finally {
-      if (--_openDepth == 0 && mounted) {
+      _openingDocument = false;
+      if (mounted) {
         widget.controller.addListener(_refresh);
-        setState(() {});
+        _refresh();
       }
     }
   }
@@ -1878,7 +1851,7 @@ class _FolderCard extends StatelessWidget {
         onTap: selecting ? onToggleSelect : onOpen,
         onLongPress: onToggleSelect,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1908,7 +1881,7 @@ class _FolderCard extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 14),
               Text(
                 folder.name,
                 maxLines: 2,
@@ -1923,7 +1896,7 @@ class _FolderCard extends StatelessWidget {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Icon(
@@ -1932,10 +1905,14 @@ class _FolderCard extends StatelessWidget {
                     color: Theme.of(context).colorScheme.primary,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    context.l10n.openFolder,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.primary,
+                  Flexible(
+                    child: Text(
+                      context.l10n.openFolder,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                     ),
                   ),
                 ],
@@ -2000,7 +1977,7 @@ class _DocumentCard extends StatelessWidget {
         onTap: selecting ? onToggleSelect : onOpen,
         onLongPress: onToggleSelect,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

@@ -409,7 +409,11 @@ class NeuralTtsEngine extends TtsEngine {
       _releasing ??= _release().whenComplete(() => _releasing = null);
 
   Future<void> _release() async {
-    await stop();
+    try {
+      await stop();
+    } catch (error) {
+      debugPrint('sepia: could not stop speech audio output: $error');
+    }
     // A model being prepared must not reappear after release returns.
     try {
       await _preparing;
@@ -455,8 +459,12 @@ class NeuralTtsEngine extends TtsEngine {
     _workerExited = null;
     final scratch = _scratch;
     _scratch = null;
-    if (scratch != null && await scratch.exists()) {
-      await scratch.delete(recursive: true);
+    try {
+      if (scratch != null && await scratch.exists()) {
+        await scratch.delete(recursive: true);
+      }
+    } on FileSystemException catch (error) {
+      debugPrint('sepia: could not remove speech scratch directory: $error');
     }
   }
 }

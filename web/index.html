@@ -41,9 +41,25 @@
       shows and syncing happens without a page reload.
     */
     html, body { margin: 0; height: 100%; overscroll-behavior-y: contain; }
+    body { background: #f5efe6; color: #211a16; font: 1rem system-ui, sans-serif; }
+    #sepia-loading {
+      position: fixed; inset: 0; display: grid; place-content: center;
+      justify-items: center; gap: .75rem; text-align: center; padding: 1.5rem;
+    }
+    #sepia-loading strong { font-size: 1.25rem; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #171310; color: #f7f3ee; }
+    }
   </style>
 </head>
-<body style="margin:0;background:#2B211D">
+<body>
+  <div id="sepia-loading" role="status">
+    <img src="icons/Icon-192.png" alt="" width="48" height="48">
+    <strong>Sépia</strong>
+    <span id="sepia-loading-message">Carregando a biblioteca…</span>
+    <button id="sepia-reload" type="button" hidden>Tentar novamente</button>
+  </div>
+  <noscript>Ative o JavaScript para abrir o Sépia.</noscript>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

@@ -1,5 +1,15 @@
 # Histórico
 
+## Não lançado
+
+- Remove o recuo vazio nas opções sem ícone ou amostra de cor, tanto no campo quanto na lista de seleção.
+- Mantém o contraste dos nomes dos temas de leitura e permite rolar o aviso de privacidade da voz remota em janelas baixas.
+- Mostra a apresentação da biblioteca no primeiro uso e permite reativá-la em qualquer layout. A busca fica disponível na mesma posição e os menus de criar e importar usam o painel padrão.
+- Reduz o carregamento inicial da web com fontes de leitura sob demanda, mostra o progresso de abertura e prepara a prévia Markdown depois da transição do editor.
+- Evita abrir o mesmo editor duas vezes, dispensa gravações ao mover o cursor, preserva o rascunho se a gravação falhar e mantém a configuração de sincronização ao migrar de versões antigas.
+- Reduz as margens internas dos painéis e compacta os cartões da biblioteca e o player no desktop. Substitui sombras pesadas por bordas discretas e mantém os textos de apoio na área rolável dos painéis.
+- Evita que os controles de reprodução interrompam a inicialização dos modelos. Cancelar a preparação interrompe o pedido de voz, e uma falha ao parar o áudio já não impede a liberação dos recursos.
+
 ## 2.6.0 — 2026-11-16
 
 - Padroniza todas as janelas em um único componente, o mesmo painel dos marcadores: criação e renomeação de pastas e documentos, exclusão, mover para, seleção de cor, tema, idioma, fonte, paleta de leitura, voz, provedor remoto, formato, layout e capítulos de edição. Não sobram `AlertDialog`, `showDialog`, `PopupMenuButton` nem `DropdownButton` no app.
@@ -98,8 +108,6 @@ que já está em `main` mas ainda não foi lançado.
 - Adiciona configuração opcional da CLI no servidor e token de autenticação para os clientes.
 - Corrige a corrida entre consultas de busca e grava timestamps de documentos, pastas e marcadores em UTC.
 - Atualiza dependências compatíveis, migra para File Picker 13 e valida com Flutter 3.47.4.
-
-## Não lançado
 
 ## 2.2.8 — 2026-08-31
 
