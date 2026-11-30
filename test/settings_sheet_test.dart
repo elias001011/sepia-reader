@@ -14,6 +14,11 @@ import 'support/offline_updates.dart';
 /// The settings sheet on a phone: it must stay a panel rather than swallow
 /// the screen, and it must not throw away changes on the way out.
 void main() {
+  final closeButton = find.descendant(
+    of: find.byType(SheetScaffold),
+    matching: find.byIcon(Icons.close_rounded),
+  );
+
   /// Bounded pumps instead of pumpAndSettle: the voice picker spins while it
   /// looks for platform voices, and a widget test has no speech plugin to
   /// answer it, so nothing ever settles.
@@ -69,7 +74,7 @@ void main() {
     expect(changed, greaterThan(1));
 
     // Closing now must ask rather than discard silently.
-    await tester.tap(find.byIcon(Icons.close_rounded).first);
+    await tester.tap(closeButton);
     await settle(tester);
     expect(find.text('Sair sem salvar?'), findsOneWidget);
 
@@ -84,7 +89,7 @@ void main() {
     await tester.drag(find.byType(Slider).first, const Offset(60, 0));
     await tester.pump();
 
-    await tester.tap(find.byIcon(Icons.close_rounded).first);
+    await tester.tap(closeButton);
     await settle(tester);
     await tester.tap(find.text('Sair sem salvar'));
     await settle(tester);
@@ -121,7 +126,7 @@ void main() {
 
   testWidgets('sem mudança nenhuma, fecha direto', (tester) async {
     await openSettings(tester);
-    await tester.tap(find.byIcon(Icons.close_rounded).first);
+    await tester.tap(closeButton);
     await settle(tester);
     expect(find.text('Sair sem salvar?'), findsNothing);
     expect(find.byType(SheetScaffold), findsNothing);

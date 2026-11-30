@@ -8,10 +8,14 @@ import 'package:sepia_reader/services/tts/remote_speech_config.dart';
 import 'package:sepia_reader/widgets/sheet_scaffold.dart';
 
 void main() {
-  testWidgets(
-    'remote setup stays usable at 320px and requires explicit consent',
-    (tester) async {
-      tester.view.physicalSize = const Size(320, 700);
+  for (final (size, scale) in const [
+    (Size(320, 700), 1.3),
+    (Size(850, 420), 2.0),
+  ]) {
+    testWidgets('remote setup stays usable at $size and needs consent', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -24,7 +28,7 @@ void main() {
           supportedLocales: AppLocalizations.supportedLocales,
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
-                .copyWith(textScaler: const TextScaler.linear(1.3)),
+                .copyWith(textScaler: TextScaler.linear(scale)),
             child: child!,
           ),
           home: Scaffold(
@@ -57,13 +61,18 @@ void main() {
       await tester.ensureVisible(keyField);
       await tester.enterText(keyField, 'not-a-real-key');
       expect(tester.widget<TextField>(keyField).obscureText, isTrue);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
       final consent = find.byType(CheckboxListTile);
-      await tester.ensureVisible(consent);
-      await tester.tap(consent);
+      final checkbox = find.byType(Checkbox);
+      await tester.ensureVisible(checkbox);
+      await tester.pumpAndSettle();
+      await tester.tap(checkbox);
       await tester.pumpAndSettle();
       expect(tester.widget<CheckboxListTile>(consent).value, isTrue);
       final provider = find.byType(SheetChoiceField<String>).first;
       await tester.ensureVisible(provider);
+      await tester.pumpAndSettle();
       await tester.tap(provider);
       await tester.pumpAndSettle();
       await tester.tap(find.text('ElevenLabs').last);
@@ -71,6 +80,6 @@ void main() {
       expect(tester.widget<TextField>(keyField).controller!.text, isEmpty);
       expect(tester.widget<CheckboxListTile>(consent).value, isFalse);
       expect(tester.takeException(), isNull);
-    },
-  );
+    });
+  }
 }

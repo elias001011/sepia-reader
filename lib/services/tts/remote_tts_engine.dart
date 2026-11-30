@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 
 import 'remote_speech_client.dart';
 import 'remote_speech_config.dart';
@@ -210,7 +211,11 @@ class RemoteTtsEngine extends TtsEngine {
   Future<void> release() =>
       _releasing ??= _release().whenComplete(() => _releasing = null);
   Future<void> _release() async {
-    await stop();
+    try {
+      await stop();
+    } catch (error) {
+      debugPrint('sepia: could not stop remote audio output: $error');
+    }
     try {
       await _preparing;
     } catch (_) {

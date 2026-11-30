@@ -56,7 +56,10 @@ List<DocumentSection> sectionsOf(LibraryDocument document) {
 
   final headings = <({int chunk, int level, String title})>[];
   for (var i = 0; i < chunks.length; i++) {
-    final firstLine = chunks[i].split('\n').first.trimLeft();
+    final chunk = chunks[i];
+    final lineEnd = chunk.indexOf('\n');
+    final firstLine = (lineEnd < 0 ? chunk : chunk.substring(0, lineEnd))
+        .trimLeft();
     final match = _headingPattern.firstMatch(firstLine);
     if (match == null) continue;
     final title = _stripInlineMarkdown(match.group(2)!).trim();
@@ -125,7 +128,7 @@ String speakableText(String markdown, {String linkDefinitions = ''}) {
       .replaceAll(RegExp(r'^\s*\$\$[\s\S]*?\$\$\s*$', multiLine: true), '')
       .replaceAll(RegExp(r'^\s{0,3}\[\^[^\]]+\]:\s*', multiLine: true), '')
       .replaceAll(RegExp(r'\[\^[^\]]+\]'), '');
-  source += linkDefinitions;
+  if (source.contains('[')) source += linkDefinitions;
   final parser = md.Document(
     extensionSet: md.ExtensionSet.gitHubWeb,
     encodeHtml: false,

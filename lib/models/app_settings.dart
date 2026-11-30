@@ -31,10 +31,12 @@ class AppSettings {
     this.checkForUpdates = true,
     this.sectionedEditing = true,
     this.libraryLayout = 'standard',
+    this.showLibraryIntro = false,
     this.keepScreenOn = false,
     this.settingsUpdatedAt,
   });
   final String libraryLayout;
+  final bool showLibraryIntro;
   final bool keepScreenOn;
   final String localeCode;
   final ThemeMode themeMode;
@@ -147,6 +149,7 @@ class AppSettings {
     bool? checkForUpdates,
     bool? sectionedEditing,
     String? libraryLayout,
+    bool? showLibraryIntro,
     bool? keepScreenOn,
     DateTime? settingsUpdatedAt,
   }) => AppSettings(
@@ -181,12 +184,14 @@ class AppSettings {
     checkForUpdates: checkForUpdates ?? this.checkForUpdates,
     sectionedEditing: sectionedEditing ?? this.sectionedEditing,
     libraryLayout: libraryLayout ?? this.libraryLayout,
+    showLibraryIntro: showLibraryIntro ?? this.showLibraryIntro,
     keepScreenOn: keepScreenOn ?? this.keepScreenOn,
     settingsUpdatedAt: settingsUpdatedAt ?? this.settingsUpdatedAt,
   );
 
   Map<String, dynamic> toJson() => {
     'libraryLayout': libraryLayout,
+    'showLibraryIntro': showLibraryIntro,
     'keepScreenOn': keepScreenOn,
     'localeCode': localeCode,
     'themeMode': themeMode.name,
@@ -224,6 +229,7 @@ class AppSettings {
     final modeName = json['themeMode'] as String? ?? 'system';
     return AppSettings(
       libraryLayout: json['libraryLayout'] as String? ?? 'standard',
+      showLibraryIntro: json['showLibraryIntro'] == true,
       keepScreenOn: json['keepScreenOn'] as bool? ?? false,
       localeCode: json['localeCode'] as String? ?? 'system',
       themeMode: ThemeMode.values.firstWhere(

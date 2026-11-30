@@ -131,6 +131,16 @@ class SepiaApp extends StatefulWidget {
 class _SepiaAppState extends State<SepiaApp> {
   late AppSettings _settings;
 
+  static Object _shellPreferences(AppSettings settings) => (
+    settings.localeCode,
+    settings.themeMode,
+    settings.seedColor,
+    settings.appBackground,
+    settings.darkAppBackground,
+    settings.amoledTheme,
+    settings.uiScale,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -154,7 +164,9 @@ class _SepiaAppState extends State<SepiaApp> {
   /// already observed by the screens that display them.
   void _refreshSettings() {
     final next = widget.controller.settings;
-    if (!identical(next, _settings) && mounted) {
+    if (mounted &&
+        !identical(next, _settings) &&
+        _shellPreferences(next) != _shellPreferences(_settings)) {
       setState(() => _settings = next);
     }
   }
