@@ -57,6 +57,7 @@ class StorageService {
 
   static const _documentsKey = 'sepia.documents.v1';
   static const _settingsKey = 'sepia.settings.v1';
+  static const _libraryIntroSeenKey = 'sepia.libraryIntroSeen.v1';
   static const _foldersKey = 'sepia.folders.v1';
   static const _bookmarksKey = 'sepia.bookmarks.v1';
   static const _syncConfigKey = 'sepia.syncconfig.v1';
@@ -127,6 +128,7 @@ class StorageService {
           config = SyncConfig(
             enabled: legacy['syncEnabled'] as bool? ?? true,
             serverUrl: legacy['syncServerUrl'] as String? ?? '',
+            token: legacy['syncToken'] as String? ?? '',
           );
         } catch (_) {
           config = const SyncConfig();
@@ -201,6 +203,18 @@ class StorageService {
   Future<List<LibraryFolder>> loadLocalFolders() async {
     final prefs = await SharedPreferences.getInstance();
     return _decodeListRaw(prefs.getString(_foldersKey), _decodeFolders);
+  }
+
+  /// The initial presentation is per installation, even when settings sync.
+  /// Existing libraries already had the presentation in their standard layout.
+  Future<bool> claimFirstLibraryIntro() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_libraryIntroSeenKey) == true ||
+        prefs.containsKey(_documentsKey)) {
+      return false;
+    }
+    await prefs.setBool(_libraryIntroSeenKey, true);
+    return true;
   }
 
   Future<List<ReadingBookmark>> loadLocalBookmarks() async {
@@ -674,7 +688,9 @@ class StorageService {
           ? await compute(_joinDocumentJsonRecords, records)
           : _joinDocumentJsonRecords(records);
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_documentsKey, encoded);
+      if (!await prefs.setString(_documentsKey, encoded)) {
+        throw StateError('Could not write the local document snapshot');
+      }
     });
     _pendingDocumentWrites = write.then<void>((_) {}, onError: (_, _) {});
     return write;
@@ -685,15 +701,13 @@ class StorageService {
     Map<String, dynamic> changed,
   ) => _enqueuePush(() async {
     final config = await loadSyncConfig();
+    if (!config.enabled) return;
     final generation = _connectionGeneration;
-    var supportsMerge = generation == _connectionGeneration
-        ? _mergeWriteCapability
-        : null;
+    var supportsMerge = _mergeWriteCapability;
     if (supportsMerge == null) {
       final probed = await _probeMergeSupport(config);
-      if (probed != null && generation == _connectionGeneration) {
-        _mergeWriteCapability = probed;
-      }
+      if (generation != _connectionGeneration) return;
+      _mergeWriteCapability = probed;
       supportsMerge = probed ?? false;
     }
     // Modern servers receive one small record. Only construct a complete

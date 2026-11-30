@@ -5,10 +5,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:sepia_reader/app.dart';
+import 'package:sepia_reader/l10n/app_localizations.dart';
 import 'package:sepia_reader/models/app_settings.dart';
+import 'package:sepia_reader/models/library_document.dart';
+import 'package:sepia_reader/screens/editor_screen.dart';
+import 'package:sepia_reader/services/storage_service.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 
 import 'support/offline_updates.dart';
+
+class _TestStorage extends StorageService {
+  bool failWrites = false;
+  int writes = 0;
+
+  @override
+  Future<void> saveDocument(
+    List<LibraryDocument> documents,
+    LibraryDocument changed,
+  ) async {
+    writes++;
+    if (failWrites) throw StateError('test write failure');
+    await super.saveDocument(documents, changed);
+  }
+}
 
 /// The document title used to be a live [TextField] in the editor's AppBar,
 /// which made it the first focusable node of the route: whenever a modal
@@ -18,7 +37,10 @@ import 'support/offline_updates.dart';
 /// these tests pin both halves of that: no editable title by default, and
 /// still an editable one when the user actually taps it.
 void main() {
-  Future<void> openEditor(WidgetTester tester) async {
+  Future<void> openEditor(
+    WidgetTester tester, {
+    StorageService? storage,
+  }) async {
     tester.view.physicalSize = const Size(900, 1100);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -28,7 +50,10 @@ void main() {
         const AppSettings(localeCode: 'pt_BR').toJson(),
       ),
     });
-    final controller = AppController(updateChecker: offlineUpdateChecker());
+    final controller = AppController(
+      storage: storage,
+      updateChecker: offlineUpdateChecker(),
+    );
     await controller.initialize();
     await tester.pumpWidget(SepiaApp(controller: controller));
     await tester.pumpAndSettle();
@@ -97,5 +122,54 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('um documento ausente abre uma tela recuperável', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(updateChecker: offlineUpdateChecker());
+    await controller.initialize();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('pt'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: EditorScreen(controller: controller, documentId: 'ausente'),
+      ),
+    );
+    final missing = AppLocalizations.of(tester.element(find.byType(Scaffold)))
+        .documentNotFound;
+    expect(find.text(missing), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('mover o cursor não salva e uma falha preserva o rascunho', (
+    tester,
+  ) async {
+    final storage = _TestStorage();
+    await openEditor(tester, storage: storage);
+    final field = find.byType(TextField);
+    final controller = tester.widget<TextField>(field).controller!;
+    controller.selection = const TextSelection.collapsed(offset: 2);
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(storage.writes, 0);
+
+    storage.failWrites = true;
+    await tester.enterText(field, 'Texto ainda no editor');
+    await tester.pump();
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    await navigator.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.byType(EditorScreen), findsOneWidget);
+    expect(controller.text, 'Texto ainda no editor');
+    expect(find.byType(SnackBar), findsOneWidget);
+
+    storage.failWrites = false;
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(EditorScreen), findsNothing);
+    final documents = await storage.loadLocalDocuments();
+    expect(documents.single.content, 'Texto ainda no editor');
   });
 }

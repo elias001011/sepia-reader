@@ -229,7 +229,7 @@ flutter build apk --release                   # universal, all of them
 For the trimmed variant, do the same from the `Lite` branch
 (`git switch Lite`). The release CI builds both on every tag.
 
-The web script bundles the Flutter runtime, the fifteen reading families, and the Noto fallbacks for emoji and symbols into `build/web` itself; the app depends on neither Google Fonts nor a CDN at runtime. The `Lite` branch bundles the same fonts.
+The web script bundles the Flutter runtime, the fifteen reading families (the non-default ones loaded on demand), and the Noto fallbacks for emoji and symbols into `build/web` itself; the app depends on neither Google Fonts nor a CDN at runtime. The `Lite` branch bundles the same fonts.
 
 Neural voices run through `sherpa_onnx`, which ships native libraries for every Android architecture. That is what `--split-per-abi` is for: an `arm64-v8a` APK carries only the library its own device needs, while the universal one carries all of them. The voice models are **not** in the APK — the app downloads them on demand from its settings. The `Lite` branch does not include `sherpa_onnx`.
 

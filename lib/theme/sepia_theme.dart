@@ -113,6 +113,16 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       surfaceTintColor: Colors.transparent,
       dragHandleSize: const Size(40, 4),
       dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      modalElevation: 0,
+      modalBarrierColor: scheme.scrim.withValues(alpha: .36),
+    ),
+    floatingActionButtonTheme: const FloatingActionButtonThemeData(
+      elevation: 1,
+      hoverElevation: 2,
+      focusElevation: 2,
+      highlightElevation: 1,
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerHigh,

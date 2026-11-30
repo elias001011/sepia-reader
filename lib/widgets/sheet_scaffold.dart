@@ -182,11 +182,20 @@ class SheetScaffold extends StatelessWidget {
   final Future<void> Function()? onClose;
   final double maxWidth;
 
-  static const _bodyPadding = EdgeInsets.fromLTRB(20, 4, 20, 16);
+  static const _bodyPadding = EdgeInsets.fromLTRB(18, 4, 18, 14);
 
   @override
   Widget build(BuildContext context) {
     final description = this.description;
+    final intro = description == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              description,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          );
     // Escape closes on a desktop keyboard. The modal barrier is the pointer
     // equivalent; both end up in the same place, including the unsaved-changes
     // question when there is one.
@@ -203,16 +212,7 @@ class SheetScaffold extends StatelessWidget {
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
       child: SafeArea(
         top: false,
-        // `heightFactor: 1.0` matters: given a bounded height (the sheet's
-        // own maxHeight), plain `Center` sizes itself to fill all of it
-        // before centering its child — Flutter says so explicitly in its own
-        // docs — which is what left a slab of empty sheet below any content
-        // shorter than that cap. `heightFactor` pins Center's height to the
-        // child's instead. Width is left alone: expanding-then-capping via
-        // the `ConstrainedBox` below is exactly what centers it, and a
-        // `Row` here (tried first) does the capping wrong — a Row hands
-        // non-flex children an *unbounded* main axis, so the ConstrainedBox
-        // renders at its full maxWidth and overflows on anything narrower.
+        // Center the capped content while letting short panels hug their body.
         child: Center(
           heightFactor: 1.0,
           child: ConstrainedBox(
@@ -222,12 +222,13 @@ class SheetScaffold extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 8, 0),
+                  padding: const EdgeInsetsDirectional.fromSTEB(18, 0, 4, 0),
                   child: Row(
                     children: [
                       Expanded(
                         child: Text(
                           title,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.headlineSmall
                               ?.copyWith(fontWeight: FontWeight.w700),
@@ -242,33 +243,29 @@ class SheetScaffold extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (description != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                    child: Text(
-                      description,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
                 Flexible(
                   child: itemBuilder == null
                       ? SingleChildScrollView(
                           padding: _bodyPadding,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: children,
+                            children: [?intro, ...children],
                           ),
                         )
                       : ListView.builder(
                           padding: _bodyPadding,
                           shrinkWrap: true,
-                          itemCount: itemCount,
-                          itemBuilder: itemBuilder!,
+                          itemCount: itemCount! + (intro == null ? 0 : 1),
+                          itemBuilder: intro == null
+                              ? itemBuilder!
+                              : (context, index) => index == 0
+                                    ? intro
+                                    : itemBuilder!(context, index - 1),
                         ),
                 ),
                 if (footer != null)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
                     child: footer,
                   ),
               ],

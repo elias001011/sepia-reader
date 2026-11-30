@@ -174,11 +174,18 @@ class AppLocalizationsPt extends AppLocalizations {
   String get newDocument => 'Novo documento';
 
   @override
-  String get libraryHero => 'Sua biblioteca,\nno seu ritmo.';
+  String get libraryHero => 'Sua biblioteca, no seu ritmo.';
 
   @override
   String get libraryHeroDescription =>
       'Leia sem ruído. Escreva sem sair daqui.';
+
+  @override
+  String get showLibraryIntro => 'Mostrar apresentação da biblioteca';
+
+  @override
+  String get showLibraryIntroHint =>
+      'Exibe o cartão de boas-vindas na tela inicial, em todos os layouts.';
 
   @override
   String get searchHint => 'Buscar por título ou conteúdo…';
@@ -689,6 +696,9 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get ttsLoadingVoices => 'Procurando vozes…';
+
+  @override
+  String get ttsPreparing => 'Preparando a voz…';
 
   @override
   String get ttsListen => 'Ouvir';

@@ -130,7 +130,7 @@ flutter build apk --release                   # universal, todas juntas
 Para a variante enxuta, faça o mesmo a partir da branch `Lite`
 (`git switch Lite`). O CI de release já compila as duas a cada tag.
 
-O script web inclui o runtime Flutter, as quinze famílias de leitura, os fallbacks Noto para emojis e símbolos, e roda tudo a partir do próprio `build/web`; a aplicação não depende de Google Fonts nem de um CDN em execução. A branch `Lite` empacota as mesmas fontes.
+O script web inclui o runtime Flutter, as quinze famílias de leitura (as que não são o padrão, carregadas sob demanda), os fallbacks Noto para emojis e símbolos, e roda tudo a partir do próprio `build/web`; a aplicação não depende de Google Fonts nem de um CDN em execução. A branch `Lite` empacota as mesmas fontes.
 
 As vozes neurais rodam via `sherpa_onnx`, que traz bibliotecas nativas para cada arquitetura Android. Por isso o `--split-per-abi`: um APK `arm64-v8a` carrega só a biblioteca do próprio aparelho, enquanto o universal carrega as de todas. Os modelos de voz **não** vão no APK — são baixados sob demanda pelo app, de dentro das configurações. A branch `Lite` não inclui `sherpa_onnx`.
 
