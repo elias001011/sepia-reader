@@ -2,6 +2,8 @@
 
 ## Não lançado
 
+## 2.6.1 — 2026-11-30
+
 - Remove o recuo vazio nas opções sem ícone ou amostra de cor, tanto no campo quanto na lista de seleção.
 - Mantém o contraste dos nomes dos temas de leitura e permite rolar o aviso de privacidade da voz remota em janelas baixas.
 - Mostra a apresentação da biblioteca no primeiro uso e permite reativá-la em qualquer layout. A busca fica disponível na mesma posição e os menus de criar e importar usam o painel padrão.
