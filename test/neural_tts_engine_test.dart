@@ -29,6 +29,7 @@ class TestOutput implements SpeechAudioOutput {
   Future<void> stop() async {
     if (failStop) throw StateError('test stop failure');
   }
+
   @override
   Future<void> dispose() async {
     disposed++;

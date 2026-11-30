@@ -28,6 +28,7 @@ class Output implements RemoteAudioOutput {
   Future<void> stop() async {
     if (failStop) throw StateError('test stop failure');
   }
+
   @override
   Future<void> dispose() async {
     disposed++;
@@ -44,7 +45,8 @@ void main() {
   test('libera a saída remota mesmo quando parar o áudio falha', () async {
     final output = Output()..failStop = true;
     final engine = RemoteTtsEngine(
-      loadConfig: () async => const RemoteSpeechConfig(apiKey: 'test', consent: true),
+      loadConfig: () async =>
+          const RemoteSpeechConfig(apiKey: 'test', consent: true),
       output: output,
     );
     await engine.prepare();

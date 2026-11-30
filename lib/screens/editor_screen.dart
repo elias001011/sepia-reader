@@ -691,7 +691,6 @@ class _EditorScreenState extends State<EditorScreen>
   ) async {
     final session = _readerSourceSnapshot;
     if (session == null || _listenStarting) return;
-    bool isCurrent() => mounted && identical(_readerSourceSnapshot, session);
     final settings = widget.controller.settings;
     // While this runs, _startListening owns error reporting: the controller
     // listener must not pop the neural error it is about to swallow by
@@ -700,22 +699,27 @@ class _EditorScreenState extends State<EditorScreen>
     _listenStartingFor = session;
     try {
       await _ensureEngine();
-      if (!isCurrent()) return;
+      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
       // One rebuild, to put the player bar's listener into the tree. Every
       // update after this comes through the listener instead.
       setState(() {});
       final controller = _tts!;
 
-      Future<TtsStartResult> run() => controller.start(
-        document: document,
-        section: section,
-        voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
-        rate: settings.ttsRate,
-        pitch: settings.ttsPitch,
-      );
+      Future<TtsStartResult> run() async {
+        final result = await controller.start(
+          document: document,
+          section: section,
+          voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
+          rate: settings.ttsRate,
+          pitch: settings.ttsPitch,
+        );
+        return result == TtsStartResult.playing && controller.error != null
+            ? TtsStartResult.failed
+            : result;
+      }
 
       var result = await run();
-      if (!isCurrent()) return;
+      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
 
       // A neural voice depends on a downloaded model, native inference and the
       // device's audio output — three things that can be missing or broken in
@@ -729,9 +733,9 @@ class _EditorScreenState extends State<EditorScreen>
         await controller.useEngine(
           SystemTtsEngine(preferredLanguage: _preferredLanguage(settings)),
         );
-        if (!isCurrent()) return;
+        if (!mounted || !identical(_readerSourceSnapshot, session)) return;
         result = await run();
-        if (!isCurrent()) return;
+        if (!mounted || !identical(_readerSourceSnapshot, session)) return;
         if (result == TtsStartResult.playing) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(context.l10n.ttsFellBackToSystem)),

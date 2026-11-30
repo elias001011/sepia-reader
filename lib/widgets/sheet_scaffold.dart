@@ -182,7 +182,10 @@ class SheetScaffold extends StatelessWidget {
         ? null
         : Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text(description, style: Theme.of(context).textTheme.bodySmall),
+            child: Text(
+              description,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           );
     // Escape closes on a desktop keyboard. The modal barrier is the pointer
     // equivalent; both end up in the same place, including the unsaved-changes
@@ -231,7 +234,7 @@ class SheetScaffold extends StatelessWidget {
                       padding: _bodyPadding,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [if (intro != null) intro, ...children],
+                        children: [?intro, ...children],
                       ),
                     )
                   : ListView.builder(
@@ -241,8 +244,8 @@ class SheetScaffold extends StatelessWidget {
                       itemBuilder: intro == null
                           ? itemBuilder!
                           : (context, index) => index == 0
-                              ? intro
-                              : itemBuilder!(context, index - 1),
+                                ? intro
+                                : itemBuilder!(context, index - 1),
                     ),
             ),
             if (footer != null)

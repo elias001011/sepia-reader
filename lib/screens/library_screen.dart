@@ -785,7 +785,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
+                    constraints: const BoxConstraints(
+                      maxWidth: _libraryMaxWidth,
+                    ),
                     child: VoiceDownloadBanner(
                       downloads: widget.controller.voiceDownloads,
                     ),
@@ -796,7 +798,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
+                        constraints: const BoxConstraints(
+                          maxWidth: _libraryMaxWidth,
+                        ),
                         child: UpdateCard(
                           update: update,
                           onDismiss: () => setState(() => _update = null),
@@ -807,7 +811,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 if (_isImportingFolder || _isImportingFiles)
                   Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
+                      constraints: const BoxConstraints(
+                        maxWidth: _libraryMaxWidth,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                         child: ClipRRect(

@@ -79,8 +79,7 @@ class TtsPlaybackController extends ChangeNotifier {
   TtsPlaybackState get state => _state;
   bool get isActive => _state != TtsPlaybackState.idle;
   bool get isPlaying => _state == TtsPlaybackState.playing;
-  bool get canChangePlayback =>
-      isPlaying || _state == TtsPlaybackState.paused;
+  bool get canChangePlayback => isPlaying || _state == TtsPlaybackState.paused;
   String? get sectionTitle => _sectionTitle;
   String? get documentId => _documentId;
   String? get error => _error;
@@ -114,6 +113,7 @@ class TtsPlaybackController extends ChangeNotifier {
     required double rate,
     required double pitch,
   }) async {
+    if (_disposed) return TtsStartResult.cancelled;
     _error = null;
     final stopped = stop();
     final generation = _generation;
