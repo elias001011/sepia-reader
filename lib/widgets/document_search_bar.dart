@@ -59,7 +59,8 @@ class DocumentSearchBar extends StatelessWidget {
             ),
           ),
           if (status != null)
-            Flexible(
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 72),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Semantics(

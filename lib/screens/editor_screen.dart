@@ -1570,29 +1570,32 @@ class _EditorScreenState extends State<EditorScreen>
       Expanded(
         child: Column(
           children: [
-            ColoredBox(
-              color: Theme.of(context).colorScheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  const SizedBox(width: 20),
-                  Expanded(
-                    child: Text(
-                      context.l10n.readingLabel,
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(letterSpacing: 1.2),
+            SizedBox(
+              height: 40,
+              child: ColoredBox(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: Text(
+                        context.l10n.readingLabel,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(letterSpacing: 1.2),
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: context.l10n.documentSearch,
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 40,
-                      height: 40,
+                    IconButton(
+                      tooltip: context.l10n.documentSearch,
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 40,
+                      ),
+                      onPressed: () => _openFind(target: _FindTarget.preview),
+                      icon: const Icon(Icons.search_rounded, size: 18),
                     ),
-                    onPressed: () => _openFind(target: _FindTarget.preview),
-                    icon: const Icon(Icons.search_rounded, size: 18),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
             Expanded(child: _preview(context)),
