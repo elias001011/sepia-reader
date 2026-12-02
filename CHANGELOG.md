@@ -8,6 +8,7 @@
 - Reúne a lupa e os controles na mesma barra flutuante do leitor. A barra demora mais um segundo para desaparecer e fica visível durante a busca.
 - Atualiza o painel de marcadores após exclusões, compacta o espaço entre a seção de cores e a fonte e adapta a barra do leitor a janelas estreitas.
 - Adiciona atalhos de teclado à biblioteca, à edição e à leitura, reaproveita a divisão de arquivos de código e impede que o desfazer misture capítulos.
+- Garante que a compilação web preserve a página de entrada ao reutilizar o diretório de build.
 - Documenta modelos leves de TTS para português brasileiro.
 
 ## 2.6.1 — 2026-11-30
