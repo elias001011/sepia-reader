@@ -188,6 +188,20 @@ class AppLocalizationsPt extends AppLocalizations {
       'Exibe o cartão de boas-vindas na tela inicial, em todos os layouts.';
 
   @override
+  String get documentSearch => 'Buscar no documento';
+
+  @override
+  String get documentSearchPrevious => 'Ocorrência anterior';
+
+  @override
+  String get documentSearchNext => 'Próxima ocorrência';
+
+  @override
+  String documentSearchCount(int current, int total) {
+    return '$current de $total ocorrências';
+  }
+
+  @override
   String get searchHint => 'Buscar por título ou conteúdo…';
 
   @override

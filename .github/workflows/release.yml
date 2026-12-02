@@ -127,7 +127,8 @@ jobs:
             if [[ -f "$src" ]]; then
               cp "$src" "build/release-apks/${abi}.apk"
             else
-              echo "::warning::no APK produced for $abi"
+              echo "::error::No Sépia APK produced for $abi"
+              exit 1
             fi
           done
           flutter build apk --release
@@ -170,7 +171,11 @@ jobs:
           flutter build apk --release --split-per-abi
           for abi in arm64-v8a armeabi-v7a x86_64; do
             src="build/app/outputs/flutter-apk/app-${abi}-release.apk"
-            [[ -f "$src" ]] && cp "$src" "build/lite-apks/${abi}.apk" || echo "::warning::no Lite APK for $abi"
+            if [[ ! -f "$src" ]]; then
+              echo "::error::No Sépia Lite APK produced for $abi"
+              exit 1
+            fi
+            cp "$src" "build/lite-apks/${abi}.apk"
           done
           flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk build/lite-apks/universal.apk
@@ -196,9 +201,9 @@ jobs:
           mkdir -p dist
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
             src="build/release-apks/${abi}.apk"
-            [[ -f "$src" ]] && cp "$src" "dist/sepia-${VERSION}-android-${abi}.apk"
+            cp "$src" "dist/sepia-${VERSION}-android-${abi}.apk"
             lite="../sepia-lite/build/lite-apks/${abi}.apk"
-            [[ -f "$lite" ]] && cp "$lite" "dist/sepia-lite-${VERSION}-android-${abi}.apk"
+            cp "$lite" "dist/sepia-lite-${VERSION}-android-${abi}.apk"
           done
           tar -C build/web -czf "dist/sepia-${VERSION}-web.tar.gz" .
           linux_dir="build/sepia-${VERSION}-linux-x64"

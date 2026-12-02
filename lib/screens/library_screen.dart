@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../models/document_drop.dart';
@@ -19,6 +20,7 @@ import '../services/folder_importer.dart';
 import '../services/update_checker.dart';
 import '../state/app_controller.dart';
 import '../widgets/name_entry_sheet.dart';
+import '../widgets/primary_shortcut.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
 import '../widgets/voice_download_banner.dart';
@@ -56,6 +58,7 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   final _searchController = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'Search library');
   String _query = '';
   String? _currentFolderId;
   Timer? _searchDebounce;
@@ -137,6 +140,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _documentDropBinding.dispose();
     _searchDebounce?.cancel();
     _searchController.dispose();
+    _searchFocus.dispose();
     _libraryScroll.dispose();
     super.dispose();
   }
@@ -338,7 +342,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ? _headerHeight
         : MediaQuery.paddingOf(context).top + 72;
 
-    return PopScope(
+    final screen = PopScope(
       canPop:
           _currentFolderId == null &&
           !_selecting &&
@@ -514,7 +518,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
             : null,
       ),
     );
+    return _withShortcuts(screen);
   }
+
+  Widget _withShortcuts(Widget child) => CallbackShortcuts(
+    bindings: {
+      if (!_selecting) ...{
+        primaryShortcut(LogicalKeyboardKey.keyF): _searchFocus.requestFocus,
+        primaryShortcut(LogicalKeyboardKey.keyN): _createDocument,
+        primaryShortcut(LogicalKeyboardKey.keyO): _importFiles,
+      },
+      const SingleActivator(LogicalKeyboardKey.escape): () {
+        if (_selecting) {
+          _clearSelection();
+        } else if (_searchController.text.isNotEmpty ||
+            _query.isNotEmpty ||
+            _searchRunning) {
+          _clearSearch();
+        } else if (_currentFolderId != null) {
+          _enterFolder(
+            widget.controller.folderById(_currentFolderId!)?.parentId,
+          );
+        }
+      },
+    },
+    child: Focus(autofocus: true, skipTraversal: true, child: child),
+  );
 
   Widget _libraryCard({
     required int index,
@@ -914,6 +943,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Widget _searchField(BuildContext context) => TextField(
     controller: _searchController,
+    focusNode: _searchFocus,
     onChanged: _onSearchChanged,
     decoration: InputDecoration(
       hintText: context.l10n.searchHint,

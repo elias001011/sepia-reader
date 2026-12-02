@@ -57,6 +57,16 @@
   "libraryHeroDescription": "Read without noise. Write without leaving.",
   "showLibraryIntro": "Show the library introduction",
   "showLibraryIntroHint": "Displays the welcome card on the library home screen in every layout.",
+  "documentSearch": "Find in document",
+  "documentSearchPrevious": "Previous match",
+  "documentSearchNext": "Next match",
+  "documentSearchCount": "{current} of {total} matches",
+  "@documentSearchCount": {
+    "placeholders": {
+      "current": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
   "searchHint": "Search by title or content…",
   "importFiles": "Import files",
   "importFolder": "Import folder",

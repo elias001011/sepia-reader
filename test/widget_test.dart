@@ -59,9 +59,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester.getSize(
-        find.descendant(
-          of: find.byTooltip('Voltar à biblioteca'),
-          matching: find.byType(IconButton),
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IconButton && widget.tooltip == 'Voltar à biblioteca',
         ),
       ),
       const Size(36, 36),
@@ -108,10 +108,11 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump(const Duration(milliseconds: 200));
-
     final controls = find.byKey(const ValueKey('reader-controls'));
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.widget<AnimatedOpacity>(controls).opacity, 1);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 200));
     expect(tester.widget<AnimatedOpacity>(controls).opacity, 0);
 
     await tester.tapAt(const Offset(195, 20));

@@ -39,6 +39,15 @@ A calm, local-first Markdown library, reader, and editor built with Flutter. Sé
 - chapter navigation in reading mode: a button next to Listen that opens a chapter picker to jump to any section;
 - syntax highlighting for Dart, JavaScript, TypeScript, JSON, YAML, HTML, CSS, Python, Java, Kotlin, Swift, shell, SQL, and XML.
 
+### Desktop shortcuts
+
+On macOS, use **⌘** in place of **Ctrl**.
+
+- **Library.** **Ctrl+F** focuses search, **Ctrl+N** creates a document, and **Ctrl+O** imports files.
+- **Editor and viewer.** **Ctrl+F** finds within the document, **Ctrl+S** saves, and **Ctrl+B** / **Ctrl+I** apply bold and italic in the Markdown editor.
+- **Reading mode.** **Ctrl+Enter** toggles reading mode, **Ctrl+B** bookmarks the passage, **Ctrl+Shift+B** opens bookmarks, and **F4** shows the toolbar.
+- **Find bar.** **Enter** or **F3** selects the next match. Hold **Shift** to go to the previous match. **Esc** closes the bar.
+
 ### Keeping
 - local library with search, favourites, folders, subfolders, and word counts;
 - create `.md` and `.txt` at the root or inside a folder;
