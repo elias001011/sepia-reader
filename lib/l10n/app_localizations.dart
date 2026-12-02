@@ -440,6 +440,30 @@ abstract class AppLocalizations {
   /// **'Displays the welcome card on the library home screen in every layout.'**
   String get showLibraryIntroHint;
 
+  /// No description provided for @documentSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Find in document'**
+  String get documentSearch;
+
+  /// No description provided for @documentSearchPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous match'**
+  String get documentSearchPrevious;
+
+  /// No description provided for @documentSearchNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next match'**
+  String get documentSearchNext;
+
+  /// No description provided for @documentSearchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} of {total} matches'**
+  String documentSearchCount(int current, int total);
+
   /// No description provided for @searchHint.
   ///
   /// In en, this message translates to:

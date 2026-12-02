@@ -9,27 +9,28 @@ import 'reader_selection.dart';
 import '../models/library_document.dart';
 import '../services/desktop_header_colors.dart';
 import '../services/document_kind.dart';
+import '../services/document_search.dart';
 
 /// Splits a document's content into the same fixed, index-addressable chunks
 /// used both to render it (via [ScrollablePositionedList]) and to anchor
 /// bookmarks. An index into this list is stable regardless of how much of
 /// the list has actually been laid out, unlike a scroll-pixel fraction — see
 /// [splitMarkdownBlocks] and [splitPlainTextChunks] for why that matters.
-List<String> chunksForDocument(LibraryDocument document) {
+List<String> chunksForDocument(
+  LibraryDocument document, {
+  bool asSource = false,
+}) {
+  final markdown = !asSource && document.isMarkdown;
   final cached = _chunkCache;
   if (cached != null &&
-      cached.markdown == document.isMarkdown &&
+      cached.markdown == markdown &&
       identical(cached.content, document.content)) {
     return cached.chunks;
   }
-  final chunks = document.isMarkdown
+  final chunks = markdown
       ? splitMarkdownBlocks(document.content)
       : splitPlainTextChunks(document.content);
-  _chunkCache = (
-    content: document.content,
-    markdown: document.isMarkdown,
-    chunks: chunks,
-  );
+  _chunkCache = (content: document.content, markdown: markdown, chunks: chunks);
   return chunks;
 }
 
@@ -318,6 +319,8 @@ class DocumentView extends StatelessWidget {
     this.itemScrollController,
     this.itemPositionsListener,
     this.asSource = false,
+    this.searchMatch,
+    this.searchLineKey,
   });
   final LibraryDocument document;
   final AppSettings settings;
@@ -328,6 +331,8 @@ class DocumentView extends StatelessWidget {
   /// Forces the monospace viewer even for a kind that would normally be
   /// rendered — how "show me the HTML source" is expressed.
   final bool asSource;
+  final DocumentMatch? searchMatch;
+  final GlobalKey? searchLineKey;
 
   /// Whether [document] is shown by the prose reader rather than the code
   /// viewer. Source and code files use the app's theme, not the reader's paper.
@@ -349,6 +354,8 @@ class DocumentView extends StatelessWidget {
         itemScrollController: itemScrollController,
         itemPositionsListener: itemPositionsListener,
         padding: padding,
+        searchMatch: searchMatch,
+        searchLineKey: searchLineKey,
       );
     }
     final scheme = Theme.of(context).colorScheme;
@@ -451,18 +458,23 @@ class DocumentView extends StatelessWidget {
     // to be put back by hand — without it every paragraph, heading and list
     // butted straight up against the next one.
     final blockSpacing = settings.readerFontSize * 0.8;
+    final searchColor = _accent(readerBackground).withValues(alpha: .26);
 
     Widget itemFor(int index) {
       final chunk = chunks[index];
+      final match = searchMatch?.chunk == index ? searchMatch : null;
       if (document.isMarkdown) {
         if (isLinkDefinitionOnly(chunk)) return const SizedBox.shrink();
         if (isMathBlock(chunk)) {
           return Padding(
             padding: EdgeInsets.symmetric(vertical: blockSpacing / 2),
-            child: FormulaBlock(
-              source: chunk,
-              textColor: readerText,
-              fontSize: settings.readerFontSize,
+            child: ColoredBox(
+              color: match == null ? Colors.transparent : searchColor,
+              child: FormulaBlock(
+                source: chunk,
+                textColor: readerText,
+                fontSize: settings.readerFontSize,
+              ),
             ),
           );
         }
@@ -475,34 +487,43 @@ class DocumentView extends StatelessWidget {
             top: startsSection ? blockSpacing * 1.6 : 0,
             bottom: blockSpacing,
           ),
-          child: MarkdownBody(
-            data: chunk.contains('[')
-                ? '${rewriteFootnotes(chunk)}$linkDefinitions'
-                : chunk,
-            selectable: false,
-            softLineBreak: true,
-            syntaxHighlighter: syntaxHighlighter,
-            styleSheet: markdownStyle,
-            builders: {
-              'code': DiagramAwareCodeBuilder(
-                textColor: readerText,
-                fontSize: settings.readerFontSize,
-              ),
-            },
+          child: ColoredBox(
+            color: match == null ? Colors.transparent : searchColor,
+            child: MarkdownBody(
+              data: chunk.contains('[')
+                  ? '${rewriteFootnotes(chunk)}$linkDefinitions'
+                  : chunk,
+              selectable: false,
+              softLineBreak: true,
+              syntaxHighlighter: syntaxHighlighter,
+              styleSheet: markdownStyle,
+              builders: {
+                'code': DiagramAwareCodeBuilder(
+                  textColor: readerText,
+                  fontSize: settings.readerFontSize,
+                ),
+              },
+            ),
           ),
         );
       }
       return Padding(
         padding: EdgeInsets.only(bottom: blockSpacing / 2),
         child: Text.rich(
-          isCodeExtension(document.extension)
-              ? highlightedSpan(
-                  chunk,
-                  document.extension,
-                  readerText,
-                  settings.readerFontSize,
-                )
-              : TextSpan(text: chunk, style: base),
+          match == null
+              ? TextSpan(text: chunk, style: base)
+              : TextSpan(
+                  style: base,
+                  children: [
+                    TextSpan(text: chunk.substring(0, match.start)),
+                    TextSpan(
+                      text: chunk.substring(match.start, match.end),
+                      style: TextStyle(backgroundColor: searchColor),
+                    ),
+                    TextSpan(text: chunk.substring(match.end)),
+                  ],
+                ),
+          key: match == null ? null : searchLineKey,
         ),
       );
     }
@@ -735,18 +756,25 @@ class CodeViewer extends StatelessWidget {
     this.itemScrollController,
     this.itemPositionsListener,
     this.padding = const EdgeInsets.symmetric(horizontal: 28, vertical: 44),
+    this.searchMatch,
+    this.searchLineKey,
   });
 
   final LibraryDocument document;
   final ItemScrollController? itemScrollController;
   final ItemPositionsListener? itemPositionsListener;
   final EdgeInsets padding;
+  final DocumentMatch? searchMatch;
+  final GlobalKey? searchLineKey;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final chunks = splitPlainTextChunks(document.content);
-    final totalLines = document.content.split('\n').length;
+    final chunks = chunksForDocument(document, asSource: true);
+    final totalLines =
+        (chunks.length - 1) * plainTextChunkLines +
+        '\n'.allMatches(chunks.last).length +
+        1;
     final gutterWidth = 14.0 + '$totalLines'.length * 8.5;
 
     return ColoredBox(
@@ -765,6 +793,7 @@ class CodeViewer extends StatelessWidget {
           itemCount: chunks.length,
           itemBuilder: (context, index) {
             final firstLine = index * plainTextChunkLines + 1;
+            final match = searchMatch?.chunk == index ? searchMatch : null;
             final lines = highlightedLines(
               chunks[index],
               document.extension,
@@ -777,27 +806,33 @@ class CodeViewer extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (var i = 0; i < lines.length; i++)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: gutterWidth,
-                          child: Text(
-                            '${firstLine + i}',
-                            textAlign: TextAlign.right,
-                            style: TextStyle(
-                              fontFamily: 'Roboto Mono',
-                              fontSize: 12.5,
-                              height: 1.6,
-                              color: scheme.onSurfaceVariant.withValues(
-                                alpha: .55,
+                    ColoredBox(
+                      key: i == match?.line ? searchLineKey : null,
+                      color: i == match?.line
+                          ? scheme.tertiaryContainer.withValues(alpha: .55)
+                          : Colors.transparent,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: gutterWidth,
+                            child: Text(
+                              '${firstLine + i}',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontFamily: 'Roboto Mono',
+                                fontSize: 12.5,
+                                height: 1.6,
+                                color: scheme.onSurfaceVariant.withValues(
+                                  alpha: .55,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(child: Text.rich(lines[i])),
-                      ],
+                          const SizedBox(width: 12),
+                          Expanded(child: Text.rich(lines[i])),
+                        ],
+                      ),
                     ),
                 ],
               ),

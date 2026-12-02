@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -12,6 +14,7 @@ import '../models/library_document.dart';
 import '../services/desktop_header_colors.dart';
 import '../services/document_io.dart';
 import '../services/document_kind.dart';
+import '../services/document_search.dart';
 import '../services/document_sections.dart';
 import '../services/html_preview.dart';
 import '../services/tts/neural_tts_engine.dart';
@@ -22,7 +25,9 @@ import '../services/tts/tts_playback.dart';
 import '../services/tts/voice_catalog.dart';
 import '../services/tts/voice_store.dart';
 import '../state/app_controller.dart';
+import '../widgets/document_search_bar.dart';
 import '../widgets/markdown_view.dart';
+import '../widgets/primary_shortcut.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
 import 'bookmarks_sheet.dart';
@@ -63,6 +68,8 @@ String _joinEditorSections(List<String> parts) => parts.join();
   );
 }
 
+enum _FindTarget { editor, preview, reader }
+
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -78,7 +85,30 @@ class EditorScreen extends StatefulWidget {
 
 class _EditorScreenState extends State<EditorScreen>
     with WidgetsBindingObserver {
-  late final TextEditingController _contentController;
+  late final _EditorTextController _contentController;
+  var _editorFieldKey = GlobalKey();
+  final _screenFocus = FocusNode(debugLabel: 'Document');
+  final _editorFocus = FocusNode(debugLabel: 'Editor');
+  final _previewFocus = FocusNode(debugLabel: 'Preview');
+  late final _findFocus = FocusNode(
+    debugLabel: 'Find in document',
+    onKeyEvent: _onFindKey,
+  );
+  final _findController = TextEditingController();
+  final _previewScroll = ItemScrollController();
+  final _findLineKey = GlobalKey();
+  Timer? _findTimer;
+  int _findRevision = 0;
+  _FindTarget? _findTarget;
+  List<DocumentMatch> _matches = const [];
+  int _matchIndex = 0;
+  bool _finding = false;
+  int _draftRevision = 0;
+  FocusNode? _findReturnFocus;
+  LibraryDocument? _fullPreviewSnapshot;
+
+  DocumentMatch? get _activeMatch =>
+      _matches.isEmpty ? null : _matches[_matchIndex];
   late final TextEditingController _titleController;
   late String _observedContent;
   late String _observedTitle;
@@ -103,6 +133,7 @@ class _EditorScreenState extends State<EditorScreen>
   Timer? _previewTimer;
   Timer? _readerControlsTimer;
   bool _readingMode = false;
+  bool? _lastAutoHide;
 
   /// Reader chrome visibility, as a notifier rather than as state.
   ///
@@ -203,7 +234,7 @@ class _EditorScreenState extends State<EditorScreen>
         : const <EditableSection>[];
     _sectionable = sections.length >= 2;
     _configureSections(content, index: 0, sections: sections);
-    _contentController = TextEditingController(text: _sectionText(content))
+    _contentController = _EditorTextController(text: _sectionText(content))
       ..addListener(_onChanged);
     _titleController = TextEditingController(text: document?.title)
       ..addListener(_onTitleChanged);
@@ -238,6 +269,7 @@ class _EditorScreenState extends State<EditorScreen>
     _openingAnimation?.removeStatusListener(_onOpeningStatus);
     _openingAnimation = null;
     setState(() => _previewReady = true);
+    if (_findTarget == _FindTarget.preview) _revealMatch();
   }
 
   @override
@@ -253,6 +285,13 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   void dispose() {
     _openingAnimation?.removeStatusListener(_onOpeningStatus);
+    _findTimer?.cancel();
+    _findRevision++;
+    _findController.dispose();
+    _findFocus.dispose();
+    _screenFocus.dispose();
+    _editorFocus.dispose();
+    _previewFocus.dispose();
     unawaited(_updateWakeLock(resumed: false));
     _saveTimer?.cancel();
     _statsTimer?.cancel();
@@ -280,8 +319,11 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _refresh() {
+    if (!mounted) return;
     unawaited(_updateWakeLock());
-    if (mounted) setState(() {});
+    final autoHide = widget.controller.settings.autoHideReaderControls;
+    if (_readingMode && autoHide != _lastAutoHide) _showReaderControls();
+    setState(() {});
   }
 
   void _onChanged() {
@@ -289,9 +331,14 @@ class _EditorScreenState extends State<EditorScreen>
     if (text == _observedContent) return;
     _observedContent = text;
     if (_programmaticTextChange) return;
+    _draftRevision++;
     // No setState here: rebuilding the whole editor on every keystroke made
     // large documents crawl (a full document copy, two regex passes over the
     // entire text for the counters, and a live markdown re-render).
+    if (_findTarget == _FindTarget.editor ||
+        _findTarget == _FindTarget.preview) {
+      _scheduleFind();
+    }
     _dirty.value = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _save);
@@ -313,6 +360,7 @@ class _EditorScreenState extends State<EditorScreen>
     final title = _titleController.text;
     if (title == _observedTitle) return;
     _observedTitle = title;
+    _draftRevision++;
     _dirty.value = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _save);
@@ -397,55 +445,37 @@ class _EditorScreenState extends State<EditorScreen>
     return content.substring(section.start, section.end);
   }
 
-  /// Saves what is in the field, then re-slices the (now updated) document
-  /// and loads [index]. Re-slicing rather than reusing the old offsets is
-  /// what keeps the boundaries right after an edit changed the length.
+  /// Keep the latest draft when re-slicing: another keystroke can arrive
+  /// while the first snapshot is being written.
   Future<void> _openSection(int index) async {
+    _closeFind(restoreFocus: false);
     if (_dirty.value && !await _save()) return;
-    final content = _stored?.content;
-    if (!mounted || content == null) return;
+    if (!mounted || _stored == null) return;
+    _reshapeEditor(index);
+  }
+
+  void _reshapeEditor(int index) {
+    final content = _fullContent;
     setState(() {
       _configureSections(content, index: index);
-      final text = _sectionText(content);
-      _programmaticTextChange = true;
-      try {
-        _contentController.value = TextEditingValue(
-          text: text,
-          selection: const TextSelection.collapsed(offset: 0),
-        );
-      } finally {
-        _programmaticTextChange = false;
-      }
-      _previewContent.value = text;
+      _replaceEditorText(_sectionText(content));
     });
   }
 
-  /// Rebuilds the field with the whole document in it. The persistent side of
-  /// this — turning [AppSettings.sectionedEditing] off so every document
-  /// opens whole from now on — is [_toggleChapterSeparator]'s job; this only
-  /// reshapes the field, and is always reached through it.
-  Future<void> _editWholeDocument() async {
-    if (_dirty.value && !await _save()) return;
-    final content = _stored?.content;
-    if (!mounted || content == null) return;
-    setState(() {
-      _sectioned = false;
-      _editSections = const [];
-      _editSectionIndex = 0;
-      _sectionPrefix = '';
-      _sectionSuffix = '';
-      _outsideSectionWords = 0;
-      _programmaticTextChange = true;
-      try {
-        _contentController.value = TextEditingValue(
-          text: content,
-          selection: const TextSelection.collapsed(offset: 0),
-        );
-      } finally {
-        _programmaticTextChange = false;
-      }
-      _previewContent.value = content;
-    });
+  void _replaceEditorText(String text) {
+    _editorFieldKey = GlobalKey();
+    _programmaticTextChange = true;
+    try {
+      _contentController.match = null;
+      _contentController.value = TextEditingValue(
+        text: text,
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    } finally {
+      _programmaticTextChange = false;
+    }
+    _previewContent.value = text;
+    _stats.value = _currentStats();
   }
 
   /// Persists what is on screen. Returns false when it could not: the editor
@@ -467,10 +497,11 @@ class _EditorScreenState extends State<EditorScreen>
     final prefix = _sectionPrefix;
     final suffix = _sectionSuffix;
     final wasSectioned = _sectioned;
+    final revision = _draftRevision;
     final operation = _saveQueue.then(
       (_) => _persistSnapshot(
         title: persistedTitle,
-        rawTitle: savedTitle,
+        revision: revision,
         sectionContent: savedContent,
         prefix: prefix,
         suffix: suffix,
@@ -507,7 +538,7 @@ class _EditorScreenState extends State<EditorScreen>
 
   Future<void> _persistSnapshot({
     required String title,
-    required String rawTitle,
+    required int revision,
     required String sectionContent,
     required String prefix,
     required String suffix,
@@ -536,8 +567,7 @@ class _EditorScreenState extends State<EditorScreen>
     // the flag then said "saved", so _close() skipped its flush and dispose()
     // cancelled the pending timer. A still-dirty flag just means the queued
     // timer (or _close) will persist the newer text.
-    if (_contentController.text == sectionContent &&
-        _titleController.text == rawTitle) {
+    if (_draftRevision == revision) {
       _dirty.value = false;
     }
     // A sectioned document is already known to be sectionable. Rebuilding
@@ -548,13 +578,20 @@ class _EditorScreenState extends State<EditorScreen>
 
   /// The document as reading mode should show it: `.html` becomes markdown
   /// unless the source was explicitly asked for, everything else is itself.
-  LibraryDocument get _readerDocument {
-    final draft = _readerSourceSnapshot ?? _draft;
+  LibraryDocument get _readerDocument => _renderedDocument(
+    _readerSourceSnapshot ?? _draft,
+    asSource: _showMarkupSource,
+  );
+
+  LibraryDocument _renderedDocument(
+    LibraryDocument draft, {
+    bool asSource = false,
+  }) {
     final isMarkup = documentKindOf(draft.extension) == DocumentKind.markup;
     // Source view, and every non-HTML document, is shown as it is — an
     // .html file read as source lands in the code viewer, which is what
     // "show me the source" should mean.
-    if (!isMarkup || _showMarkupSource) return draft;
+    if (!isMarkup || asSource) return draft;
     if (_markupSource != draft.content) {
       _markupSource = draft.content;
       _markupResult = htmlToMarkdown(draft.content);
@@ -640,7 +677,7 @@ class _EditorScreenState extends State<EditorScreen>
     if (!_listenStarting) _surfaceTtsError();
     // No setState: the player bar listens to the controller itself. Calling
     // it here would rebuild the whole document once per sentence.
-    if (!controller.isPlaying) return;
+    if (!controller.isPlaying || _findTarget == _FindTarget.reader) return;
     final target = controller.currentChunkIndex;
     if (target == null || !_itemScrollController.isAttached) return;
     final visible = _itemPositionsListener.itemPositions.value;
@@ -782,7 +819,9 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _enterReadingMode() {
-    FocusScope.of(context).unfocus();
+    if (_stored == null) return;
+    _closeFind(restoreFocus: false);
+    _screenFocus.requestFocus();
     // Reuse one source object for the whole reading session so the
     // identity-keyed Markdown chunk cache survives bookmark/chapter actions.
     _readerSourceSnapshot = _draft;
@@ -796,13 +835,23 @@ class _EditorScreenState extends State<EditorScreen>
   /// the list has laid out anything yet.
   ItemPosition? get _topVisibleChunk {
     final positions = _itemPositionsListener.itemPositions.value;
-    if (positions.isEmpty) return null;
-    final sorted = positions.toList()
-      ..sort((a, b) => a.itemLeadingEdge.compareTo(b.itemLeadingEdge));
-    return sorted.firstWhere(
-      (p) => p.itemLeadingEdge >= 0,
-      orElse: () => sorted.first,
-    );
+    ItemPosition? partial;
+    ItemPosition? first;
+    for (final position in positions) {
+      if (position.itemTrailingEdge <= 0 || position.itemLeadingEdge >= 1) {
+        continue;
+      }
+      if (position.itemLeadingEdge < 0) {
+        if (partial == null ||
+            position.itemLeadingEdge < partial.itemLeadingEdge) {
+          partial = position;
+        }
+      } else if (first == null ||
+          position.itemLeadingEdge < first.itemLeadingEdge) {
+        first = position;
+      }
+    }
+    return first ?? partial;
   }
 
   Future<void> _addBookmarkHere() async {
@@ -829,31 +878,33 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  Future<void> _goToBookmark(ReadingBookmark bookmark) async {
-    if (!_itemScrollController.isAttached) return;
-    final chunks = chunksForDocument(_readerDocument);
-    if (chunks.isEmpty) return;
-    final index = bookmark.chunkIndex.clamp(0, chunks.length - 1).toInt();
-    await _itemScrollController.scrollTo(
-      index: index,
-      alignment: bookmark.alignment,
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOut,
-    );
-  }
-
   void _openBookmarksSheet() {
     showAppSheet<void>(
       context: context,
-      builder: (sheetContext) => BookmarksSheet(
-        bookmarks: widget.controller.bookmarksForDocument(widget.documentId),
-        onOpen: (bookmark) {
-          Navigator.pop(sheetContext);
-          _goToBookmark(bookmark);
-        },
-        onRemove: (bookmark) => widget.controller.removeBookmark(bookmark.id),
+      builder: (sheetContext) => ListenableBuilder(
+        listenable: widget.controller,
+        builder: (context, _) => BookmarksSheet(
+          bookmarks: widget.controller.bookmarksForDocument(widget.documentId),
+          onOpen: (bookmark) {
+            Navigator.pop(sheetContext);
+            _scrollToChunk(bookmark.chunkIndex, alignment: bookmark.alignment);
+          },
+          onRemove: _removeBookmark,
+        ),
       ),
     );
+  }
+
+  Future<void> _removeBookmark(ReadingBookmark bookmark) async {
+    try {
+      await widget.controller.removeBookmark(bookmark.id);
+    } catch (error) {
+      debugPrint('sepia: removing the bookmark failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.l10n.saveFailed)));
+      }
+    }
   }
 
   Future<void> _openChapterNavigation() async {
@@ -873,13 +924,13 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  Future<void> _scrollToChunk(int index) async {
+  Future<void> _scrollToChunk(int index, {double alignment = 0}) async {
     if (!_itemScrollController.isAttached) return;
     final chunks = chunksForDocument(_readerDocument);
     final target = index.clamp(0, chunks.length - 1).toInt();
     await _itemScrollController.scrollTo(
       index: target,
-      alignment: 0.0,
+      alignment: alignment,
       duration: const Duration(milliseconds: 350),
       curve: Curves.easeOut,
     );
@@ -893,142 +944,316 @@ class _EditorScreenState extends State<EditorScreen>
         body: Center(child: Text(context.l10n.documentNotFound)),
       );
     }
-    return ValueListenableBuilder<bool>(
-      valueListenable: _dirty,
-      child: _readingMode ? _readerOnly(context) : _editorScaffold(context),
-      builder: (context, dirty, child) => PopScope(
-        canPop: !dirty,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) unawaited(_close());
-        },
-        child: child!,
+    return CallbackShortcuts(
+      bindings: _documentShortcuts,
+      child: Focus(
+        focusNode: _screenFocus,
+        autofocus: true,
+        skipTraversal: true,
+        child: ValueListenableBuilder<bool>(
+          valueListenable: _dirty,
+          child: _readingMode ? _readerOnly(context) : _editorScaffold(context),
+          builder: (context, dirty, child) => PopScope(
+            canPop: !dirty && _findTarget == null,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              if (_findTarget != null) {
+                _closeFind();
+              } else {
+                unawaited(_close());
+              }
+            },
+            child: child!,
+          ),
+        ),
       ),
     );
   }
 
+  String get _findTooltip =>
+      '${context.l10n.documentSearch} ($findShortcutLabel)';
+
+  void _openFind({_FindTarget? target}) {
+    if (_stored == null) return;
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    target ??=
+        _findTarget ??
+        (_readingMode
+            ? _FindTarget.reader
+            : (wide ? _previewFocus.hasFocus : _showPreview)
+            ? _FindTarget.preview
+            : _FindTarget.editor);
+    if (target != _findTarget) {
+      if (_findTarget == null) {
+        _findReturnFocus = _editorFocus.hasFocus
+            ? _editorFocus
+            : _previewFocus.hasFocus
+            ? _previewFocus
+            : null;
+      }
+      _contentController.match = null;
+      setState(() {
+        _findTarget = target;
+        if (!_readingMode) _showPreview = target == _FindTarget.preview;
+      });
+      _scheduleFind();
+    }
+    _readerControlsTimer?.cancel();
+    if (_readingMode) _readerControls.value = true;
+    _findFocus.requestFocus();
+    _findController.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _findController.text.length,
+    );
+  }
+
+  void _closeFind({bool restoreFocus = true}) {
+    if (_findTarget == null) return;
+    final returnFocus = _findReturnFocus;
+    _findTimer?.cancel();
+    _findRevision++;
+    _findController.clear();
+    _contentController.match = null;
+    _findReturnFocus = null;
+    setState(() {
+      _findTarget = null;
+      _matches = const [];
+      _matchIndex = 0;
+      _finding = false;
+      _fullPreviewSnapshot = null;
+    });
+    if (restoreFocus) {
+      final desktop = switch (defaultTargetPlatform) {
+        TargetPlatform.linux ||
+        TargetPlatform.macOS ||
+        TargetPlatform.windows => true,
+        _ => false,
+      };
+      final focus = desktop && returnFocus?.context != null
+          ? returnFocus!
+          : _screenFocus;
+      focus.requestFocus();
+    }
+    if (_readingMode) _scheduleReaderControlsHide();
+  }
+
+  KeyEventResult _onFindKey(FocusNode node, KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    final editing = _findController.value;
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        (event.logicalKey != LogicalKeyboardKey.enter &&
+            event.logicalKey != LogicalKeyboardKey.numpadEnter) ||
+        keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        editing.isComposingRangeValid && !editing.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    _stepFind(keyboard.isShiftPressed ? -1 : 1);
+    return KeyEventResult.handled;
+  }
+
+  Widget _findBar() => DocumentSearchBar(
+    controller: _findController,
+    focusNode: _findFocus,
+    onChanged: (_) => _scheduleFind(),
+    onNext: () => _stepFind(1),
+    onPrevious: () => _stepFind(-1),
+    onClose: _closeFind,
+    current: _matches.isEmpty ? 0 : _matchIndex + 1,
+    total: _matches.length,
+    searching: _finding,
+  );
+
+  void _scheduleFind() {
+    _findTimer?.cancel();
+    final revision = ++_findRevision;
+    final query = _findController.text.trim();
+    if (_matches.isNotEmpty || _finding != query.isNotEmpty || query.isEmpty) {
+      _contentController.match = null;
+      setState(() {
+        _matches = const [];
+        _matchIndex = 0;
+        _finding = query.isNotEmpty;
+        if (query.isEmpty) _fullPreviewSnapshot = null;
+      });
+    }
+    if (query.isNotEmpty) {
+      _findTimer = Timer(const Duration(milliseconds: 180), () {
+        _findTimer = null;
+        unawaited(_runFind(query, revision));
+      });
+    }
+  }
+
+  Future<void> _runFind(String query, int revision) async {
+    final target = _findTarget;
+    if (_stored == null || target == null) return;
+    final document = switch (target) {
+      _FindTarget.editor => _draft,
+      _FindTarget.preview => _renderedDocument(_draft),
+      _FindTarget.reader => _readerDocument,
+    };
+    final matches = await findInDocument(
+      query: query,
+      content: document.content,
+      source: target == _FindTarget.editor,
+      markdown: document.isMarkdown,
+      isCurrent: () => mounted && revision == _findRevision,
+    );
+    if (!mounted || revision != _findRevision || _stored == null) return;
+    setState(() {
+      _matches = matches;
+      _finding = false;
+      if (target == _FindTarget.preview) _fullPreviewSnapshot = document;
+    });
+    _revealMatch();
+  }
+
+  void _stepFind(int delta) {
+    if (_findTimer?.isActive == true) {
+      _findTimer!.cancel();
+      _findTimer = null;
+      unawaited(_runFind(_findController.text.trim(), _findRevision));
+      return;
+    }
+    if (_matches.isEmpty) return;
+    setState(() => _matchIndex = (_matchIndex + delta) % _matches.length);
+    _revealMatch();
+  }
+
+  void _revealMatch() {
+    final match = _activeMatch;
+    final target = _findTarget;
+    if (match == null || target == null) return;
+    switch (target) {
+      case _FindTarget.editor:
+        _selectSourceMatch(match);
+      case _FindTarget.reader:
+        if (!_itemScrollController.isAttached) return;
+        // Cancel any animated chapter or speech jump before the same key
+        // could appear in both of the positioned list's viewports.
+        _itemScrollController.jumpTo(index: match.chunk, alignment: .18);
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _revealSearchLine(match),
+        );
+      case _FindTarget.preview:
+        // The preview may just have switched from one chapter to the full
+        // draft. Wait for its list to accept the new item count.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              _findTarget != target ||
+              match != _activeMatch ||
+              !_previewScroll.isAttached) {
+            return;
+          }
+          _previewScroll.jumpTo(index: match.chunk, alignment: .08);
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _revealSearchLine(match),
+          );
+        });
+    }
+  }
+
+  void _revealSearchLine(DocumentMatch match) {
+    if (!mounted || match != _activeMatch) return;
+    final line = _findLineKey.currentContext;
+    if (line == null) return; // Markdown highlights the whole block.
+    final paragraph = line.findRenderObject();
+    if (paragraph is! RenderParagraph) {
+      unawaited(Scrollable.ensureVisible(line, alignment: .22));
+      return;
+    }
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: match.start, extentOffset: match.end),
+    );
+    if (boxes.isEmpty) return;
+    final position = Scrollable.of(line).position;
+    final offset = RenderAbstractViewport.of(paragraph)
+        .getOffsetToReveal(paragraph, .22, rect: boxes.first.toRect())
+        .offset;
+    position.jumpTo(
+      offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+    );
+  }
+
+  void _selectSourceMatch(DocumentMatch match) {
+    var offset = _sectionPrefix.length;
+    if (_sectioned &&
+        (match.start < offset ||
+            match.end > offset + _contentController.text.length)) {
+      final content = _fullContent;
+      final sections = editableSectionsOf(content);
+      final index = sections.indexWhere(
+        (section) => match.start >= section.start && match.start < section.end,
+      );
+      if (index < 0) return;
+      setState(() {
+        _configureSections(content, index: index, sections: sections);
+        _replaceEditorText(_sectionText(content));
+      });
+      offset = _sectionPrefix.length;
+    }
+    final selection = TextSelection(
+      baseOffset: match.start - offset,
+      extentOffset: (match.end - offset).clamp(
+        0,
+        _contentController.text.length,
+      ),
+    );
+    _contentController.match = selection;
+    _contentController.selection = selection;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _activeMatch != match) return;
+      _editableTextIn(_editorFieldKey.currentContext as Element?)
+          ?.bringIntoView(selection.base);
+    });
+  }
+
+  EditableTextState? _editableTextIn(Element? element) {
+    if (element == null) return null;
+    if (element is StatefulElement && element.state is EditableTextState) {
+      return element.state as EditableTextState;
+    }
+    EditableTextState? field;
+    element.visitChildren((child) => field ??= _editableTextIn(child));
+    return field;
+  }
+
+  Map<ShortcutActivator, VoidCallback> get _documentShortcuts => {
+    primaryShortcut(LogicalKeyboardKey.keyF): _openFind,
+    if (_findTarget != null) ...{
+      const SingleActivator(LogicalKeyboardKey.f3): () => _stepFind(1),
+      const SingleActivator(LogicalKeyboardKey.f3, shift: true): () =>
+          _stepFind(-1),
+      const SingleActivator(LogicalKeyboardKey.escape): _closeFind,
+    } else if (_readingMode) ...{
+      const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false):
+          _exitReadingMode,
+      primaryShortcut(LogicalKeyboardKey.keyB): _addBookmarkHere,
+      primaryShortcut(LogicalKeyboardKey.keyB, shift: true):
+          _openBookmarksSheet,
+      const SingleActivator(LogicalKeyboardKey.f4, includeRepeats: false):
+          _showReaderControls,
+    },
+    primaryShortcut(LogicalKeyboardKey.enter): _readingMode
+        ? _exitReadingMode
+        : _enterReadingMode,
+    if (!_readingMode)
+      primaryShortcut(LogicalKeyboardKey.keyS): () {
+        if (_dirty.value) unawaited(_save());
+      },
+  };
+
   Widget _editorScaffold(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          onPressed: _close,
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-        titleSpacing: 0,
-        title: _title(context),
-        actions: [
-          if (MediaQuery.sizeOf(context).width >= 620)
-            ValueListenableBuilder<bool>(
-              valueListenable: _dirty,
-              builder: (context, dirty, _) => AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: _reportedSaveFailure
-                    ? IconButton(
-                        key: const ValueKey('save-failed'),
-                        tooltip: context.l10n.saveFailed,
-                        icon: const Icon(Icons.error_outline_rounded),
-                        onPressed: _save,
-                      )
-                    : dirty
-                    ? const Padding(
-                        key: ValueKey('saving'),
-                        padding: EdgeInsets.symmetric(horizontal: 8),
-                        child: SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    : Padding(
-                        key: const ValueKey('saved'),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Icon(
-                          Icons.cloud_done_outlined,
-                          size: 20,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-              ),
+      appBar: _findTarget == null
+          ? _editorAppBar(context)
+          : AppBar(
+              automaticallyImplyLeading: false,
+              titleSpacing: 8,
+              title: _toolbarIsland(context, child: _findBar()),
             ),
-          if (MediaQuery.sizeOf(context).width < 620)
-            Builder(
-              builder: (context) => IconButton(
-                tooltip: context.l10n.adjustments,
-                icon: const Icon(Icons.more_vert_rounded),
-                onPressed: () async {
-                  final value = await showSheetChoices<String>(
-                    context: context,
-                    title: context.l10n.adjustments,
-                    choices: [
-                      SheetChoice(
-                        value: 'reader-settings',
-                        label: context.l10n.readingSettings,
-                        icon: Icons.text_fields_rounded,
-                      ),
-                      if (_sectionable)
-                        SheetChoice(
-                          value: 'chapter-separator',
-                          label: context.l10n.chapterSeparatorToggle,
-                          icon: widget.controller.settings.sectionedEditing
-                              ? Icons.toggle_on_rounded
-                              : Icons.toggle_off_rounded,
-                        ),
-                      SheetChoice(
-                        value: 'export',
-                        label: context.l10n.exportLabel,
-                        icon: Icons.download_rounded,
-                      ),
-                    ],
-                  );
-                  if (!mounted) return;
-                  switch (value) {
-                    case 'reader-settings':
-                      _openReaderSettings();
-                    case 'export':
-                      await _export();
-                    case 'chapter-separator':
-                      await _toggleChapterSeparator();
-                  }
-                },
-              ),
-            )
-          else ...[
-            IconButton(
-              tooltip: context.l10n.readingSettings,
-              onPressed: _openReaderSettings,
-              icon: const Icon(Icons.text_fields_rounded),
-            ),
-            if (_sectionable)
-              IconButton(
-                tooltip: context.l10n.chapterSeparatorToggle,
-                onPressed: _toggleChapterSeparator,
-                icon: Icon(
-                  widget.controller.settings.sectionedEditing
-                      ? Icons.toggle_on_rounded
-                      : Icons.toggle_off_rounded,
-                ),
-              ),
-            IconButton(
-              tooltip: context.l10n.exportLabel,
-              onPressed: _export,
-              icon: const Icon(Icons.download_rounded),
-            ),
-          ],
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: MediaQuery.sizeOf(context).width < 620
-                ? IconButton.filledTonal(
-                    tooltip: context.l10n.readingMode,
-                    onPressed: _enterReadingMode,
-                    icon: const Icon(Icons.menu_book_rounded),
-                  )
-                : FilledButton.tonalIcon(
-                    onPressed: _enterReadingMode,
-                    icon: const Icon(Icons.menu_book_rounded),
-                    label: Text(context.l10n.readingMode),
-                  ),
-          ),
-        ],
-      ),
       body: LayoutBuilder(
         builder: (context, constraints) {
           final wide = constraints.maxWidth >= 900;
@@ -1055,6 +1280,133 @@ class _EditorScreenState extends State<EditorScreen>
       ),
     );
   }
+
+  PreferredSizeWidget _editorAppBar(BuildContext context) => AppBar(
+    leading: IconButton(
+      onPressed: _close,
+      icon: const Icon(Icons.arrow_back_rounded),
+    ),
+    titleSpacing: 0,
+    title: _title(context),
+    actions: [
+      IconButton(
+        tooltip: _findTooltip,
+        onPressed: _openFind,
+        icon: const Icon(Icons.search_rounded),
+      ),
+      if (MediaQuery.sizeOf(context).width >= 620)
+        ValueListenableBuilder<bool>(
+          valueListenable: _dirty,
+          builder: (context, dirty, _) => AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: _reportedSaveFailure
+                ? IconButton(
+                    key: const ValueKey('save-failed'),
+                    tooltip: context.l10n.saveFailed,
+                    icon: const Icon(Icons.error_outline_rounded),
+                    onPressed: _save,
+                  )
+                : dirty
+                ? const Padding(
+                    key: ValueKey('saving'),
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : Padding(
+                    key: const ValueKey('saved'),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Icon(
+                      Icons.cloud_done_outlined,
+                      size: 20,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+          ),
+        ),
+      if (MediaQuery.sizeOf(context).width < 620)
+        Builder(
+          builder: (context) => IconButton(
+            tooltip: context.l10n.adjustments,
+            icon: const Icon(Icons.more_vert_rounded),
+            onPressed: () async {
+              final value = await showSheetChoices<String>(
+                context: context,
+                title: context.l10n.adjustments,
+                choices: [
+                  SheetChoice(
+                    value: 'reader-settings',
+                    label: context.l10n.readingSettings,
+                    icon: Icons.text_fields_rounded,
+                  ),
+                  if (_sectionable)
+                    SheetChoice(
+                      value: 'chapter-separator',
+                      label: context.l10n.chapterSeparatorToggle,
+                      icon: widget.controller.settings.sectionedEditing
+                          ? Icons.toggle_on_rounded
+                          : Icons.toggle_off_rounded,
+                    ),
+                  SheetChoice(
+                    value: 'export',
+                    label: context.l10n.exportLabel,
+                    icon: Icons.download_rounded,
+                  ),
+                ],
+              );
+              if (!mounted) return;
+              switch (value) {
+                case 'reader-settings':
+                  _openReaderSettings();
+                case 'export':
+                  await _export();
+                case 'chapter-separator':
+                  await _toggleChapterSeparator();
+              }
+            },
+          ),
+        )
+      else ...[
+        IconButton(
+          tooltip: context.l10n.readingSettings,
+          onPressed: _openReaderSettings,
+          icon: const Icon(Icons.text_fields_rounded),
+        ),
+        if (_sectionable)
+          IconButton(
+            tooltip: context.l10n.chapterSeparatorToggle,
+            onPressed: _toggleChapterSeparator,
+            icon: Icon(
+              widget.controller.settings.sectionedEditing
+                  ? Icons.toggle_on_rounded
+                  : Icons.toggle_off_rounded,
+            ),
+          ),
+        IconButton(
+          tooltip: context.l10n.exportLabel,
+          onPressed: _export,
+          icon: const Icon(Icons.download_rounded),
+        ),
+      ],
+      Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: MediaQuery.sizeOf(context).width < 620
+            ? IconButton.filledTonal(
+                tooltip: context.l10n.readingMode,
+                onPressed: _enterReadingMode,
+                icon: const Icon(Icons.menu_book_rounded),
+              )
+            : FilledButton.tonalIcon(
+                onPressed: _enterReadingMode,
+                icon: const Icon(Icons.menu_book_rounded),
+                label: Text(context.l10n.readingMode),
+              ),
+      ),
+    ],
+  );
 
   /// Bar shown while a long document is being edited a section at a time.
   Widget _sectionBar(BuildContext context) {
@@ -1200,8 +1552,9 @@ class _EditorScreenState extends State<EditorScreen>
         child: Column(
           children: [
             Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              height: 40,
+              alignment: AlignmentDirectional.centerStart,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               color: Theme.of(context).colorScheme.surfaceContainerLow,
               child: Text(
                 context.l10n.editorLabel,
@@ -1217,14 +1570,29 @@ class _EditorScreenState extends State<EditorScreen>
       Expanded(
         child: Column(
           children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            ColoredBox(
               color: Theme.of(context).colorScheme.surfaceContainerLow,
-              child: Text(
-                context.l10n.readingLabel,
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(letterSpacing: 1.2),
+              child: Row(
+                children: [
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Text(
+                      context.l10n.readingLabel,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(letterSpacing: 1.2),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: context.l10n.documentSearch,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 40,
+                    ),
+                    onPressed: () => _openFind(target: _FindTarget.preview),
+                    icon: const Icon(Icons.search_rounded, size: 18),
+                  ),
+                ],
               ),
             ),
             Expanded(child: _preview(context)),
@@ -1234,42 +1602,67 @@ class _EditorScreenState extends State<EditorScreen>
     ],
   );
 
-  Widget _editor(BuildContext context) => ColoredBox(
-    color: Theme.of(context).colorScheme.surface,
-    child: TextField(
-      controller: _contentController,
-      undoController: _undoController,
-      expands: true,
-      maxLines: null,
-      minLines: null,
-      keyboardType: TextInputType.multiline,
-      textAlignVertical: TextAlignVertical.top,
-      style: const TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 15.5,
-        height: 1.65,
-      ),
-      decoration: InputDecoration(
-        filled: false,
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        contentPadding: const EdgeInsets.all(24),
-        hintText: context.l10n.startWriting,
+  Widget _editor(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      if (_stored!.isMarkdown) ...{
+        primaryShortcut(LogicalKeyboardKey.keyB): () =>
+            _wrap('**', '**', context.l10n.textPlaceholder),
+        primaryShortcut(LogicalKeyboardKey.keyI): () =>
+            _wrap('_', '_', context.l10n.textPlaceholder),
+      },
+    },
+    child: ColoredBox(
+      color: Theme.of(context).colorScheme.surface,
+      child: Builder(
+        key: _editorFieldKey,
+        builder: (context) => TextField(
+          focusNode: _editorFocus,
+          controller: _contentController,
+          undoController: _undoController,
+          expands: true,
+          maxLines: null,
+          minLines: null,
+          keyboardType: TextInputType.multiline,
+          textAlignVertical: TextAlignVertical.top,
+          style: const TextStyle(
+            fontFamily: 'monospace',
+            fontSize: 15.5,
+            height: 1.65,
+          ),
+          decoration: InputDecoration(
+            filled: false,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            contentPadding: const EdgeInsets.all(24),
+            hintText: context.l10n.startWriting,
+          ),
+        ),
       ),
     ),
   );
 
-  // Renders from the debounced text so a live preview does not re-parse the
-  // whole markdown document on every keystroke.
-  Widget _preview(BuildContext context) => !_previewReady
-      ? const Center(child: CircularProgressIndicator.adaptive())
-      : ValueListenableBuilder<String>(
-          valueListenable: _previewContent,
-          builder: (context, content, _) => DocumentView(
-            document: _stored!.copyWith(content: content),
-            settings: widget.controller.settings,
+  // Renders from the debounced text so a live preview does not parse Markdown
+  // on every keystroke. Finding across chapters temporarily shows the full draft.
+  Widget _preview(BuildContext context) => Focus(
+    focusNode: _previewFocus,
+    child: !_previewReady
+        ? const Center(child: CircularProgressIndicator.adaptive())
+        : ValueListenableBuilder<String>(
+            valueListenable: _previewContent,
+            builder: (context, content, _) {
+              final finding = _findTarget == _FindTarget.preview;
+              return DocumentView(
+                document: finding && _fullPreviewSnapshot != null
+                    ? _fullPreviewSnapshot!
+                    : _renderedDocument(_stored!.copyWith(content: content)),
+                settings: widget.controller.settings,
+                itemScrollController: _previewScroll,
+                searchMatch: finding ? _activeMatch : null,
+                searchLineKey: finding ? _findLineKey : null,
+              );
+            },
           ),
-        );
+  );
 
   Widget _mobileTabs(BuildContext context) => Container(
     width: double.infinity,
@@ -1293,6 +1686,10 @@ class _EditorScreenState extends State<EditorScreen>
       onSelectionChanged: (value) {
         FocusScope.of(context).unfocus();
         final showPreview = value.first;
+        if (_findTarget != null) {
+          _closeFind(restoreFocus: false);
+          _screenFocus.requestFocus();
+        }
         if (showPreview) _previewContent.value = _contentController.text;
         setState(() => _showPreview = showPreview);
       },
@@ -1451,6 +1848,14 @@ class _EditorScreenState extends State<EditorScreen>
         final compact = constraints.maxWidth < 620;
         final safeTop = MediaQuery.paddingOf(context).top;
         final settings = widget.controller.settings;
+        final bookmarks = widget.controller.bookmarksForDocument(
+          widget.documentId,
+        );
+        final bookmarksByChunk = <int, List<ReadingBookmark>>{};
+        for (final bookmark in bookmarks) {
+          (bookmarksByChunk[bookmark.chunkIndex] ??= []).add(bookmark);
+        }
+        final searching = _findTarget == _FindTarget.reader;
         return Stack(
           children: [
             Positioned.fill(
@@ -1462,6 +1867,8 @@ class _EditorScreenState extends State<EditorScreen>
                   settings: settings,
                   itemScrollController: _itemScrollController,
                   itemPositionsListener: _itemPositionsListener,
+                  searchMatch: searching ? _activeMatch : null,
+                  searchLineKey: searching ? _findLineKey : null,
                   padding: EdgeInsets.fromLTRB(
                     compact ? 20 : 28,
                     safeTop + (compact ? 54 : 72),
@@ -1471,9 +1878,7 @@ class _EditorScreenState extends State<EditorScreen>
                 ),
               ),
             ),
-            if (widget.controller
-                .bookmarksForDocument(widget.documentId)
-                .isNotEmpty)
+            if (bookmarks.isNotEmpty)
               Positioned.fill(
                 child: ValueListenableBuilder<Iterable<ItemPosition>>(
                   valueListenable: _itemPositionsListener.itemPositions,
@@ -1484,18 +1889,13 @@ class _EditorScreenState extends State<EditorScreen>
                     // extrapolated maxScrollExtent — so this position is
                     // exact for every visible chunk, and simply absent for
                     // chunks that are not currently on screen.
-                    final byIndex = {
-                      for (final position in positions)
-                        position.index: position,
-                    };
                     final viewportHeight = constraints.maxHeight;
                     return Stack(
                       children: [
-                        for (final bookmark
-                            in widget.controller.bookmarksForDocument(
-                              widget.documentId,
-                            ))
-                          if (byIndex[bookmark.chunkIndex] case final position?)
+                        for (final position in positions)
+                          for (final bookmark
+                              in bookmarksByChunk[position.index] ??
+                                  const <ReadingBookmark>[])
                             _bookmarkMarker(
                               context,
                               bookmark,
@@ -1513,6 +1913,16 @@ class _EditorScreenState extends State<EditorScreen>
             // document underneath them.
             ValueListenableBuilder<bool>(
               valueListenable: _readerControls,
+              child: _toolbarIsland(
+                context,
+                child: searching
+                    ? _findBar()
+                    : _readerActions(
+                        context,
+                        compact: compact,
+                        availableWidth: constraints.maxWidth - 20,
+                      ),
+              ),
               builder: (context, visible, controls) => Stack(
                 children: [
                   Positioned(
@@ -1522,17 +1932,20 @@ class _EditorScreenState extends State<EditorScreen>
                     height: safeTop + 52,
                     child: IgnorePointer(
                       ignoring: visible,
-                      child: GestureDetector(
-                        key: const ValueKey('reader-controls-reveal-area'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _showReaderControls,
+                      child: MouseRegion(
+                        onEnter: (_) => _showReaderControls(),
+                        child: GestureDetector(
+                          key: const ValueKey('reader-controls-reveal-area'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _showReaderControls,
+                        ),
                       ),
                     ),
                   ),
                   Positioned(
                     top: safeTop + (compact ? 7 : 12),
-                    left: compact ? 10 : 16,
-                    right: compact ? 10 : 16,
+                    left: 10,
+                    right: 10,
                     child: AnimatedSlide(
                       duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOut,
@@ -1541,86 +1954,18 @@ class _EditorScreenState extends State<EditorScreen>
                         key: const ValueKey('reader-controls'),
                         duration: const Duration(milliseconds: 160),
                         opacity: visible ? 1 : 0,
-                        child: IgnorePointer(
-                          ignoring: !visible,
-                          child: Row(
-                            children: [
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.backToLibrary,
-                                icon: Icons.arrow_back_rounded,
-                                onPressed: _close,
-                              ),
-                              const Spacer(),
-                              if (documentKindOf(_stored!.extension) ==
-                                  DocumentKind.markup) ...[
-                                _readerButton(
-                                  context,
-                                  compact: compact,
-                                  tooltip: _showMarkupSource
-                                      ? context.l10n.viewerPreview
-                                      : context.l10n.viewerSource,
-                                  icon: _showMarkupSource
-                                      ? Icons.article_rounded
-                                      : Icons.code_rounded,
-                                  onPressed: () => setState(
-                                    () =>
-                                        _showMarkupSource = !_showMarkupSource,
-                                  ),
+                        child: ExcludeFocus(
+                          excluding: !visible,
+                          child: IgnorePointer(
+                            ignoring: !visible,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 520,
                                 ),
-                                SizedBox(width: compact ? 5 : 8),
-                              ],
-                              if (widget.controller.settings.ttsEnabled) ...[
-                                _readerButton(
-                                  context,
-                                  compact: compact,
-                                  tooltip: context.l10n.ttsListen,
-                                  icon: Icons.headphones_rounded,
-                                  onPressed: _openListenSheet,
-                                ),
-                                SizedBox(width: compact ? 5 : 8),
-                              ],
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.chapterNavigation,
-                                icon: Icons.table_rows_rounded,
-                                onPressed: _openChapterNavigation,
+                                child: controls,
                               ),
-                              SizedBox(width: compact ? 5 : 8),
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.addBookmark,
-                                icon: Icons.bookmark_add_rounded,
-                                onPressed: _addBookmarkHere,
-                              ),
-                              SizedBox(width: compact ? 5 : 8),
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.bookmarks,
-                                icon: Icons.bookmark_rounded,
-                                onPressed: _openBookmarksSheet,
-                              ),
-                              SizedBox(width: compact ? 5 : 8),
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.adjustments,
-                                icon: Icons.text_fields_rounded,
-                                onPressed: _openReaderSettings,
-                              ),
-                              SizedBox(width: compact ? 5 : 8),
-                              _readerButton(
-                                context,
-                                compact: compact,
-                                tooltip: context.l10n.exitReadingMode,
-                                icon: Icons.edit_rounded,
-                                onPressed: _exitReadingMode,
-                              ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
@@ -1784,35 +2129,137 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  Widget _readerButton(
+  Widget _toolbarIsland(BuildContext context, {required Widget child}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
+
+  Widget _readerActions(
     BuildContext context, {
     required bool compact,
-    required String tooltip,
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) => Tooltip(
-    message: tooltip,
-    child: Material(
-      color: Colors.black.withValues(alpha: .32),
-      shape: const CircleBorder(),
-      child: IconButton(
-        onPressed: onPressed,
-        color: Colors.white,
-        constraints: BoxConstraints.tightFor(
-          width: compact ? 36 : 48,
-          height: compact ? 36 : 48,
+    required double availableWidth,
+  }) {
+    final l10n = context.l10n;
+    final extras = <SheetChoice<VoidCallback>>[
+      if (documentKindOf(_stored!.extension) == DocumentKind.markup)
+        SheetChoice(
+          value: _toggleMarkupSource,
+          label: _showMarkupSource ? l10n.viewerPreview : l10n.viewerSource,
+          icon: _showMarkupSource ? Icons.article_rounded : Icons.code_rounded,
         ),
-        padding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        style: IconButton.styleFrom(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          fixedSize: Size.square(compact ? 36 : 48),
-        ),
-        iconSize: compact ? 18 : 24,
-        icon: Icon(icon),
+      SheetChoice(
+        value: _openChapterNavigation,
+        label: l10n.chapterNavigation,
+        icon: Icons.table_rows_rounded,
       ),
+      SheetChoice(
+        value: _addBookmarkHere,
+        label: l10n.addBookmark,
+        icon: Icons.bookmark_add_rounded,
+      ),
+      SheetChoice(
+        value: _openBookmarksSheet,
+        label: l10n.bookmarks,
+        icon: Icons.bookmark_rounded,
+      ),
+      SheetChoice(
+        value: _openReaderSettings,
+        label: l10n.adjustments,
+        icon: Icons.text_fields_rounded,
+      ),
+    ];
+    final showListen = widget.controller.settings.ttsEnabled;
+    final actionCount = 3 + extras.length + (showListen ? 1 : 0);
+    final overflow = compact && availableWidth < actionCount * 36 + 8;
+    return Padding(
+      padding: EdgeInsets.all(compact ? 4 : 5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _readerButton(
+            compact,
+            l10n.backToLibrary,
+            Icons.arrow_back_rounded,
+            _close,
+          ),
+          _readerButton(
+            compact,
+            _findTooltip,
+            Icons.search_rounded,
+            _openFind,
+            emphasized: true,
+          ),
+          if (showListen)
+            _readerButton(
+              compact,
+              l10n.ttsListen,
+              Icons.headphones_rounded,
+              _openListenSheet,
+            ),
+          if (overflow)
+            _readerButton(
+              compact,
+              l10n.adjustments,
+              Icons.more_horiz_rounded,
+              () async {
+                final action = await showSheetChoices<VoidCallback>(
+                  context: context,
+                  title: l10n.adjustments,
+                  choices: extras,
+                );
+                if (mounted) action?.call();
+              },
+            )
+          else
+            for (final action in extras)
+              _readerButton(compact, action.label, action.icon!, action.value),
+          _readerButton(
+            compact,
+            l10n.exitReadingMode,
+            Icons.edit_rounded,
+            _exitReadingMode,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _readerButton(
+    bool compact,
+    String tooltip,
+    IconData icon,
+    VoidCallback onPressed, {
+    bool emphasized = false,
+  }) => IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    padding: EdgeInsets.zero,
+    visualDensity: VisualDensity.compact,
+    style: IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      fixedSize: Size.square(compact ? 36 : 44),
+      backgroundColor: emphasized
+          ? Theme.of(context).colorScheme.secondaryContainer
+          : null,
+      foregroundColor: emphasized
+          ? Theme.of(context).colorScheme.onSecondaryContainer
+          : null,
     ),
+    iconSize: compact ? 20 : 23,
+    icon: Icon(icon),
   );
+
+  void _toggleMarkupSource() {
+    setState(() {
+      _showMarkupSource = !_showMarkupSource;
+      _activeBookmarkPopupId = null;
+    });
+  }
 
   Widget _bookmarkMarker(
     BuildContext context,
@@ -1875,7 +2322,7 @@ class _EditorScreenState extends State<EditorScreen>
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
                       visualDensity: VisualDensity.compact,
                       onPressed: () {
-                        widget.controller.removeBookmark(bookmark.id);
+                        _removeBookmark(bookmark);
                         setState(() => _activeBookmarkPopupId = null);
                       },
                     ),
@@ -1894,7 +2341,7 @@ class _EditorScreenState extends State<EditorScreen>
       _readerControlsTimer?.cancel();
     } else if (notification is ScrollUpdateNotification ||
         notification is ScrollEndNotification) {
-      _scheduleReaderControlsHide(delay: const Duration(milliseconds: 650));
+      _scheduleReaderControlsHide(delay: const Duration(milliseconds: 1650));
     }
     return false;
   }
@@ -1907,10 +2354,11 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   void _scheduleReaderControlsHide({
-    Duration delay = const Duration(seconds: 3),
+    Duration delay = const Duration(seconds: 4),
   }) {
     _readerControlsTimer?.cancel();
-    if (!widget.controller.settings.autoHideReaderControls) return;
+    _lastAutoHide = widget.controller.settings.autoHideReaderControls;
+    if (_lastAutoHide != true || _findTarget == _FindTarget.reader) return;
     _readerControlsTimer = Timer(delay, () {
       if (mounted && _readingMode && _readerControls.value) {
         _readerControls.value = false;
@@ -1920,6 +2368,8 @@ class _EditorScreenState extends State<EditorScreen>
 
   void _exitReadingMode() {
     _readerControlsTimer?.cancel();
+    _closeFind(restoreFocus: false);
+    _screenFocus.requestFocus();
     // Leaving the reader hands the speech backend back: nothing should be
     // speaking over the editor, and nothing should stay loaded for a
     // document the user is no longer reading.
@@ -2015,42 +2465,16 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
-  /// Saves first, like [_openSection] and [_editWholeDocument] do — the
-  /// content this reconfigures around comes from [_stored], and a toggle
-  /// that skipped the save would rebuild the field from whatever was on
-  /// disk before this keystroke, dropping it.
   Future<void> _toggleChapterSeparator() async {
+    _closeFind(restoreFocus: false);
     if (_dirty.value && !await _save()) return;
     if (!mounted || _stored == null) return;
     final newValue = !widget.controller.settings.sectionedEditing;
     await widget.controller.updateSettings(
       widget.controller.settings.copyWith(sectionedEditing: newValue),
     );
-    if (!mounted) return;
-    if (newValue && !_sectioned) {
-      final content = _stored?.content ?? _fullContent;
-      setState(() {
-        _configureSections(content, index: 0);
-        final text = _sectionText(content);
-        _programmaticTextChange = true;
-        try {
-          _contentController.value = TextEditingValue(
-            text: text,
-            selection: const TextSelection.collapsed(offset: 0),
-          );
-        } finally {
-          _programmaticTextChange = false;
-        }
-        _previewContent.value = text;
-      });
-    } else if (!newValue && _sectioned) {
-      await _editWholeDocument();
-    } else {
-      // The setting flipped but the field was already in the shape it
-      // implies (e.g. the document is too short to section) — nothing to
-      // reconfigure, but the toggle icon still needs to repaint.
-      setState(() {});
-    }
+    if (!mounted || _stored == null) return;
+    if (newValue != _sectioned) _reshapeEditor(0);
   }
 
   void _openReaderSettings() => showAppSheet<void>(
@@ -2058,4 +2482,52 @@ class _EditorScreenState extends State<EditorScreen>
     enableDrag: false,
     builder: (_) => ReaderSettingsSheet(controller: widget.controller),
   );
+}
+
+/// Keeps the selected match visible while the search field owns keyboard focus.
+class _EditorTextController extends TextEditingController {
+  _EditorTextController({super.text});
+
+  TextRange? _match;
+
+  set match(TextRange? value) {
+    if (_match == value) return;
+    _match = value;
+    notifyListeners();
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final match = _match;
+    if (match == null ||
+        match.end > text.length ||
+        withComposing &&
+            value.isComposingRangeValid &&
+            !value.composing.isCollapsed) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    final colors = Theme.of(context).colorScheme;
+    return TextSpan(
+      style: style,
+      children: [
+        TextSpan(text: match.textBefore(text)),
+        TextSpan(
+          text: match.textInside(text),
+          style: TextStyle(
+            color: colors.onTertiaryContainer,
+            backgroundColor: colors.tertiaryContainer,
+          ),
+        ),
+        TextSpan(text: match.textAfter(text)),
+      ],
+    );
+  }
 }

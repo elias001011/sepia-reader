@@ -33,6 +33,8 @@ Leitor, biblioteca e editor de Markdown feito em Flutter. O Sépia foi pensado p
 - vozes baixadas sob demanda, com progresso, cancelamento, retomada de download interrompido e remoção; o download continua se você fechar as configurações e fica visível na biblioteca;
 - a sintaxe do Markdown não é lida em voz alta — tabelas viram texto, código e diagramas são pulados.
 
+Veja também a [pesquisa de modelos leves de voz para PT-BR](docs/TTS-MODELOS-LEVES.md).
+
 ### Escrever
 - editor responsivo com atalhos para títulos, negrito, itálico, citações, listas, links e código;
 - desfazer/refazer por sessão via interface, `Ctrl/Cmd+Z`, `Ctrl+Y` ou `Ctrl/Cmd+Shift+Z`;
@@ -40,6 +42,15 @@ Leitor, biblioteca e editor de Markdown feito em Flutter. O Sépia foi pensado p
 - separador de capítulos com toggle global no menu de edição: ativa/desativa a edição por seção para todos os documentos grandes;
 - navegação por capítulos no modo leitura: botão ao lado do ouvir que abre um picker de capítulos para pular direto ao trecho desejado;
 - syntax highlighting para Dart, JavaScript, TypeScript, JSON, YAML, HTML, CSS, Python, Java, Kotlin, Swift, shell, SQL e XML.
+
+### Atalhos no desktop
+
+No macOS, use **⌘** no lugar de **Ctrl**.
+
+- **Biblioteca.** **Ctrl+F** foca a busca, **Ctrl+N** cria um documento e **Ctrl+O** importa arquivos.
+- **Editor e visualizador.** **Ctrl+F** busca no documento, **Ctrl+S** salva e **Ctrl+B** / **Ctrl+I** aplicam negrito e itálico no editor Markdown.
+- **Modo leitura.** **Ctrl+Enter** entra ou sai da leitura, **Ctrl+B** marca o trecho, **Ctrl+Shift+B** abre os marcadores e **F4** mostra a barra.
+- **Busca aberta.** **Enter** ou **F3** vai à próxima ocorrência. Com **Shift**, volta à anterior. **Esc** fecha a busca.
 
 ### Guardar
 - biblioteca local com busca, favoritos, pastas, subpastas e contagem de palavras;

@@ -1,0 +1,12 @@
+# Vozes leves para português brasileiro
+
+A referência do Sépia é o Supertonic 3 FP32, com aproximadamente 381 MiB no catálogo. O app também oferece Piper (Faber, Cadu e Jeff) e Kokoro. Para comparar novos modelos com essas vozes, interessam o tamanho do download, a latência até a primeira frase e a naturalidade em leitura longa.
+
+| Modelo | Tamanho publicado | O que vale avaliar |
+| --- | --- | --- |
+| Supertonic 3 INT8 do sherpa-onnx | 145 MB no pacote de modelos | As mesmas vozes e o mesmo suporte de idioma em um pacote cerca de 64% menor em bytes que o FP32 do Sépia. Comparar M1 e M2 em diálogos e frases longas para medir o efeito da quantização. [Pesos e tamanhos](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/tree/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4) |
+| Kokoro-82M v1.0 quantizado | 92,4 MB no ONNX, mais o arquivo de vozes e os dados de fonetização | Candidato para manter as vozes brasileiras do Kokoro com um download menor. Validar a conversão, o fonetizador e a compatibilidade do ONNX antes de usar o pacote no app. [Modelo original](https://huggingface.co/hexgrad/Kokoro-82M) · [Pesos quantizados](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/main/onnx) |
+| tiny-voca-ptbr-kokoro | 21,4 MB no ONNX | O menor candidato para PT-BR. Oferece duas vozes e normalização de reais, datas e horas. O autor relata prosódia de perguntas irregular. O modelo usa um fonetizador próprio sobre eSpeak NG e precisa de integração dedicada. [Amostras e avaliação do autor](https://huggingface.co/Haple/tiny-voca-ptbr-kokoro) |
+| Pocket TTS | 100 milhões de parâmetros | Opção de servidor para testar início rápido da fala em português. O runtime oficial usa PyTorch, então o tamanho final da instalação e o pico de RAM precisam ser medidos separadamente. [Modelo e runtime oficiais](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) |
+
+O Supertonic 3 INT8 oferece a comparação mais direta com a voz atual. O tiny-voca é o melhor candidato quando o tamanho do download é a prioridade. Os testes publicados usam máquinas e frases diferentes. Para decidir pela qualidade sonora, compare os mesmos trechos de ficção, diálogos, datas, valores e nomes próprios, com o mesmo aparelho e a mesma velocidade de fala. Registre tempo até o primeiro áudio, pico de memória e palavras puladas ou repetidas. A versão 2.6.2 mantém o catálogo de vozes atual.

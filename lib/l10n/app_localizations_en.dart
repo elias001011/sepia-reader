@@ -188,6 +188,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Displays the welcome card on the library home screen in every layout.';
 
   @override
+  String get documentSearch => 'Find in document';
+
+  @override
+  String get documentSearchPrevious => 'Previous match';
+
+  @override
+  String get documentSearchNext => 'Next match';
+
+  @override
+  String documentSearchCount(int current, int total) {
+    return '$current of $total matches';
+  }
+
+  @override
   String get searchHint => 'Search by title or content…';
 
   @override

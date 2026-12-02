@@ -148,6 +148,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           _themeList(context),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
+            dense: true,
+            minTileHeight: 44,
             title: Text(context.l10n.editMyColors),
             children: [
               ColorField(
@@ -182,7 +184,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
               ),
             ],
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 6),
           SheetChoiceField<String>(
             label: context.l10n.font,
             value:

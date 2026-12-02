@@ -2,6 +2,14 @@
 
 ## Não lançado
 
+## 2.6.2 — 2026-12-02
+
+- Adiciona busca com navegação entre ocorrências no editor, na prévia e no modo leitura. O editor busca em todos os capítulos, e o visualizador de código vai à linha encontrada.
+- Reúne a lupa e os controles na mesma barra flutuante do leitor. A barra demora mais um segundo para desaparecer e fica visível durante a busca.
+- Atualiza o painel de marcadores após exclusões, compacta o espaço entre a seção de cores e a fonte e adapta a barra do leitor a janelas estreitas.
+- Adiciona atalhos de teclado à biblioteca, à edição e à leitura, reaproveita a divisão de arquivos de código e impede que o desfazer misture capítulos.
+- Documenta modelos leves de TTS para português brasileiro.
+
 ## 2.6.1 — 2026-11-30
 
 - Remove o recuo vazio nas opções sem ícone ou amostra de cor, tanto no campo quanto na lista de seleção.
