@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sepia_reader/app.dart';
 import 'package:sepia_reader/models/app_settings.dart';
@@ -44,8 +45,9 @@ void main() {
         final initialSize = tester.getSize(toolbar);
         expect(
           find.descendant(of: toolbar, matching: find.byType(TextField)),
-          findsOneWidget,
+          findsNothing,
         );
+        expect(find.byTooltip('Search by title or content…'), findsOneWidget);
         expect(
           find.descendant(
             of: toolbar,
@@ -93,5 +95,80 @@ void main() {
         expect(tester.getSize(toolbar), initialSize);
       },
     );
+  }
+
+  for (final width in [320.0, 1024.0]) {
+    testWidgets('search releases the keyboard and keeps alignment at $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 740);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(top: 24);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPadding);
+      SharedPreferences.setMockInitialValues({
+        'sepia.libraryIntroSeen.v1': true,
+        'sepia.settings.v1': jsonEncode(
+          const AppSettings(
+            localeCode: 'en',
+            libraryLayout: 'list',
+            ttsEnabled: false,
+          ).toJson(),
+        ),
+      });
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      await controller.createDocument(title: 'First');
+      await tester.pumpWidget(SepiaApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      final search = find.byTooltip('Search by title or content…');
+      final field = find.byKey(const ValueKey('library-search'));
+      final toolbar = find.byKey(const ValueKey('library-toolbar'));
+      final title = find.text('Library');
+      final origin = tester.getTopLeft(title);
+      final searchButtonPosition = tester.getCenter(search);
+      expect(origin.dx, 16);
+      expect(origin.dy - tester.getBottomLeft(toolbar).dy, lessThan(25));
+
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      final focus = tester.widget<TextField>(field).focusNode!;
+      expect(focus.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(tester.getTopLeft(title), origin);
+      final close = find.byTooltip('Close');
+      expect(tester.getCenter(close), searchButtonPosition);
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(focus.hasFocus, isTrue);
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.testTextInput.isVisible, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(tester.getTopLeft(title), origin);
+
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('First.md'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isFalse);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+    });
   }
 }

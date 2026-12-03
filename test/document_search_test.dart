@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sepia_reader/app.dart';
@@ -9,6 +10,7 @@ import 'package:sepia_reader/screens/editor_screen.dart';
 import 'package:sepia_reader/services/document_search.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 import 'package:sepia_reader/widgets/document_search_bar.dart';
+import 'package:sepia_reader/widgets/markdown_search_highlight.dart';
 import 'package:sepia_reader/widgets/markdown_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -163,6 +165,45 @@ void main() {
     final document = tester.widget<DocumentView>(find.byType(DocumentView));
     expect(document.searchMatch?.chunk, 0);
     expect(document.document.extension, 'md');
+    expect(_markdownMatchBox(tester), isNotNull);
+    await tester.tap(find.byTooltip('Find in document'));
+    await tester.pumpAndSettle();
+    expect(_findField, findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('reader highlights only the selected Markdown occurrence', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      'Before **target** comes a long stretch of ordinary words and _target_ at the end.',
+    );
+    await _control(tester, LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Find in document (Ctrl+F)'));
+    await tester.pumpAndSettle();
+    await _search(tester, 'target');
+    expect(_count('1/2'), findsOneWidget);
+    final first = _markdownMatchBox(tester)!;
+    expect(first, _renderedWordBox(tester, 'target', last: false));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(_count('2/2'), findsOneWidget);
+    final second = _markdownMatchBox(tester)!;
+    expect(second, _renderedWordBox(tester, 'target', last: true));
+    expect(second, isNot(first));
+
+    await tester.tapAt(const Offset(410, 570));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(_count('2/2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownSearchHighlight), findsNothing);
+    expect(_findField, findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
   });
 
   testWidgets(
@@ -190,6 +231,20 @@ void main() {
       expect(code.searchMatch?.chunk, 1);
       expect(code.searchMatch?.line, 40);
       final row = code.searchLineKey!.currentContext!;
+      final highlighted = <String>[];
+      final richText = find.descendant(
+        of: find.byKey(code.searchLineKey!),
+        matching: find.byType(RichText),
+      );
+      for (final widget in tester.widgetList<RichText>(richText)) {
+        widget.text.visitChildren((span) {
+          if (span is TextSpan && span.style?.backgroundColor != null) {
+            highlighted.add(span.text ?? '');
+          }
+          return true;
+        });
+      }
+      expect(highlighted.join(), 'selectedItem');
       expect(
         (row.findRenderObject()! as RenderBox).localToGlobal(Offset.zero).dy,
         inInclusiveRange(55, 700),
@@ -228,4 +283,27 @@ void main() {
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(controller.bookmarksForDocument(document.id), isEmpty);
   });
+}
+
+Rect? _markdownMatchBox(WidgetTester tester) =>
+    MarkdownSearchHighlight.firstBox(
+      tester.renderObject(find.byType(MarkdownSearchHighlight)),
+    );
+
+Rect _renderedWordBox(WidgetTester tester, String word, {required bool last}) {
+  final highlight = find.byType(MarkdownSearchHighlight);
+  final paragraph = tester.renderObject<RenderParagraph>(
+    find.descendant(of: highlight, matching: find.byType(RichText)).first,
+  );
+  final text = paragraph.text.toPlainText();
+  final start = last ? text.lastIndexOf(word) : text.indexOf(word);
+  final box = paragraph
+      .getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: start + word.length),
+      )
+      .single;
+  return MatrixUtils.transformRect(
+    paragraph.getTransformTo(tester.renderObject(highlight)),
+    box.toRect(),
+  );
 }

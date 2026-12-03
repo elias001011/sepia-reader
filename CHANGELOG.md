@@ -2,6 +2,12 @@
 
 ## Não lançado
 
+## 2.6.4 — 2026-12-03
+
+- A lupa da biblioteca abre e fecha a busca no mesmo lugar. O teclado perde o foco ao sair do campo, e a busca em andamento pode continuar filtrando a biblioteca.
+- Alinha o cabeçalho da biblioteca à lista e elimina o espaço duplicado abaixo da barra.
+- Destaca apenas os caracteres da ocorrência atual no Markdown, na prévia HTML e no código.
+
 ## 2.6.3 — 2026-12-03
 
 - Reúne Sépia, busca da biblioteca e configurações na mesma barra. O livro segue a cor de destaque e as barras principal e de seleção têm a mesma altura.
