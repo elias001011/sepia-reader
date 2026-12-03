@@ -59,8 +59,10 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
+  final _libraryFocus = FocusNode(debugLabel: 'Library');
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'Search library');
+  bool _searchOpen = false;
   String _query = '';
   String? _currentFolderId;
   Timer? _searchDebounce;
@@ -143,6 +145,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _searchDebounce?.cancel();
     _searchController.dispose();
     _searchFocus.dispose();
+    _libraryFocus.dispose();
     _libraryScroll.dispose();
     super.dispose();
   }
@@ -266,13 +269,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return matches;
   }
 
+  void _openSearch() {
+    if (!_searchOpen) setState(() => _searchOpen = true);
+    _searchFocus.requestFocus();
+  }
+
+  void _leaveSearchField() {
+    if (_searchOpen && _searchController.text.trim().isEmpty) {
+      _clearSearch();
+    } else if (_searchFocus.hasFocus) {
+      _libraryFocus.requestFocus();
+    }
+  }
+
   void _clearSearch() {
+    if (_searchOpen) _libraryFocus.requestFocus();
     _searchDebounce?.cancel();
     _searchGeneration++;
     _searchController.clear();
     _searchedCorpusSignature = null;
-    if (_query.isNotEmpty || _searchRunning) {
+    if (_searchOpen || _query.isNotEmpty || _searchRunning) {
       setState(() {
+        _searchOpen = false;
         _query = '';
         _searchResultIds = const {};
         _searchRunning = false;
@@ -340,21 +358,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     // Before _MeasureSize has reported, use a close estimate so the content
     // does not start flush at the top for one frame and then jump down.
-    final headerSpace = _headerHeight > 0
-        ? _headerHeight
-        : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
+    final headerSpace = _libraryHeaderSpace(context);
 
     final screen = PopScope(
-      canPop:
-          _currentFolderId == null &&
-          !_selecting &&
-          _query.isEmpty &&
-          !_searchRunning,
+      canPop: _currentFolderId == null && !_selecting && !_searchOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_selecting) {
           _clearSelection();
-        } else if (_query.isNotEmpty || _searchRunning) {
+        } else if (_searchOpen) {
           _clearSearch();
         } else if (_currentFolderId != null) {
           _enterFolder(
@@ -391,7 +403,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         // Reserve the room the pinned header floats in; the library
                         // scrolls under it.
                         SliverToBoxAdapter(
-                          child: SizedBox(height: headerSpace + 8),
+                          child: SizedBox(height: headerSpace),
                         ),
                         SliverPadding(
                           padding: const EdgeInsets.symmetric(
@@ -404,7 +416,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                   maxWidth: _libraryMaxWidth,
                                 ),
                                 child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
                                     if (showIntro) ...[
                                       _libraryIntro(
@@ -524,16 +537,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget _withShortcuts(Widget child) => CallbackShortcuts(
     bindings: {
       if (!_selecting) ...{
-        primaryShortcut(LogicalKeyboardKey.keyF): _searchFocus.requestFocus,
+        primaryShortcut(LogicalKeyboardKey.keyF): _openSearch,
         primaryShortcut(LogicalKeyboardKey.keyN): _createDocument,
         primaryShortcut(LogicalKeyboardKey.keyO): _importFiles,
       },
       const SingleActivator(LogicalKeyboardKey.escape): () {
         if (_selecting) {
           _clearSelection();
-        } else if (_searchController.text.isNotEmpty ||
-            _query.isNotEmpty ||
-            _searchRunning) {
+        } else if (_searchOpen) {
           _clearSearch();
         } else if (_currentFolderId != null) {
           _enterFolder(
@@ -542,7 +553,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         }
       },
     },
-    child: Focus(autofocus: true, skipTraversal: true, child: child),
+    child: Focus(
+      focusNode: _libraryFocus,
+      autofocus: true,
+      skipTraversal: true,
+      child: child,
+    ),
   );
 
   Widget _libraryCard({
@@ -906,6 +922,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  double _libraryHeaderSpace(BuildContext context) => _headerHeight > 0
+      ? _headerHeight
+      : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
+
   Widget _topBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final l10n = context.l10n;
@@ -927,25 +947,42 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 90),
-          child: Text(
-            'Sépia',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        ),
-        SizedBox(width: wide ? 18 : 8),
-        Expanded(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: _searchField(context, compact: !wide),
+        if (wide || !_searchOpen) ...[
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 90),
+            child: Text(
+              'Sépia',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
+          ),
+        ],
+        if (_searchOpen) ...[
+          SizedBox(width: wide ? 18 : 8),
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: _searchField(context, compact: !wide),
+              ),
+            ),
+          ),
+        ] else
+          const Spacer(),
+        TextFieldTapRegion(
+          groupId: _searchFocus,
+          child: IconButton(
+            tooltip: _searchOpen
+                ? MaterialLocalizations.of(context).closeButtonLabel
+                : l10n.searchHint,
+            isSelected: _searchOpen,
+            onPressed: _searchOpen ? _clearSearch : _openSearch,
+            icon: const Icon(Icons.search_rounded),
+            selectedIcon: const Icon(Icons.close_rounded),
           ),
         ),
         const SizedBox(width: 4),
@@ -974,64 +1011,56 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _searchField(BuildContext context, {required bool compact}) =>
-      ValueListenableBuilder<TextEditingValue>(
-        valueListenable: _searchController,
-        builder: (context, value, _) {
-          final theme = Theme.of(context);
-          final l10n = context.l10n;
-          return Semantics(
-            label: l10n.searchHint,
-            child: TextField(
-              controller: _searchController,
-              focusNode: _searchFocus,
-              onChanged: _onSearchChanged,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (value) {
-                _searchDebounce?.cancel();
-                unawaited(_runSearch(value));
-              },
-              style: theme.textTheme.bodyMedium,
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: compact ? l10n.librarySearch : l10n.searchHint,
-                hintMaxLines: 1,
-                filled: true,
-                fillColor: theme.colorScheme.surfaceContainerHighest,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: theme.colorScheme.primary),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 9,
-                ),
-                prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                prefixIconConstraints: const BoxConstraints(minWidth: 30),
-                suffixIconConstraints: const BoxConstraints(minWidth: 32),
-                suffixIcon: value.text.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: l10n.clearLibrarySearch,
-                        onPressed: _clearSearch,
-                        iconSize: 17,
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-              ),
-            ),
-          );
+  Widget _searchField(BuildContext context, {required bool compact}) {
+    final theme = Theme.of(context);
+    final l10n = context.l10n;
+    return Semantics(
+      label: l10n.searchHint,
+      child: TextField(
+        key: const ValueKey('library-search'),
+        groupId: _searchFocus,
+        controller: _searchController,
+        focusNode: _searchFocus,
+        onChanged: _onSearchChanged,
+        onTapOutside: (_) => _leaveSearchField(),
+        textInputAction: TextInputAction.search,
+        onSubmitted: (value) {
+          if (value.trim().isEmpty) {
+            _clearSearch();
+            return;
+          }
+          _searchDebounce?.cancel();
+          unawaited(_runSearch(value));
         },
-      );
+        style: theme.textTheme.bodyMedium,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: compact ? l10n.librarySearch : l10n.searchHint,
+          hintMaxLines: 1,
+          filled: true,
+          fillColor: theme.colorScheme.surfaceContainerHighest,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: theme.colorScheme.primary),
+          ),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: 9,
+          ),
+          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          prefixIconConstraints: const BoxConstraints(minWidth: 30),
+        ),
+      ),
+    );
+  }
 
   Widget _libraryIntro(BuildContext context, {required bool dismissible}) {
     final theme = Theme.of(context);
@@ -1185,16 +1214,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   );
 
   void _enterFolder(String? folderId) {
-    _searchDebounce?.cancel();
-    _searchGeneration++;
-    _searchController.clear();
-    _searchedCorpusSignature = null;
+    _clearSearch();
     setState(() {
       _currentFolderId = folderId;
       if (folderId != null) _dismissedFirstIntro = true;
-      _query = '';
-      _searchResultIds = const {};
-      _searchRunning = false;
       _selectedDocIds.clear();
       _selectedFolderIds.clear();
     });
@@ -1250,10 +1273,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ? gridTop + rows * (grid.mainAxisExtent + _libraryCardGap)
         : gridTop;
     // Leave room for the floating header, as the spacer above the grid does.
-    final headerSpace = _headerHeight > 0
-        ? _headerHeight
-        : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
-    final target = (sectionTop - headerSpace - 8).clamp(
+    final headerSpace = _libraryHeaderSpace(context);
+    final target = (sectionTop - headerSpace).clamp(
       0.0,
       _libraryScroll.position.maxScrollExtent,
     );
@@ -1459,6 +1480,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _showLibraryActions({_LibraryActionGroup? group}) async {
+    _leaveSearchField();
     final action = await showSheetChoices<Future<void> Function()>(
       context: context,
       title: group == _LibraryActionGroup.import
@@ -1633,6 +1655,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         widget.controller.documentById(document.id) == null) {
       return;
     }
+    _leaveSearchField();
     _openingDocument = true;
     _dismissedFirstIntro = true;
     // Do not rebuild the hidden library for every editor autosave.
@@ -1656,6 +1679,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _createDocument() async {
+    _leaveSearchField();
     final folderId = _currentFolderId;
     final entry = await showAppSheet<NameEntry>(
       context: context,
@@ -1684,6 +1708,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _importFiles() async {
+    _leaveSearchField();
     try {
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -1851,11 +1876,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void _openSettings() => showAppSheet<void>(
-    context: context,
-    enableDrag: false,
-    builder: (_) => SettingsSheet(controller: widget.controller),
-  );
+  void _openSettings() {
+    _leaveSearchField();
+    showAppSheet<void>(
+      context: context,
+      enableDrag: false,
+      builder: (_) => SettingsSheet(controller: widget.controller),
+    );
+  }
 }
 
 /// Identical action order, icon spacing and hit targets in every layout.

@@ -10,6 +10,7 @@ import '../models/library_document.dart';
 import '../services/desktop_header_colors.dart';
 import '../services/document_kind.dart';
 import '../services/document_search.dart';
+import 'markdown_search_highlight.dart';
 
 /// Splits a document's content into the same fixed, index-addressable chunks
 /// used both to render it (via [ScrollablePositionedList]) and to anchor
@@ -303,6 +304,12 @@ bool isLinkDefinitionOnly(String chunk) {
 
 bool isMathBlock(String chunk) => _mathBlock.hasMatch(chunk);
 
+String markdownChunkData(String chunk, String definitions) =>
+    chunk.contains('[') ? '${rewriteFootnotes(chunk)}$definitions' : chunk;
+
+String formulaBlockText(String source) =>
+    source.trim().replaceAll(RegExp(r'^\$\$|\$\$$'), '').trim();
+
 /// Paper and text colours of the prose reader. The header bar takes the same
 /// pair while a document is read, so the two always match.
 HeaderColors readerPaperFor(AppSettings settings, ColorScheme scheme) =>
@@ -465,12 +472,20 @@ class DocumentView extends StatelessWidget {
       final match = searchMatch?.chunk == index ? searchMatch : null;
       if (document.isMarkdown) {
         if (isLinkDefinitionOnly(chunk)) return const SizedBox.shrink();
+        Widget highlight(Widget child) => match == null
+            ? child
+            : MarkdownSearchHighlight(
+                key: searchLineKey,
+                text: renderedSearchText(chunk, linkDefinitions),
+                match: match,
+                color: searchColor,
+                child: child,
+              );
         if (isMathBlock(chunk)) {
           return Padding(
             padding: EdgeInsets.symmetric(vertical: blockSpacing / 2),
-            child: ColoredBox(
-              color: match == null ? Colors.transparent : searchColor,
-              child: FormulaBlock(
+            child: highlight(
+              FormulaBlock(
                 source: chunk,
                 textColor: readerText,
                 fontSize: settings.readerFontSize,
@@ -487,12 +502,9 @@ class DocumentView extends StatelessWidget {
             top: startsSection ? blockSpacing * 1.6 : 0,
             bottom: blockSpacing,
           ),
-          child: ColoredBox(
-            color: match == null ? Colors.transparent : searchColor,
-            child: MarkdownBody(
-              data: chunk.contains('[')
-                  ? '${rewriteFootnotes(chunk)}$linkDefinitions'
-                  : chunk,
+          child: highlight(
+            MarkdownBody(
+              data: markdownChunkData(chunk, linkDefinitions),
               selectable: false,
               softLineBreak: true,
               syntaxHighlighter: syntaxHighlighter,
@@ -771,6 +783,7 @@ class CodeViewer extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final chunks = chunksForDocument(document, asSource: true);
+    final searchColor = scheme.tertiaryContainer.withValues(alpha: .7);
     final totalLines =
         (chunks.length - 1) * plainTextChunkLines +
         '\n'.allMatches(chunks.last).length +
@@ -806,33 +819,38 @@ class CodeViewer extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (var i = 0; i < lines.length; i++)
-                    ColoredBox(
+                    Row(
                       key: i == match?.line ? searchLineKey : null,
-                      color: i == match?.line
-                          ? scheme.tertiaryContainer.withValues(alpha: .55)
-                          : Colors.transparent,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: gutterWidth,
-                            child: Text(
-                              '${firstLine + i}',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                fontFamily: 'Roboto Mono',
-                                fontSize: 12.5,
-                                height: 1.6,
-                                color: scheme.onSurfaceVariant.withValues(
-                                  alpha: .55,
-                                ),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          width: gutterWidth,
+                          child: Text(
+                            '${firstLine + i}',
+                            textAlign: TextAlign.right,
+                            style: TextStyle(
+                              fontFamily: 'Roboto Mono',
+                              fontSize: 12.5,
+                              height: 1.6,
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: .55,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(child: Text.rich(lines[i])),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text.rich(
+                            i == match?.line
+                                ? _highlightCodeMatch(
+                                    lines[i],
+                                    match!,
+                                    searchColor,
+                                  )
+                                : lines[i],
+                          ),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -842,6 +860,38 @@ class CodeViewer extends StatelessWidget {
       ),
     );
   }
+}
+
+TextSpan _highlightCodeMatch(TextSpan line, DocumentMatch match, Color color) {
+  final start = match.start - match.lineStart;
+  final end = match.end - match.lineStart;
+  var offset = 0;
+  final result = <TextSpan>[];
+  for (final token in line.children!.cast<TextSpan>()) {
+    final text = token.text!;
+    final from = (start - offset).clamp(0, text.length);
+    final to = (end - offset).clamp(0, text.length);
+    if (from < to) {
+      if (from > 0) {
+        result.add(TextSpan(text: text.substring(0, from), style: token.style));
+      }
+      result.add(
+        TextSpan(
+          text: text.substring(from, to),
+          style: (token.style ?? const TextStyle()).copyWith(
+            backgroundColor: color,
+          ),
+        ),
+      );
+      if (to < text.length) {
+        result.add(TextSpan(text: text.substring(to), style: token.style));
+      }
+    } else {
+      result.add(token);
+    }
+    offset += text.length;
+  }
+  return TextSpan(style: line.style, children: result);
 }
 
 /// Highlights a chunk and then cuts the result into one span per source
@@ -976,8 +1026,8 @@ class DiagramAwareCodeBuilder extends MarkdownElementBuilder {
           const SizedBox(height: 10),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Text(
-              source,
+            child: Text.rich(
+              TextSpan(text: source),
               style: TextStyle(
                 fontFamily: 'Roboto Mono',
                 fontSize: fontSize * .72,
@@ -1025,7 +1075,6 @@ class FormulaBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final body = source.trim().replaceAll(RegExp(r'^\$\$|\$\$$'), '').trim();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -1036,8 +1085,8 @@ class FormulaBlock extends StatelessWidget {
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        child: Text(
-          body,
+        child: Text.rich(
+          TextSpan(text: formulaBlockText(source)),
           textAlign: TextAlign.center,
           style: TextStyle(
             fontFamily: 'Roboto Mono',

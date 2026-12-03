@@ -23,6 +23,7 @@ import '../services/tts/tts_engine.dart';
 import '../services/tts/tts_playback.dart';
 import '../state/app_controller.dart';
 import '../widgets/document_search_bar.dart';
+import '../widgets/markdown_search_highlight.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/primary_shortcut.dart';
 import '../widgets/sheet_choices.dart';
@@ -933,6 +934,14 @@ class _EditorScreenState extends State<EditorScreen>
   String get _findTooltip =>
       '${context.l10n.documentSearch} ($findShortcutLabel)';
 
+  void _toggleFind({_FindTarget? target}) {
+    if (_findTarget != null && (target == null || target == _findTarget)) {
+      _closeFind();
+    } else {
+      _openFind(target: target);
+    }
+  }
+
   void _openFind({_FindTarget? target}) {
     if (_stored == null) return;
     final wide = MediaQuery.sizeOf(context).width >= 900;
@@ -970,6 +979,7 @@ class _EditorScreenState extends State<EditorScreen>
   void _closeFind({bool restoreFocus = true}) {
     if (_findTarget == null) return;
     final returnFocus = _findReturnFocus;
+    _findFocus.unfocus();
     _findTimer?.cancel();
     _findRevision++;
     _findController.clear();
@@ -1017,6 +1027,7 @@ class _EditorScreenState extends State<EditorScreen>
     controller: _findController,
     focusNode: _findFocus,
     onChanged: (_) => _scheduleFind(),
+    onUnfocus: _screenFocus.requestFocus,
     onNext: () => _stepFind(1),
     onPrevious: () => _stepFind(-1),
     onClose: _closeFind,
@@ -1118,19 +1129,23 @@ class _EditorScreenState extends State<EditorScreen>
   void _revealSearchLine(DocumentMatch match) {
     if (!mounted || match != _activeMatch) return;
     final line = _findLineKey.currentContext;
-    if (line == null) return; // Markdown highlights the whole block.
-    final paragraph = line.findRenderObject();
-    if (paragraph is! RenderParagraph) {
+    final render = line?.findRenderObject();
+    if (line == null || render == null) return;
+    final box = render is RenderParagraph
+        ? render
+              .getBoxesForSelection(
+                TextSelection(baseOffset: match.start, extentOffset: match.end),
+              )
+              .firstOrNull
+              ?.toRect()
+        : MarkdownSearchHighlight.firstBox(render);
+    if (box == null) {
       unawaited(Scrollable.ensureVisible(line, alignment: .22));
       return;
     }
-    final boxes = paragraph.getBoxesForSelection(
-      TextSelection(baseOffset: match.start, extentOffset: match.end),
-    );
-    if (boxes.isEmpty) return;
     final position = Scrollable.of(line).position;
-    final offset = RenderAbstractViewport.of(paragraph)
-        .getOffsetToReveal(paragraph, .22, rect: boxes.first.toRect())
+    final offset = RenderAbstractViewport.of(render)
+        .getOffsetToReveal(render, .22, rect: box)
         .offset;
     position.jumpTo(
       offset.clamp(position.minScrollExtent, position.maxScrollExtent),
@@ -1251,7 +1266,7 @@ class _EditorScreenState extends State<EditorScreen>
     actions: [
       IconButton(
         tooltip: _findTooltip,
-        onPressed: _openFind,
+        onPressed: _toggleFind,
         icon: const Icon(Icons.search_rounded),
       ),
       if (MediaQuery.sizeOf(context).width >= 620)
@@ -1551,7 +1566,7 @@ class _EditorScreenState extends State<EditorScreen>
                         width: 40,
                         height: 40,
                       ),
-                      onPressed: () => _openFind(target: _FindTarget.preview),
+                      onPressed: () => _toggleFind(target: _FindTarget.preview),
                       icon: const Icon(Icons.search_rounded, size: 18),
                     ),
                   ],
@@ -2270,7 +2285,7 @@ class _EditorScreenState extends State<EditorScreen>
           _close,
         ),
         SizedBox(width: gap),
-        _readerButton(compact, _findTooltip, Icons.search_rounded, _openFind),
+        _readerButton(compact, _findTooltip, Icons.search_rounded, _toggleFind),
         const Spacer(),
         for (var i = 0; i < right.length; i++) ...[
           if (i > 0) SizedBox(width: gap),

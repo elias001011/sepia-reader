@@ -3,7 +3,13 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../widgets/markdown_view.dart';
 
-typedef DocumentMatch = ({int chunk, int start, int end, int line});
+typedef DocumentMatch = ({
+  int chunk,
+  int start,
+  int end,
+  int line,
+  int lineStart,
+});
 
 /// A source search reports offsets into the whole draft. A rendered search
 /// preserves the view's chunk indices, even when Markdown syntax is removed.
@@ -33,7 +39,7 @@ typedef _SearchRequest = ({
   bool markdown,
 });
 
-final _space = RegExp(r'\s+');
+final searchWhitespace = RegExp(r'\s+');
 
 Future<List<DocumentMatch>> _scan(
   _SearchRequest request, [
@@ -43,7 +49,7 @@ Future<List<DocumentMatch>> _scan(
       request;
   final needle = source || !markdown
       ? query.trim()
-      : query.trim().replaceAll(_space, ' ');
+      : query.trim().replaceAll(searchWhitespace, ' ');
   if (needle.isEmpty) return const [];
   final pattern = RegExp(
     RegExp.escape(needle),
@@ -68,12 +74,16 @@ Future<List<DocumentMatch>> _scan(
       clock.reset();
     }
     final raw = chunks[chunk];
-    final body = markdown && !source ? _renderedText(raw, definitions) : raw;
+    final body = markdown && !source
+        ? renderedSearchText(raw, definitions)
+        : raw;
     var line = 0;
+    var lineStart = 0;
     var nextBreak = source || markdown ? -1 : body.indexOf('\n');
     for (final match in pattern.allMatches(body)) {
       while (nextBreak >= 0 && nextBreak < match.start) {
         line++;
+        lineStart = nextBreak + 1;
         nextBreak = body.indexOf('\n', nextBreak + 1);
       }
       matches.add((
@@ -81,6 +91,7 @@ Future<List<DocumentMatch>> _scan(
         start: match.start,
         end: match.end,
         line: line,
+        lineStart: lineStart,
       ));
       if (clock != null &&
           matches.length % 512 == 0 &&
@@ -94,19 +105,49 @@ Future<List<DocumentMatch>> _scan(
   return matches;
 }
 
-String _renderedText(String chunk, String definitions) {
+String renderedSearchText(String chunk, String definitions) {
   if (isLinkDefinitionOnly(chunk)) return '';
-  if (isMathBlock(chunk)) return chunk;
+  if (isMathBlock(chunk)) {
+    return formulaBlockText(chunk).replaceAll(searchWhitespace, ' ');
+  }
   final parser = md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: false,
   );
-  final data = chunk.contains('[')
-      ? '${rewriteFootnotes(chunk)}$definitions'
-      : chunk;
-  return parser
-      .parse(data)
-      .map((node) => node.textContent)
-      .join('\n')
-      .replaceAll(_space, ' ');
+  final buffer = StringBuffer();
+  void append(md.Node node) {
+    if (node is! md.Element) {
+      buffer.write(node.textContent);
+      return;
+    }
+    if (node.tag == 'br' || node.tag == 'img' || node.tag == 'input') {
+      buffer.write(' ');
+      return;
+    }
+    final block = _blockTags.contains(node.tag);
+    if (block) buffer.write(' ');
+    node.children?.forEach(append);
+    if (block) buffer.write(' ');
+  }
+
+  parser.parse(markdownChunkData(chunk, definitions)).forEach(append);
+  return buffer.toString().replaceAll(searchWhitespace, ' ').trim();
 }
+
+const _blockTags = {
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'li',
+  'pre',
+  'ul',
+  'ol',
+  'td',
+  'th',
+  'hr',
+};

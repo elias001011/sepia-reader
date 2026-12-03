@@ -131,7 +131,10 @@ void main() {
 
     await tester.pumpWidget(SepiaApp(controller: controller));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'agulha');
+    await tester.tap(find.byTooltip('Buscar por título ou conteúdo…'));
+    await tester.pump();
+    final field = find.byKey(const ValueKey('library-search'));
+    await tester.enterText(field, 'agulha');
     await tester.pump(const Duration(milliseconds: 200));
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(seconds: 1)),
@@ -151,6 +154,13 @@ void main() {
       reason: '_refresh não pode reagendar a busca quando o acervo não mudou',
     );
     expect(find.text('Arquivo 6.md'), findsOneWidget);
+    await tester.tap(find.text('Arquivo 6.md'));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'agulha');
+    expect(tester.testTextInput.isVisible, isFalse);
   });
 }
 

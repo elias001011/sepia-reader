@@ -8,6 +8,7 @@ class DocumentSearchBar extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.onChanged,
+    required this.onUnfocus,
     required this.onNext,
     required this.onPrevious,
     required this.onClose,
@@ -19,6 +20,7 @@ class DocumentSearchBar extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final ValueChanged<String> onChanged;
+  final VoidCallback onUnfocus;
   final VoidCallback onNext;
   final VoidCallback onPrevious;
   final VoidCallback onClose;
@@ -43,7 +45,8 @@ class DocumentSearchBar extends StatelessWidget {
               focusNode: focusNode,
               textInputAction: TextInputAction.search,
               onChanged: onChanged,
-              onEditingComplete: () {},
+              onTapOutside: (_) => onUnfocus(),
+              onEditingComplete: onUnfocus,
               onSubmitted: (_) => onNext(),
               decoration: InputDecoration(
                 isDense: true,

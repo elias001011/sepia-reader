@@ -122,7 +122,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(presentation, findsOneWidget, reason: layout);
-      expect(find.byType(TextField), findsOneWidget, reason: layout);
+      expect(find.byTooltip(l10n.searchHint), findsOneWidget, reason: layout);
     }
 
     await tester.pumpWidget(const SizedBox.shrink());
