@@ -266,13 +266,15 @@ class NeuralTtsEngine extends TtsEngine {
   Map<String, dynamic> _describeModel(String dirPath) {
     String at(String name) => '$dirPath/$name';
     if (pack.isSupertonic) {
+      String component(String name) =>
+          at(pack.prepackedSupertonic ? '$name.int8.onnx' : 'onnx/$name.onnx');
       return {
         'kind': 'supertonic',
-        'durationPredictor': at('onnx/duration_predictor.onnx'),
-        'textEncoder': at('onnx/text_encoder.onnx'),
-        'vectorEstimator': at('onnx/vector_estimator.onnx'),
-        'vocoder': at('onnx/vocoder.onnx'),
-        'ttsJson': at('onnx/tts.json'),
+        'durationPredictor': component('duration_predictor'),
+        'textEncoder': component('text_encoder'),
+        'vectorEstimator': at(pack.modelFile),
+        'vocoder': component('vocoder'),
+        'ttsJson': at(pack.prepackedSupertonic ? 'tts.json' : 'onnx/tts.json'),
         'unicodeIndexer': at('unicode_indexer.bin'),
         'voiceStyle': at('voice.bin'),
         'lang': voice.language.split('-').first,

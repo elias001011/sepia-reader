@@ -1,16 +1,18 @@
-"""Optional, local Supertonic 3 inference. Never imported by basic sync/CLI use.
+"""Optional server-side Supertonic 3 or tiny-voca inference.
 
 Install assets explicitly: python3 server_tts.py --install /path/to/models
-The weights' own Open RAIL-M license is downloaded unchanged with the model.
+Model licenses are downloaded with the weights.
 """
 import argparse
 import hashlib
+from functools import lru_cache
 from http.client import IncompleteRead
 import importlib.util
 import io
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import threading
 import time
@@ -30,22 +32,53 @@ class TtsError(ValueError):
         self.status = status
 
 
-def manifest():
-    return json.loads((ROOT / 'supertonic-model.json').read_text())
+SUPERTONIC = 'supertonic'
+TINY_VOCA = 'tiny-voca'
+MODELS = {
+    SUPERTONIC: {
+        'name': 'Supertonic 3',
+        'languages': LANGUAGES,
+        'voices': (
+            {'id': 'M2', 'name': 'Supertonic 3 M2', 'locale': 'pt'},
+            {'id': 'M1', 'name': 'Supertonic 3 M1', 'locale': 'pt'},
+        ),
+    },
+    TINY_VOCA: {
+        'name': 'tiny-voca PT-BR',
+        'languages': ['pt'],
+        'voices': (
+            {'id': 'F', 'name': 'tiny-voca F', 'locale': 'pt-BR'},
+            {'id': 'M', 'name': 'tiny-voca M', 'locale': 'pt-BR'},
+        ),
+    },
+}
+
+
+def configured_model():
+    return os.environ.get('SEPIA_TTS_MODEL', SUPERTONIC)
+
+
+def manifest(model=SUPERTONIC):
+    return json.loads((ROOT / f'{model}-model.json').read_text())
 
 
 def capabilities(directory, enabled):
-    result = {'enabled': False, 'available': False, 'model': 'Supertonic 3',
-              'languages': LANGUAGES, 'voices': [
-                  {'id': 'M2', 'name': 'Supertonic 3 M2', 'locale': 'pt'},
-                  {'id': 'M1', 'name': 'Supertonic 3 M1', 'locale': 'pt'}]}
+    model = configured_model()
+    info = MODELS.get(model)
+    result = {'enabled': False, 'available': False, 'model': model,
+              'languages': [], 'voices': []}
+    if info is None:
+        return dict(result, reason='invalid-model')
+    result.update(model=info['name'], languages=info['languages'], voices=info['voices'])
     if not directory:
         return dict(result, reason='not-configured')
     if any(importlib.util.find_spec(name) is None for name in ['numpy', 'onnxruntime']):
         return dict(result, reason='missing-runtime')
+    if model == TINY_VOCA and shutil.which('espeak-ng') is None:
+        return dict(result, reason='missing-runtime')
     try:
         folder = Path(directory)
-        if any(not (folder / f['path']).is_file() or (folder / f['path']).stat().st_size != f['actual_size'] for f in manifest()):
+        if any(not (folder / f['path']).is_file() or (folder / f['path']).stat().st_size != f['actual_size'] for f in manifest(model)):
             return dict(result, reason='missing-models')
     except (OSError, ValueError, KeyError):
         return dict(result, reason='missing-models')
@@ -77,43 +110,77 @@ def _load(directory):
     return model, styles
 
 
-def validate_request(payload):
+@lru_cache(maxsize=1)
+def _load_tiny_voca(directory):
+    from vendor.tiny_voca_ptbr import Voice
+    return Voice(Path(directory) / 'model' / 'tiny-voca-ptbr.onnx')
+
+
+def validate_request(payload, model=SUPERTONIC):
     if not isinstance(payload, dict):
         raise TtsError('expected-object')
-    text, voice, language, speed = (payload.get('text'), payload.get('voice', 'M2'),
+    voice_ids = tuple(voice['id'] for voice in MODELS[model]['voices'])
+    text, voice, language, speed = (payload.get('text'), payload.get('voice', voice_ids[0]),
         payload.get('language', 'pt'), payload.get('speed', 1))
     if not isinstance(text, str) or not text.strip() or len(text) > 1200:
         raise TtsError('text-must-contain-1-to-1200-characters')
-    if voice not in ('M1', 'M2') or language not in LANGUAGES:
+    languages = ('pt', 'pt-BR') if model == TINY_VOCA else LANGUAGES
+    if voice not in voice_ids or language not in languages:
         raise TtsError('invalid-voice-or-language')
     if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or not .5 <= speed <= 2:
         raise TtsError('invalid-speed')
     return text, voice, language, float(speed)
 
 
+def _utterances(directory, model, text, voice, language, speed):
+    from vendor import supertonic as helper
+    if model == TINY_VOCA:
+        from vendor.tiny_voca_ptbr.text import NothingToPronounce
+        engine = _load_tiny_voca(directory)
+
+        def chunks():
+            for chunk in helper.chunk_text(text, max_len=160):
+                try:
+                    yield engine.speak(chunk, voice=voice, speed=speed)[0]
+                except NothingToPronounce:
+                    continue
+
+        return engine.sample_rate, chunks()
+
+    engine, styles = _load(directory)
+
+    def chunks():
+        for chunk in helper.chunk_text(text, max_len=120 if language in ('ja', 'ko') else 300):
+            samples, duration = engine._infer([chunk], [language], styles[voice], total_step=8, speed=speed)
+            yield samples[0, :int(engine.sample_rate * float(duration[0]))]
+
+    return engine.sample_rate, chunks()
+
+
 def synthesize(directory, payload):
-    text, voice, language, speed = validate_request(payload)
+    model = configured_model()
+    if model not in MODELS:
+        raise TtsError('invalid-model', 503)
+    text, voice, language, speed = validate_request(payload, model)
     # No waiting queue: one active synthesis, independent of the library lock.
     if not _LOCK.acquire(blocking=False):
         raise TtsError('tts-busy', 429)
     try:
         import numpy as np
-        from vendor import supertonic as helper
-        model, styles = _load(directory)
-        parts = []
+        rate, utterances = _utterances(directory, model, text, voice, language, speed)
+        parts = [np.zeros(int(rate * .12), dtype=np.float32)]
+        silence = np.zeros(int(rate * .2), dtype=np.float32)
         total = 0
-        for chunk in helper.chunk_text(text, max_len=120 if language in ('ja', 'ko') else 300):
-            samples, duration = model._infer([chunk], [language], styles[voice], total_step=8, speed=speed)
-            audio = samples[0, :int(model.sample_rate * float(duration[0]))]
+        for audio in utterances:
             if not audio.size or not np.isfinite(audio).all():
                 raise TtsError('invalid-audio', 422)
             total += audio.size
-            if total > model.sample_rate * 120:
+            if total > rate * 120:
                 raise TtsError('audio-too-long', 413)
-            parts.extend([audio, np.zeros(int(model.sample_rate * .2), dtype=np.float32)])
-        if not parts:
+            parts.extend([audio, silence])
+        if not total:
             raise TtsError('empty-audio', 422)
-        audio = np.concatenate([np.zeros(int(model.sample_rate * .12), dtype=np.float32), *parts])
+        audio = np.concatenate(parts)
         peak = float(np.abs(audio).max())
         if peak > .98:
             audio *= .98 / peak
@@ -121,20 +188,20 @@ def synthesize(directory, payload):
         with wave.open(output, 'wb') as wav:
             wav.setnchannels(1)
             wav.setsampwidth(2)
-            wav.setframerate(model.sample_rate)
+            wav.setframerate(rate)
             wav.writeframes((audio.clip(-1, 1) * 32767).astype('<i2').tobytes())
         return output.getvalue()
     finally:
         _LOCK.release()
 
 
-def install(directory):
+def install(directory, model=SUPERTONIC):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     def digest(path):
         with path.open('rb') as f:
             return hashlib.file_digest(f, 'sha256').hexdigest()
-    for entry in manifest():
+    for entry in manifest(model):
         target = directory / entry['path']
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_file() and target.stat().st_size == entry['actual_size'] and digest(target) == entry['sha256']:
@@ -167,4 +234,6 @@ def install(directory):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--install', required=True, metavar='MODEL_DIRECTORY')
-    install(parser.parse_args().install)
+    parser.add_argument('--model', choices=MODELS, default=SUPERTONIC)
+    arguments = parser.parse_args()
+    install(arguments.install, arguments.model)

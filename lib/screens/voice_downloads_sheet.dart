@@ -262,15 +262,13 @@ class _VoiceDownloadsSheetState extends State<VoiceDownloadsSheet> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                context.l10n.ttsSupertonicPackHint,
+                pack.prepackedSupertonic
+                    ? context.l10n.ttsSupertonicInt8PackHint
+                    : context.l10n.ttsSupertonicPackHint,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               TextButton(
-                onPressed: () => launchUrl(
-                  Uri.parse(
-                    'https://huggingface.co/${pack.repo}/blob/${pack.revision}/LICENSE',
-                  ),
-                ),
+                onPressed: () => launchUrl(pack.modelLicense),
                 child: Text(context.l10n.ttsModelLicense),
               ),
             ],

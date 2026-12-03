@@ -202,6 +202,15 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String get librarySearch => 'Buscar…';
+
+  @override
+  String get clearLibrarySearch => 'Limpar busca da biblioteca';
+
+  @override
+  String get moveSelection => 'Mover itens selecionados…';
+
+  @override
   String get searchHint => 'Buscar por título ou conteúdo…';
 
   @override
@@ -237,6 +246,16 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get root => 'Raiz da biblioteca';
+
+  @override
+  String expandFolder(String folder) {
+    return 'Mostrar subpastas de $folder';
+  }
+
+  @override
+  String collapseFolder(String folder) {
+    return 'Ocultar subpastas de $folder';
+  }
 
   @override
   String get moveTo => 'Mover para…';
@@ -1129,6 +1148,16 @@ class AppLocalizationsPt extends AppLocalizations {
   String get ttsSpeechSettings => 'Ajustes da fala';
 
   @override
+  String get readingVoiceInherit => 'Usar configurações globais de voz';
+
+  @override
+  String get readingVoiceBackend => 'Motor de voz';
+
+  @override
+  String get readingVoiceHint =>
+      'Voz, velocidade e tom deste documento neste aparelho. Ao alterar um ajuste, o documento passa a usar as próprias configurações.';
+
+  @override
   String get ttsSpeechSettingsHint =>
       'Ao aplicar, o trecho atual recomeça com os novos ajustes. Se estiver pausado, continua pausado.';
 
@@ -1145,6 +1174,10 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get ttsTierSupertonicHint =>
       'Vozes naturais · versão 2 exige menos processamento; versão 3 oferece mais idiomas';
+
+  @override
+  String get ttsSupertonicInt8PackHint =>
+      'Modelo quantizado INT8 · M1, M2, F1 e F2';
 
   @override
   String get ttsSupertonicPackHint => 'Modelo FP32 original · M1 e M2';

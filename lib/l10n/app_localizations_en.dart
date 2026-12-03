@@ -202,6 +202,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get librarySearch => 'Search…';
+
+  @override
+  String get clearLibrarySearch => 'Clear library search';
+
+  @override
+  String get moveSelection => 'Move selected items…';
+
+  @override
   String get searchHint => 'Search by title or content…';
 
   @override
@@ -237,6 +246,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get root => 'Library root';
+
+  @override
+  String expandFolder(String folder) {
+    return 'Show subfolders of $folder';
+  }
+
+  @override
+  String collapseFolder(String folder) {
+    return 'Hide subfolders of $folder';
+  }
 
   @override
   String get moveTo => 'Move to…';
@@ -1127,6 +1146,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ttsSpeechSettings => 'Speech settings';
 
   @override
+  String get readingVoiceInherit => 'Use global voice settings';
+
+  @override
+  String get readingVoiceBackend => 'Speech engine';
+
+  @override
+  String get readingVoiceHint =>
+      'Voice, speed and pitch for this document on this device. Changing a setting creates an override.';
+
+  @override
   String get ttsSpeechSettingsHint =>
       'Applying restarts the current passage with the new settings. Paused playback stays paused.';
 
@@ -1143,6 +1172,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get ttsTierSupertonicHint =>
       'Natural voices · version 2 needs less processing; version 3 offers more languages';
+
+  @override
+  String get ttsSupertonicInt8PackHint =>
+      'Quantized INT8 model · M1, M2, F1 and F2';
 
   @override
   String get ttsSupertonicPackHint => 'Original FP32 model · M1 and M2';

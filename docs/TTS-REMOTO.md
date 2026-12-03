@@ -97,12 +97,36 @@ export SEPIA_TTS_ENABLED=1
 python3 main.py
 ```
 
+### tiny-voca para português brasileiro
+
+O pacote do servidor 2.6.3 oferece duas vozes, `F` e `M`, com cerca de 21,4 MB
+de pesos. A síntese roda na CPU do seu servidor e fica disponível na lista de
+vozes do Sépia e do Sépia Lite. Instale também o executável `espeak-ng` no
+servidor. O modelo foi treinado com a versão 1.51 do eSpeak NG.
+
+No mesmo ambiente Python acima, instale e selecione o modelo:
+
+```sh
+.venv/bin/python server_tts.py --model tiny-voca --install "$HOME/.local/share/sepia/tts-tiny-voca"
+export SEPIA_TTS_MODEL=tiny-voca
+export SEPIA_TTS_MODEL_DIR="$HOME/.local/share/sepia/tts-tiny-voca"
+export SEPIA_TTS_ENABLED=1
+.venv/bin/python main.py
+```
+
+O servidor anuncia as vozes do modelo ativo. Após a troca, consulte a lista
+de vozes novamente no aplicativo e selecione `F` ou `M` e o idioma português
+brasileiro. A licença Apache 2.0 e o aviso de atribuição acompanham o modelo e
+o código do fonetizador. [Projeto tiny-voca PT-BR](https://github.com/Haple/tiny-voca-ptbr-kokoro/tree/1e7ed993260ecdd91552762f7403c00632bf5dab)
+
+### Uso do servidor com os dois modelos
+
 Em páginas HTTPS, o navegador exige um destino HTTPS para servidores remotos;
 CORS e a política da hospedagem também precisam permitir o destino. O pacote web
 permite conexões HTTP(S) e áudio em memória; scripts e fontes continuam locais.
 
 Os pesos são obtidos de uma revisão fixa, verificados por tamanho e SHA-256. A
-licença Open RAIL-M original acompanha os arquivos; veja [SUPERTONIC.md](SUPERTONIC.md).
+licença Open RAIL-M acompanha os pesos do Supertonic; veja [SUPERTONIC.md](SUPERTONIC.md).
 O helper Python upstream conserva sua licença MIT em `vendor/`.
 
 Depois de instalar runtime/modelo e configurar o diretório, também se pode usar
@@ -114,7 +138,7 @@ Endpoints autenticados:
 
 - `GET /api/tts/voices`: informa disponibilidade, idiomas e vozes. Não carrega
   os modelos nem gera áudio.
-- `POST /api/tts/speech`: JSON com `text`, `voice` (`M1`/`M2`), `language` (`pt`,
+- `POST /api/tts/speech`: JSON com `text`, `voice` (um ID anunciado pelo servidor), `language` (`pt`,
   por exemplo) e `speed` (0,5–2); devolve WAV. Máximo de 1.200 caracteres.
 - `PUT /api/server-config`: aceita `{"ttsEnabled": true}` ou `false`, com as
   mesmas regras de administração usadas para a CLI.

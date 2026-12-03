@@ -24,9 +24,11 @@ A calm, local-first Markdown library, reader, and editor built with Flutter. Sé
 - voice options:
   - **system voice** — ultra light, uses what Android or the browser already has, nothing to download;
   - **Supertonic 2 / 3** (~252 / 381 MiB) — M1 and M2 voices, optional original models; version 3 M2 is recommended and version 2 needs less processing;
+  - **Supertonic 3 INT8** (~145 MB) — M1, M2, F1, and F2 in a smaller local pack;
   - **Piper** (~80 MB) — a smaller neural alternative, with variable pronunciation quality;
   - **Kokoro** (~400 MB) — more natural, for devices with space and memory to spare;
-- **API or server voice** — Azure Speech, ElevenLabs or Supertonic 3 on your Sépia server, also in Lite; your own key, explicit consent and a preview before applying. See [remote TTS](docs/TTS-REMOTO.md);
+- **API or server voice** — Azure Speech, ElevenLabs or Supertonic 3 and tiny-voca on your Sépia server, also in Lite; your own key, explicit consent and a preview before applying. See [remote TTS](docs/TTS-REMOTO.md);
+- the reader voice panel previews voices and lets each document follow global settings or keep its own;
 - local neural voices run offline on the device through sherpa-onnx: no text leaves the device, no API and no key;
 - voices are downloaded on demand, with progress, cancellation, resumable downloads, and removal; a download keeps going if you close settings, and stays visible in the library;
 - Markdown syntax is never read out loud — tables become prose, code and diagrams are skipped.

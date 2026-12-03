@@ -464,6 +464,24 @@ abstract class AppLocalizations {
   /// **'{current} of {total} matches'**
   String documentSearchCount(int current, int total);
 
+  /// No description provided for @librarySearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search…'**
+  String get librarySearch;
+
+  /// No description provided for @clearLibrarySearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear library search'**
+  String get clearLibrarySearch;
+
+  /// No description provided for @moveSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Move selected items…'**
+  String get moveSelection;
+
   /// No description provided for @searchHint.
   ///
   /// In en, this message translates to:
@@ -535,6 +553,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Library root'**
   String get root;
+
+  /// No description provided for @expandFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Show subfolders of {folder}'**
+  String expandFolder(String folder);
+
+  /// No description provided for @collapseFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide subfolders of {folder}'**
+  String collapseFolder(String folder);
 
   /// No description provided for @moveTo.
   ///
@@ -1856,6 +1886,24 @@ abstract class AppLocalizations {
   /// **'Speech settings'**
   String get ttsSpeechSettings;
 
+  /// No description provided for @readingVoiceInherit.
+  ///
+  /// In en, this message translates to:
+  /// **'Use global voice settings'**
+  String get readingVoiceInherit;
+
+  /// No description provided for @readingVoiceBackend.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech engine'**
+  String get readingVoiceBackend;
+
+  /// No description provided for @readingVoiceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice, speed and pitch for this document on this device. Changing a setting creates an override.'**
+  String get readingVoiceHint;
+
   /// No description provided for @ttsSpeechSettingsHint.
   ///
   /// In en, this message translates to:
@@ -1885,6 +1933,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Natural voices · version 2 needs less processing; version 3 offers more languages'**
   String get ttsTierSupertonicHint;
+
+  /// No description provided for @ttsSupertonicInt8PackHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Quantized INT8 model · M1, M2, F1 and F2'**
+  String get ttsSupertonicInt8PackHint;
 
   /// No description provided for @ttsSupertonicPackHint.
   ///

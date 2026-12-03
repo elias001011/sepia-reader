@@ -8,6 +8,7 @@ import '../models/bookmark.dart';
 import '../models/folder_import.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
+import '../models/reading_voice.dart';
 import '../models/syncable.dart';
 import '../services/bundled_reader_fonts.dart';
 import '../services/document_kind.dart';
@@ -643,6 +644,12 @@ class AppController extends ChangeNotifier {
     await _persistBookmarks();
     notifyListeners();
   }
+
+  Future<ReadingVoice?> loadReadingVoice(String id) =>
+      _storage.loadReadingVoice(id);
+
+  Future<void> saveReadingVoice(String id, ReadingVoice? voice) =>
+      _storage.saveReadingVoice(id, voice);
 
   Future<void> updateSettings(AppSettings settings) async {
     // Stamp the merge clock so this change outranks whatever the server still

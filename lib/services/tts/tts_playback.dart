@@ -112,6 +112,7 @@ class TtsPlaybackController extends ChangeNotifier {
     required String? voiceId,
     required double rate,
     required double pitch,
+    bool startPaused = false,
   }) async {
     if (_disposed) return TtsStartResult.cancelled;
     _error = null;
@@ -159,9 +160,9 @@ class TtsPlaybackController extends ChangeNotifier {
       return TtsStartResult.failed;
     }
     if (generation != _generation) return TtsStartResult.cancelled;
-    _state = TtsPlaybackState.playing;
+    _state = startPaused ? TtsPlaybackState.paused : TtsPlaybackState.playing;
     _notify();
-    unawaited(_run(generation));
+    if (!startPaused) unawaited(_run(generation));
     return TtsStartResult.playing;
   }
 

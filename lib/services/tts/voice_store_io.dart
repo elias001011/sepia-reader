@@ -15,10 +15,16 @@ import 'voice_store_types.dart';
 /// One file in a voice's repository.
 @visibleForTesting
 class RemoteFile {
-  const RemoteFile({required this.path, required this.size, this.sha256});
+  const RemoteFile({
+    required this.path,
+    required this.size,
+    this.sha256,
+    this.sourceUrl,
+  });
   final String path;
   final int size;
   final String? sha256;
+  final String? sourceUrl;
 }
 
 /// Downloads, stores and removes on-device voice models.
@@ -170,6 +176,7 @@ class VoiceStore implements VoiceStorage {
                 path: file.path,
                 size: file.bytes,
                 sha256: file.sha256,
+                sourceUrl: file.sourceUrl,
               ),
           ];
     for (final file in remote) {
@@ -240,7 +247,7 @@ class VoiceStore implements VoiceStorage {
     // The manifest is written last and is what marks the install complete:
     // without it, a directory of half the files is correctly treated as not
     // installed rather than as a voice that mysteriously fails to load.
-    if (pack.isSupertonic) {
+    if (pack.isSupertonic && !pack.prepackedSupertonic) {
       await compute(prepareSupertonicAssets, dir.path);
       if (shouldCancel?.call() ?? false) throw const VoiceInstallCancelled();
     }
@@ -262,7 +269,8 @@ class VoiceStore implements VoiceStorage {
     bool Function()? shouldCancel,
   ) async {
     final uri = Uri.parse(
-      'https://huggingface.co/${pack.repo}/resolve/${pack.revision}/${Uri.encodeFull(file.path)}',
+      file.sourceUrl ??
+          'https://huggingface.co/${pack.repo}/resolve/${pack.revision}/${Uri.encodeFull(file.path)}',
     );
     final target = File('${dir.path}/${file.path}');
     target.parent.createSync(recursive: true);

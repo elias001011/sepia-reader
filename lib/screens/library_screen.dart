@@ -25,11 +25,13 @@ import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
 import '../widgets/voice_download_banner.dart';
 import 'editor_screen.dart';
+import 'folder_destination_sheet.dart';
 import 'settings_sheet.dart';
 
 const _libraryMaxWidth = 1180.0;
 const _libraryGutter = 16.0;
 const _libraryCardGap = 12.0;
+const _libraryToolbarHeight = 56.0;
 
 /// Searches multi-megabyte documents without lowercasing and retaining a
 /// second copy of the whole library. On native platforms [compute] runs this
@@ -340,7 +342,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // does not start flush at the top for one frame and then jump down.
     final headerSpace = _headerHeight > 0
         ? _headerHeight
-        : MediaQuery.paddingOf(context).top + 72;
+        : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
 
     final screen = PopScope(
       canPop:
@@ -411,8 +413,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       ),
                                       const SizedBox(height: 12),
                                     ],
-                                    _searchField(context),
-                                    const SizedBox(height: 12),
                                     _sectionHeader(
                                       context,
                                       documentCount: documents.length,
@@ -639,7 +639,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }) {
     final grid = widget.controller.settings.libraryLayout == 'grid';
     final scheme = Theme.of(context).colorScheme;
-    final menu = _EntryMenu(actions: actions);
+    final trailing = _selecting
+        ? Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Icon(
+              selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+              color: selected ? scheme.primary : scheme.outline,
+            ),
+          )
+        : _EntryMenu(actions: actions);
     return Card(
       clipBehavior: Clip.antiAlias,
       color: selected ? scheme.secondaryContainer : null,
@@ -654,12 +662,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   children: [
                     Row(
                       children: [
-                        Icon(
-                          selected ? Icons.check_circle : icon,
-                          color: iconColor,
-                        ),
+                        Icon(icon, color: iconColor),
                         const Spacer(),
-                        menu,
+                        trailing,
                       ],
                     ),
                     Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -673,10 +678,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 )
               : Row(
                   children: [
-                    Icon(
-                      selected ? Icons.check_circle : icon,
-                      color: iconColor,
-                    ),
+                    Icon(icon, color: iconColor),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -697,7 +699,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ],
                       ),
                     ),
-                    menu,
+                    trailing,
                   ],
                 ),
         ),
@@ -800,8 +802,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _selecting ? _selectionBar(context) : _topBar(context),
-                if (_currentFolderId != null && !_selecting)
+                _toolbar(
+                  context,
+                  child: _selecting ? _selectionBar(context) : _topBar(context),
+                ),
+                if (_currentFolderId != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
                       _libraryGutter,
@@ -870,70 +875,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _topBar(BuildContext context) {
+  Widget _toolbar(BuildContext context, {required Widget child}) {
     final scheme = Theme.of(context).colorScheme;
-    // A card that floats clear of the screen edges and the status bar, not a
-    // full-bleed strip fused to the system bar above it. The library content
-    // below is what stays edge to edge.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: scheme.outlineVariant.withValues(alpha: .55),
+          child: Material(
+            key: const ValueKey('library-toolbar'),
+            color: _selecting
+                ? scheme.surfaceContainerHigh
+                : scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: _selecting ? scheme.primary : scheme.outlineVariant,
               ),
             ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 42,
-                  height: 42,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: Image.asset(
-                      'assets/sepia_icon.png',
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  'Sépia',
-                  style: Theme.of(context).textTheme.titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const Spacer(),
-                IconButton(
-                  // Labelled "Aparência" with a tune icon, this was the only
-                  // door to theme, language, syncing and reading aloud — and
-                  // it read as a door to none of them but the first.
-                  tooltip: context.l10n.appearance,
-                  onPressed: _openSettings,
-                  icon: const Icon(Icons.settings_rounded),
-                ),
-                if (MediaQuery.sizeOf(context).width >= 620) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        _showLibraryActions(group: _LibraryActionGroup.import),
-                    icon: const Icon(Icons.upload_file_rounded),
-                    label: Text(context.l10n.importLabel),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: () =>
-                        _showLibraryActions(group: _LibraryActionGroup.create),
-                    icon: const Icon(Icons.add_rounded),
-                    label: Text(context.l10n.newLabel),
-                  ),
-                ],
-              ],
+            child: SizedBox(
+              height: _libraryToolbarHeight,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: child,
+              ),
             ),
           ),
         ),
@@ -941,21 +906,132 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _searchField(BuildContext context) => TextField(
-    controller: _searchController,
-    focusNode: _searchFocus,
-    onChanged: _onSearchChanged,
-    decoration: InputDecoration(
-      hintText: context.l10n.searchHint,
-      prefixIcon: const Icon(Icons.search_rounded),
-      suffixIcon: _query.isEmpty
-          ? null
-          : IconButton(
-              onPressed: _clearSearch,
-              icon: const Icon(Icons.close_rounded),
+  Widget _topBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final l10n = context.l10n;
+    final wide = MediaQuery.sizeOf(context).width >= 620;
+    return Row(
+      children: [
+        const SizedBox(width: 2),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: SizedBox.square(
+            dimension: 34,
+            child: Icon(
+              Icons.menu_book_rounded,
+              color: scheme.onPrimaryContainer,
+              size: 21,
             ),
-    ),
-  );
+          ),
+        ),
+        const SizedBox(width: 8),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 90),
+          child: Text(
+            'Sépia',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        SizedBox(width: wide ? 18 : 8),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: _searchField(context, compact: !wide),
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: l10n.appearance,
+          onPressed: _openSettings,
+          icon: const Icon(Icons.settings_rounded),
+        ),
+        if (wide) ...[
+          const SizedBox(width: 4),
+          OutlinedButton.icon(
+            onPressed: () =>
+                _showLibraryActions(group: _LibraryActionGroup.import),
+            icon: const Icon(Icons.upload_file_rounded),
+            label: Text(l10n.importLabel),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            onPressed: () =>
+                _showLibraryActions(group: _LibraryActionGroup.create),
+            icon: const Icon(Icons.add_rounded),
+            label: Text(l10n.newLabel),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _searchField(BuildContext context, {required bool compact}) =>
+      ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _searchController,
+        builder: (context, value, _) {
+          final theme = Theme.of(context);
+          final l10n = context.l10n;
+          return Semantics(
+            label: l10n.searchHint,
+            child: TextField(
+              controller: _searchController,
+              focusNode: _searchFocus,
+              onChanged: _onSearchChanged,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (value) {
+                _searchDebounce?.cancel();
+                unawaited(_runSearch(value));
+              },
+              style: theme.textTheme.bodyMedium,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: compact ? l10n.librarySearch : l10n.searchHint,
+                hintMaxLines: 1,
+                filled: true,
+                fillColor: theme.colorScheme.surfaceContainerHighest,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: theme.colorScheme.primary),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 9,
+                ),
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                prefixIconConstraints: const BoxConstraints(minWidth: 30),
+                suffixIconConstraints: const BoxConstraints(minWidth: 32),
+                suffixIcon: value.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: l10n.clearLibrarySearch,
+                        onPressed: _clearSearch,
+                        iconSize: 17,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+              ),
+            ),
+          );
+        },
+      );
 
   Widget _libraryIntro(BuildContext context, {required bool dismissible}) {
     final theme = Theme.of(context);
@@ -1014,7 +1090,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ActionChip(
             avatar: const Icon(Icons.home_rounded, size: 18),
             label: Text(context.l10n.root),
-            onPressed: () => _enterFolder(null),
+            onPressed: _selecting ? null : () => _enterFolder(null),
           ),
           for (final folder in path) ...[
             const Padding(
@@ -1024,7 +1100,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ActionChip(
               avatar: const Icon(Icons.folder_rounded, size: 18),
               label: Text(folder.name),
-              onPressed: () => _enterFolder(folder.id),
+              onPressed: _selecting ? null : () => _enterFolder(folder.id),
             ),
           ],
         ],
@@ -1176,7 +1252,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Leave room for the floating header, as the spacer above the grid does.
     final headerSpace = _headerHeight > 0
         ? _headerHeight
-        : MediaQuery.paddingOf(context).top + 72;
+        : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
     final target = (sectionTop - headerSpace - 8).clamp(
       0.0,
       _libraryScroll.position.maxScrollExtent,
@@ -1221,116 +1297,94 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _selectedFolderIds.any(
           (id) => widget.controller.folderDocumentCount(id) > 0,
         );
-    final scheme = Theme.of(context).colorScheme;
-    // Same floating treatment as [_topBar]: an action bar laid over the
-    // library, not welded to the status bar.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: scheme.primary.withValues(alpha: .45)),
-            ),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: context.l10n.clearSelection,
-                  onPressed: _clearSelection,
-                  icon: const Icon(Icons.close_rounded),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    context.l10n.selectionCount(count),
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                IconButton(
-                  tooltip: context.l10n.moveTo,
-                  onPressed: _moveSelection,
-                  icon: const Icon(Icons.drive_file_move_outline),
-                ),
-                if (hasDocuments)
-                  IconButton(
-                    tooltip: context.l10n.exportLabel,
-                    onPressed: _exportSelection,
-                    icon: const Icon(Icons.download_rounded),
-                  ),
-                IconButton(
-                  tooltip: context.l10n.delete,
-                  onPressed: _deleteSelection,
-                  icon: const Icon(Icons.delete_outline_rounded),
-                ),
-              ],
-            ),
+    final l10n = context.l10n;
+    return Row(
+      children: [
+        IconButton(
+          tooltip: l10n.clearSelection,
+          onPressed: _clearSelection,
+          icon: const Icon(Icons.close_rounded),
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            l10n.selectionCount(count),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
-      ),
+        IconButton(
+          tooltip: l10n.moveSelection,
+          onPressed: _moveSelection,
+          icon: const Icon(Icons.drive_file_move_outline),
+        ),
+        if (hasDocuments)
+          IconButton(
+            tooltip: l10n.exportLabel,
+            onPressed: _exportSelection,
+            icon: const Icon(Icons.download_rounded),
+          ),
+        IconButton(
+          tooltip: l10n.delete,
+          onPressed: _deleteSelection,
+          icon: const Icon(Icons.delete_outline_rounded),
+        ),
+      ],
     );
   }
 
   /// Asks for a destination folder. Returns a `(folderId: …)` record —
   /// `folderId` null meaning the library root — or null if dismissed.
   /// [blockedFolderIds] are hidden from the list: a folder cannot be moved
-  /// into itself or one of its own descendants. [currentFolderId] (with the
-  /// sentinel `('root')` for the library root) is marked as where the item
-  /// lives now, so moving a single document still shows its current home.
+  /// into itself or one of its descendants. The current folder is marked
+  /// when moving a single item.
   Future<({String? folderId})?> _pickFolderDestination({
     required Set<String> blockedFolderIds,
     String? title,
     ({String? id})? currentFolderId,
   }) {
-    final destinations = widget.controller.folders
-        .where((folder) => !blockedFolderIds.contains(folder.id))
-        .toList(growable: false);
-    return showSheetChoices<({String? folderId})>(
+    return showAppSheet<({String? folderId})>(
       context: context,
-      title: title ?? context.l10n.moveTo,
-      value: currentFolderId == null ? null : (folderId: currentFolderId.id),
-      choices: <SheetChoice<({String? folderId})>>[
-        SheetChoice(
-          value: (folderId: null),
-          label: context.l10n.root,
-          icon: Icons.home_rounded,
-        ),
-        for (final folder in destinations)
-          SheetChoice(
-            value: (folderId: folder.id),
-            label: folder.name,
-            subtitle: widget.controller
-                .folderPath(folder.parentId)
-                .map((item) => item.name)
-                .join(' / '),
-            icon: Icons.folder_rounded,
-          ),
-      ],
+      builder: (context) => FolderDestinationSheet(
+        title: title ?? context.l10n.moveTo,
+        currentFolder: currentFolderId,
+        folders: [
+          for (final folder in widget.controller.folders)
+            if (!blockedFolderIds.contains(folder.id)) folder,
+        ],
+      ),
     );
   }
 
   Future<void> _moveSelection() async {
+    final folderIds = _selectedFolderIds.toSet();
+    final documentIds = _selectedDocIds.toSet();
     final blocked = {
-      for (final id in _selectedFolderIds)
+      for (final id in folderIds)
         ...widget.controller.folderContents(id).folderIds,
     };
-    final target = await _pickFolderDestination(blockedFolderIds: blocked);
+    final target = await _pickFolderDestination(
+      blockedFolderIds: blocked,
+      title: context.l10n.moveSelection,
+    );
     if (target == null || !mounted) return;
     await widget.controller.moveEntries(
-      folderIds: _selectedFolderIds.toSet(),
-      documentIds: _selectedDocIds.toSet(),
+      folderIds: folderIds,
+      documentIds: documentIds,
       destinationParentId: target.folderId,
     );
+    if (!mounted) return;
     _clearSelection();
   }
 
   Future<void> _moveFolder(LibraryFolder folder) async {
     final blocked = widget.controller.folderContents(folder.id).folderIds;
-    final target = await _pickFolderDestination(blockedFolderIds: blocked);
+    final target = await _pickFolderDestination(
+      blockedFolderIds: blocked,
+      currentFolderId: (id: folder.parentId),
+    );
     if (target == null || !mounted) return;
     await widget.controller.moveFolder(folder.id, target.folderId);
   }
