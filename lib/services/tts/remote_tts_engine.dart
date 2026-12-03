@@ -76,6 +76,10 @@ class RemoteTtsEngine extends TtsEngine {
   @override
   int get utteranceLimit => 600;
   @override
+  Duration get utteranceGap => _config?.provider == 'sepia'
+      ? Duration.zero
+      : const Duration(milliseconds: 140);
+  @override
   Future<bool> isAvailable() async => true;
 
   Future<void> _serialize(Future<void> Function() operation) {

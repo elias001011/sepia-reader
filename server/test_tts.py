@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 import main
 import server_tts
+import tts_manager
 
 
 def wav_bytes():
@@ -75,12 +77,79 @@ class SpeechApiTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 503)
         error.exception.close()
 
+    def test_management_installs_only_on_request_and_preserves_sync(self):
+        route = '/api/tts/manage'
+        model = server_tts.TINY_VOCA
+        root = Path(self.tmp.name) / 'tts'
+        started = threading.Event()
+        finish = threading.Event()
+
+        def install(directory, _):
+            started.set()
+            self.assertTrue(finish.wait(3))
+            directory.mkdir()
+            (directory / 'model').write_bytes(b'weights')
+
+        def capabilities(directory, enabled, **_):
+            available = bool(directory and (Path(directory) / 'model').is_file())
+            return {'available': available, 'enabled': enabled and available}
+
+        def status(action=None, **options):
+            body = {'action': action, 'model': model} if action else None
+            with self.request(route, body, 'PUT' if action else 'GET', **options) as response:
+                return json.load(response)
+
+        with (
+            patch.object(server_tts, 'manifest', return_value=[{'path': 'model', 'actual_size': 7}]),
+            patch.object(server_tts, 'install', side_effect=install),
+            patch.object(server_tts, 'capabilities', side_effect=capabilities),
+            patch.object(tts_manager.TtsManager, '_install_runtime'),
+        ):
+            for action in (None, 'install'):
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    status(action, token='wrong')
+                self.assertEqual(error.exception.code, 401)
+                error.exception.close()
+
+            catalog = status()
+            self.assertFalse(root.exists())
+            self.assertFalse(catalog['enabled'])
+            self.assertEqual(catalog['models'][1]['voices'], ['F', 'M'])
+
+            try:
+                status('install')
+                self.assertTrue(started.wait(3))
+                with self.request('/api/documents') as response:
+                    self.assertEqual(response.status, 200)
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    status('install')
+                self.assertEqual(error.exception.code, 429)
+                error.exception.close()
+            finally:
+                finish.set()
+            for _ in range(50):
+                if status()['job']['phase'] == 'complete':
+                    break
+                time.sleep(.01)
+            else:
+                self.fail('model install did not complete')
+
+            self.assertFalse(status()['enabled'])
+            self.assertTrue(status('activate')['models'][1]['active'])
+            self.assertEqual(main.tts_source(), (model, str(root / model)))
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                status('remove')
+            self.assertEqual(error.exception.code, 409)
+            error.exception.close()
+            self.assertFalse(status('disable')['enabled'])
+            self.assertFalse(status('remove')['models'][1]['installed'])
+
     def fake_backend(self, render=None):
-        def synthesize(directory, payload):
+        def synthesize(directory, payload, **_):
             server_tts.validate_request(payload)
             self.assertFalse(main.DATA_LOCK.locked())
             return wav_bytes()
-        return SimpleNamespace(capabilities=lambda directory, enabled: {'enabled': enabled, 'available': True, 'voices': [{'id': 'M2', 'name': 'M2', 'locale': 'pt'}]},
+        return SimpleNamespace(capabilities=lambda directory, enabled, **_: {'enabled': enabled, 'available': True, 'voices': [{'id': 'M2', 'name': 'M2', 'locale': 'pt'}]},
             synthesize=render or synthesize, TtsError=server_tts.TtsError)
 
     def test_enabling_tts_preserves_cli_and_returns_authenticated_audio(self):
@@ -101,7 +170,7 @@ class SpeechApiTest(unittest.TestCase):
 
     def test_library_remains_available_during_synthesis(self):
         started, finish = threading.Event(), threading.Event()
-        def slow(directory, payload):
+        def slow(directory, payload, **_):
             started.set()
             finish.wait(5)
             return wav_bytes()

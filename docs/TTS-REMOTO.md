@@ -8,16 +8,18 @@ A voz do sistema e as opções locais continuam disponíveis.
 
 Abra **Configurações → Leitura em voz alta → Voz por API ou servidor → Configurar
 TTS remoto**. Selecione o destino e informe seus dados. A autorização de envio é
-local a este aparelho. “Conectar e listar vozes” consulta as vozes disponíveis;
-também é possível informar um identificador manualmente. A prévia gera uma fala
-e pode consumir cota.
+local a este aparelho. A lista é atualizada ao abrir uma configuração conectada. Use “Atualizar lista
+de vozes” depois de adicionar uma voz ao provedor. A opção “Digitar o
+identificador da voz” fica dentro do seletor. A prévia gera áudio e pode
+consumir cota.
 
 - **Azure Speech:** chave de um recurso Speech, região correspondente (por
   exemplo, `brazilsouth`), voz e idioma. Um exemplo de voz brasileira é
   `pt-BR-AntonioNeural`, com idioma `pt-BR`.
-- **ElevenLabs:** chave da conta, identificador de uma voz disponível para ela
-  e modelo. O valor inicial é `eleven_multilingual_v2`. A lista consulta até
-  100 vozes; um ID que não apareça nela pode ser informado no campo de voz.
+- **ElevenLabs:** chave da conta, escolha de voz e modelo. O valor inicial é
+  `eleven_multilingual_v2`. O seletor carrega todas as páginas da lista de vozes
+  acessíveis à conta. A chave precisa ter acesso de leitura a vozes e permissão
+  de síntese para reproduzir áudio.
   O Multilingual v2 detecta o idioma automaticamente; os modelos v2.5 e v3
   recebem `language_code`; os demais não recebem o campo.
   O sotaque depende também da voz escolhida.
@@ -63,17 +65,28 @@ sem incluir texto privado ou a chave na mensagem.
 
 ## Síntese no próprio servidor
 
-O servidor básico continua usando apenas a biblioteca padrão Python. O backend
-opcional usa **Supertonic 3 FP32**, estilos M1/M2, oito passos e CPU. Requer um
-ambiente com NumPy e ONNX Runtime compatíveis. Os pesos ocupam aproximadamente
-381 MiB e são carregados somente na primeira fala. O modelo permanece no processo
-para acelerar falas seguintes; reinicie o servidor para liberar esse runtime.
-O desempenho depende do processador, memória e rede; ele pode ser inferior ao
-aparelho que está lendo.
+O servidor básico usa a biblioteca padrão do Python. Para disponibilizar a
+síntese, instale o pacote `sepia-<versão>-tts-server.tar.gz` da release no
+mesmo diretório do servidor, preservando os dados e as variáveis existentes.
+O pacote inclui o código e os manifestos. Os pesos só são baixados mediante
+uma solicitação de instalação.
 
-Baixe e extraia o arquivo `sepia-<versão>-tts-server.tar.gz` da release no diretório
-do servidor. Ele contém `main.py`, backend, manifesto e código de suporte; os
-pesos não estão incluídos. Preserve os arquivos de dados e as variáveis existentes.
+No aplicativo, selecione **Servidor Sépia → Modelos de voz no servidor**.
+Com o token do servidor, escolha **Baixar** e aguarde a instalação. Toque em
+**Usar modelo** e escolha uma voz no seletor. O **tiny-voca PT-BR** tem as
+vozes F e M e cerca de 21,4 MB. O **Supertonic 3 FP32** tem as vozes M1 e M2
+e cerca de 381 MiB. O servidor carrega os pesos na primeira fala.
+
+No Termux, a instalação sob demanda usa os pacotes `python-numpy`,
+`python-onnxruntime` e `espeak` que estiverem faltando. Em Linux, o servidor
+usa NumPy e ONNX Runtime existentes ou cria um ambiente virtual privado em
+`data/tts/runtime` se houver wheels compatíveis. Para escolher tiny-voca em
+Linux, instale também o pacote `espeak-ng` pelo sistema. A sincronização pode
+continuar durante o download. O log da instalação fica em `data/tts/install.log`.
+Quem usa apenas a sincronização pode manter o pacote básico e não precisa
+instalar o runtime de voz. O servidor entrega o WAV pronto ao aplicativo.
+
+### Instalação manual
 
 Em Linux com Python 3.11 ou mais recente e wheels compatíveis:
 
@@ -129,10 +142,10 @@ Os pesos são obtidos de uma revisão fixa, verificados por tamanho e SHA-256. A
 licença Open RAIL-M acompanha os pesos do Supertonic; veja [SUPERTONIC.md](SUPERTONIC.md).
 O helper Python upstream conserva sua licença MIT em `vendor/`.
 
-Depois de instalar runtime/modelo e configurar o diretório, também se pode usar
-**Habilitar TTS no servidor** no aplicativo, autenticado com o token do servidor.
-A flag é local ao servidor, separada da biblioteca. O comando de ativação não
-instala pacotes nem baixa modelos automaticamente.
+Configurações manuais existentes são reconhecidas pelo catálogo quando os
+arquivos do modelo estão presentes. Um modelo selecionado no aplicativo tem
+precedência sobre o modelo indicado pelas variáveis. A ativação fica no
+servidor, separada dos arquivos da biblioteca.
 
 Endpoints autenticados:
 
@@ -140,6 +153,9 @@ Endpoints autenticados:
   os modelos nem gera áudio.
 - `POST /api/tts/speech`: JSON com `text`, `voice` (um ID anunciado pelo servidor), `language` (`pt`,
   por exemplo) e `speed` (0,5–2); devolve WAV. Máximo de 1.200 caracteres.
+- `GET /api/tts/manage`: retorna o catálogo, o modelo ativo e o estado da instalação.
+- `PUT /api/tts/manage`: inicia `install`, `activate`, `disable` ou `remove`.
+  Informe o `model` nas operações sobre um modelo.
 - `PUT /api/server-config`: aceita `{"ttsEnabled": true}` ou `false`, com as
   mesmas regras de administração usadas para a CLI.
 
@@ -157,5 +173,6 @@ Flutter, incluindo autenticação, limites, cancelamento e navegação. Essas
 verificações não são um benchmark de celular nem de todos os provedores.
 
 Referências: [REST Azure](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech),
-[API ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert),
+[vozes ElevenLabs](https://elevenlabs.io/docs/api-reference/voices/search),
+[síntese ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert),
 [limites Azure](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-services-quotas-and-limits).

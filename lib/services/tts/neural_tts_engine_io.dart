@@ -570,10 +570,10 @@ void _synthesisWorker(_WorkerBootstrap bootstrap) {
         // Give the audio route a short silent lead-in so opening/restarting
         // a track cannot swallow the first consonant. Never trim model audio.
         samples:
-            Float32List(audio.samples.length + audio.sampleRate * 18 ~/ 100)
+            Float32List(audio.samples.length + audio.sampleRate * 30 ~/ 100)
               ..setRange(
-                audio.sampleRate * 12 ~/ 100,
-                audio.sampleRate * 12 ~/ 100 + audio.samples.length,
+                audio.sampleRate * 16 ~/ 100,
+                audio.sampleRate * 16 ~/ 100 + audio.samples.length,
                 audio.samples,
               ),
         sampleRate: audio.sampleRate,

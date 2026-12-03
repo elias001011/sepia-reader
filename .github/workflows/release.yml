@@ -214,7 +214,7 @@ jobs:
           cp server/main.py "dist/sepia-${VERSION}-server.py"
           cp server/sepia.py "dist/sepia-${VERSION}-cli.py"
           tar -C server -czf "dist/sepia-${VERSION}-tts-server.tar.gz" \
-            main.py server_tts.py supertonic-model.json tiny-voca-model.json requirements-tts.txt \
+            main.py server_tts.py tts_manager.py supertonic-model.json tiny-voca-model.json requirements-tts.txt \
             vendor/supertonic.py vendor/SUPERTONIC-LICENSE.txt \
             --exclude=__pycache__ vendor/tiny_voca_ptbr
           cd dist

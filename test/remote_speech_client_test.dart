@@ -77,6 +77,70 @@ void main() {
     );
     await client.synthesize('Texto', 1);
   });
+  test('ElevenLabs lists all pages of account voices', () async {
+    final tokens = <String?>[];
+    final client = RemoteSpeechClient(
+      const RemoteSpeechConfig(
+        provider: 'elevenlabs',
+        apiKey: 'key',
+        consent: true,
+      ),
+      client: MockClient((request) async {
+        expect(request.url.path, '/v2/voices');
+        expect(request.headers['xi-api-key'], 'key');
+        final token = request.url.queryParameters['next_page_token'];
+        tokens.add(token);
+        return http.Response(
+          jsonEncode({
+            'voices': [
+              {
+                'voice_id': 'ana',
+                'name': 'Ana',
+                'labels': {'language': 'pt'},
+              },
+              if (token != null) {'voice_id': 'bruno', 'name': 'Bruno'},
+            ],
+            'has_more': token == null,
+            'next_page_token': token == null ? 'page-2' : null,
+          }),
+          200,
+        );
+      }),
+    );
+    final voices = await client.voices();
+    expect(tokens, [null, 'page-2']);
+    expect(voices.map((voice) => voice.name), ['Ana', 'Bruno']);
+    expect(voices.first.locale, 'pt');
+  });
+
+  test(
+    'server model administration reuses only the selected server token',
+    () async {
+      final client = RemoteSpeechClient(
+        const RemoteSpeechConfig(provider: 'sepia'),
+        syncUrl: 'https://sepia.example.org',
+        syncToken: 'peer-token',
+        client: MockClient((request) async {
+          expect(request.method, 'PUT');
+          expect(request.url.path, '/api/tts/manage');
+          expect(request.headers['Authorization'], 'Bearer peer-token');
+          expect(jsonDecode(request.body), {
+            'action': 'install',
+            'model': 'tiny-voca',
+          });
+          return http.Response(
+            '{"models":[{"id":"tiny-voca","name":"tiny-voca","bytes":21400000,"voices":["F","M"]}]}',
+            200,
+          );
+        }),
+      );
+      final result = await client.serverModels(
+        action: 'install',
+        model: 'tiny-voca',
+      );
+      expect((result['models'] as List).single['voices'], ['F', 'M']);
+    },
+  );
   test('ElevenLabs supported models receive language without inventing voice locales', () async {
     final client = RemoteSpeechClient(
       const RemoteSpeechConfig(

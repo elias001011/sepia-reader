@@ -24,6 +24,7 @@ abstract class TtsEngine {
   /// Neural text frontends may interpret typographic pauses themselves.
   bool get preserveSpeechPunctuation => false;
   int get utteranceLimit => 240;
+  Duration get utteranceGap => Duration.zero;
 
   /// Whether this engine can be used on the current device at all.
   Future<bool> isAvailable();

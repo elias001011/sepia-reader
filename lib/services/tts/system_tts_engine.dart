@@ -31,6 +31,10 @@ class SystemTtsEngine extends TtsEngine {
   @override
   String get label => 'system';
 
+  // Some platform engines release audio focus after reporting completion.
+  @override
+  Duration get utteranceGap => const Duration(milliseconds: 140);
+
   @override
   Future<bool> isAvailable() async {
     try {
