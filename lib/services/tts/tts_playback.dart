@@ -236,6 +236,10 @@ class TtsPlaybackController extends ChangeNotifier {
       }
       _index++;
       _notify();
+      final gap = _engine.utteranceGap;
+      if (_index < _pieces.length && gap > Duration.zero) {
+        await Future<void>.delayed(gap);
+      }
     }
     if (generation != _generation) return;
     if (_index >= _pieces.length) await stop();

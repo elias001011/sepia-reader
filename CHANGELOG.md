@@ -9,6 +9,8 @@
 - Restaura os botões separados do modo leitura, mantendo a busca no documento e seus atalhos.
 - Permite escolher voz, velocidade e tom por documento no painel de voz do leitor, com prévia e opção de seguir o padrão global.
 - Adiciona quatro vozes locais do Supertonic 3 INT8 e duas vozes brasileiras do tiny-voca no servidor.
+- Permite baixar modelos e dependências de voz no próprio servidor e lista as vozes atualizadas da conta ElevenLabs.
+- Preserva os quadros finais do Supertonic no servidor e espaça a passagem entre falas.
 
 ## 2.6.2 — 2026-12-02
 

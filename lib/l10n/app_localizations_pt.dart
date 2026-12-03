@@ -1242,6 +1242,66 @@ class AppLocalizationsPt extends AppLocalizations {
   String get remoteLoadVoices => 'Conectar e listar vozes';
 
   @override
+  String get remoteManualVoice => 'Digitar o identificador da voz';
+
+  @override
+  String get remoteRefreshVoices => 'Atualizar lista de vozes';
+
+  @override
+  String get remoteVoiceListHint =>
+      'Conecte para carregar as vozes desse provedor.';
+
+  @override
+  String get serverVoiceModels => 'Modelos de voz no servidor';
+
+  @override
+  String get serverVoiceModelsHint =>
+      'Baixe um modelo e selecione Usar modelo. O áudio é gerado no servidor.';
+
+  @override
+  String get serverVoiceModelsError =>
+      'Não foi possível abrir o catálogo. Confira o endereço, o token e a versão do servidor.';
+
+  @override
+  String get serverVoiceRuntime => 'Preparando as dependências no servidor…';
+
+  @override
+  String get serverVoiceDownloading => 'Baixando e verificando o modelo…';
+
+  @override
+  String get serverVoiceNeedsEspeak =>
+      'Instale o eSpeak NG no servidor para usar este modelo.';
+
+  @override
+  String get serverVoiceInstallFailed =>
+      'A instalação falhou. Tente novamente ou confira o log de instalação no servidor.';
+
+  @override
+  String get serverVoiceDisable => 'Desativar a voz no servidor';
+
+  @override
+  String get serverVoiceActive => 'Em uso';
+
+  @override
+  String get serverVoiceInstalled => 'Instalado';
+
+  @override
+  String get serverVoiceUse => 'Usar modelo';
+
+  @override
+  String get serverVoiceInstall => 'Baixar';
+
+  @override
+  String get serverVoiceRemove => 'Remover modelo';
+
+  @override
+  String get serverVoiceRemoveHint =>
+      'Os arquivos do modelo serão removidos do servidor. Você poderá baixá-los novamente.';
+
+  @override
+  String get serverVoiceRetry => 'Tentar novamente';
+
+  @override
   String get remoteSessionOnly =>
       'No navegador, esta configuração e a chave duram apenas nesta sessão.';
 

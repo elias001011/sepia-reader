@@ -26,7 +26,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "2.5.9"
+VERSION = "2.6.3"
 # Old clients omitted the timezone. Operators can explicitly select the
 # legacy client timezone; the host's local zone is the compatibility default.
 LEGACY_TIMEZONE = os.environ.get("SEPIA_LEGACY_TIMEZONE", "")
@@ -261,11 +261,30 @@ def tts_backend():
         return None
 
 
+def tts_manager():
+    try:
+        from tts_manager import manager
+        return manager(DATA_DIR)
+    except ImportError:
+        return None
+
+
+def tts_source():
+    manager = tts_manager()
+    if manager is None:
+        return None, os.environ.get("SEPIA_TTS_MODEL_DIR", "")
+    manager.load_runtime()
+    return manager.resolve()
+
+
 def tts_capabilities():
     backend = tts_backend()
     if backend is None:
         return {"enabled": False, "available": False, "reason": "missing-runtime", "voices": []}
-    return backend.capabilities(os.environ.get("SEPIA_TTS_MODEL_DIR", ""), server_config()["ttsEnabled"])
+    model, directory = tts_source()
+    if model is None:  # Also supports the optional backend from older bundles.
+        return backend.capabilities(directory, server_config()["ttsEnabled"])
+    return backend.capabilities(directory, server_config()["ttsEnabled"], model=model)
 
 
 class CliError(ValueError):
@@ -635,7 +654,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(503, {"error": "server TTS unavailable"})
             return
         try:
-            data = backend.synthesize(os.environ.get("SEPIA_TTS_MODEL_DIR", ""), payload)
+            model, directory = tts_source()
+            data = backend.synthesize(directory, payload, **({"model": model} if model else {}))
         except backend.TtsError as error:
             self._send_json(error.status, {"error": str(error)})
             return
@@ -653,8 +673,42 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _manage_tts(self, write=False):
+        if not self._authorized(admin=True):
+            return
+        manager = tts_manager()
+        backend = tts_backend()
+        if manager is None or backend is None:
+            self._send_json(503, {"error": "optional TTS server bundle unavailable"})
+            return
+        try:
+            if write:
+                if int(self.headers.get("Content-Length", "0")) > 4096:
+                    raise CliError("request too large", 413)
+                body = self._json_body()
+                if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+                    raise CliError("invalid model action")
+                action = body["action"]
+                # Serializes activation and removal against the enable flag,
+                # separate from long-running installations in the worker.
+                with DATA_LOCK:
+                    config = server_config()
+                    if action != "disable":
+                        manager.change(action, body.get("model"), config["ttsEnabled"])
+                    if action in ("activate", "disable"):
+                        config["ttsEnabled"] = action == "activate"
+                        _write_json_atomic("server-config.json", config)
+            self._send_json(200, manager.status(server_config()["ttsEnabled"]))
+        except (CliError, backend.TtsError) as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (ValueError, OSError):
+            self._send_json(503, {"error": "model management unavailable"})
+
     def do_GET(self):
         route = urllib.parse.urlsplit(self.path).path
+        if route == "/api/tts/manage":
+            self._manage_tts()
+            return
         if route == "/healthz":
             self._send_json(200, health_payload())
             return
@@ -690,6 +744,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         route = urllib.parse.urlsplit(self.path).path
+        if route == "/api/tts/manage":
+            self._manage_tts(write=True)
+            return
         if not self._authorized(admin=route == "/api/server-config"):
             return
         if route == "/api/server-config":

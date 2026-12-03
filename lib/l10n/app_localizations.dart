@@ -2054,6 +2054,114 @@ abstract class AppLocalizations {
   /// **'Connect and list voices'**
   String get remoteLoadVoices;
 
+  /// No description provided for @remoteManualVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a voice ID manually'**
+  String get remoteManualVoice;
+
+  /// No description provided for @remoteRefreshVoices.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh voice list'**
+  String get remoteRefreshVoices;
+
+  /// No description provided for @remoteVoiceListHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to load voices for this provider.'**
+  String get remoteVoiceListHint;
+
+  /// No description provided for @serverVoiceModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Server voice models'**
+  String get serverVoiceModels;
+
+  /// No description provided for @serverVoiceModelsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Download a model, then choose Use model. Audio is generated on the server.'**
+  String get serverVoiceModelsHint;
+
+  /// No description provided for @serverVoiceModelsError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the model catalog. Check the address, token and server version.'**
+  String get serverVoiceModelsError;
+
+  /// No description provided for @serverVoiceRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the server dependencies…'**
+  String get serverVoiceRuntime;
+
+  /// No description provided for @serverVoiceDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading and verifying the model…'**
+  String get serverVoiceDownloading;
+
+  /// No description provided for @serverVoiceNeedsEspeak.
+  ///
+  /// In en, this message translates to:
+  /// **'Install eSpeak NG on the server to use this model.'**
+  String get serverVoiceNeedsEspeak;
+
+  /// No description provided for @serverVoiceInstallFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The download or setup failed. Try again or see the server installation log.'**
+  String get serverVoiceInstallFailed;
+
+  /// No description provided for @serverVoiceDisable.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off speech on the server'**
+  String get serverVoiceDisable;
+
+  /// No description provided for @serverVoiceActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get serverVoiceActive;
+
+  /// No description provided for @serverVoiceInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get serverVoiceInstalled;
+
+  /// No description provided for @serverVoiceUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Use model'**
+  String get serverVoiceUse;
+
+  /// No description provided for @serverVoiceInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Download'**
+  String get serverVoiceInstall;
+
+  /// No description provided for @serverVoiceRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove model'**
+  String get serverVoiceRemove;
+
+  /// No description provided for @serverVoiceRemoveHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The model files will be deleted from the server. You can download them again later.'**
+  String get serverVoiceRemoveHint;
+
+  /// No description provided for @serverVoiceRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get serverVoiceRetry;
+
   /// No description provided for @remoteSessionOnly.
   ///
   /// In en, this message translates to:

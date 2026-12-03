@@ -151,15 +151,15 @@ class RemoteSpeechClient {
     if (!config.consent) {
       throw const RemoteSpeechException('configure-remote-speech');
     }
-    final uri = switch (config.provider) {
-      'azure' => _azure('/cognitiveservices/voices/list'),
-      'elevenlabs' => Uri.https('api.elevenlabs.io', '/v2/voices', {
-        'page_size': '100',
-      }),
-      'sepia' => _server('/api/tts/voices'),
-      _ => throw const RemoteSpeechException('unknown-provider'),
-    };
     try {
+      if (config.provider == 'elevenlabs') {
+        return await _elevenLabsVoices(abort);
+      }
+      final uri = switch (config.provider) {
+        'azure' => _azure('/cognitiveservices/voices/list'),
+        'sepia' => _server('/api/tts/voices'),
+        _ => throw const RemoteSpeechException('unknown-provider'),
+      };
       final decoded = jsonDecode(
         utf8.decode(
           await _request('GET', uri, abort: abort, limit: 2 * 1024 * 1024),
@@ -185,9 +185,7 @@ class RemoteSpeechClient {
           TtsVoice(
             id: (voice['voice_id'] ?? voice['id']) as String,
             name: voice['name'] as String,
-            locale: config.provider == 'elevenlabs'
-                ? (voice['labels']?['language'] ?? '') as String
-                : (voice['locale'] ?? config.language) as String,
+            locale: (voice['locale'] ?? config.language) as String,
           ),
       ];
     } on RemoteSpeechException {
@@ -195,6 +193,76 @@ class RemoteSpeechClient {
     } catch (_) {
       throw const RemoteSpeechException('invalid-voice-list');
     }
+  }
+
+  Future<List<TtsVoice>> _elevenLabsVoices(Future<void>? abort) async {
+    final voices = <String, TtsVoice>{};
+    final seenTokens = <String>{};
+    String? token;
+    do {
+      final page = jsonDecode(
+        utf8.decode(
+          await _request(
+            'GET',
+            Uri.https('api.elevenlabs.io', '/v2/voices', {
+              'page_size': '100',
+              'include_total_count': 'false',
+              'sort': 'name',
+              'next_page_token': ?token,
+            }),
+            abort: abort,
+            limit: 4 * 1024 * 1024,
+          ),
+        ),
+      ) as Map;
+      for (final voice in page['voices'] as List) {
+        final id = voice['voice_id'] as String;
+        voices[id] = TtsVoice(
+          id: id,
+          name: voice['name'] as String? ?? id,
+          locale: voice['labels']?['language'] as String? ?? '',
+        );
+      }
+      token = page['has_more'] == true
+          ? page['next_page_token'] as String?
+          : null;
+      if (token != null && !seenTokens.add(token)) {
+        throw const RemoteSpeechException('invalid-voice-list');
+      }
+    } while (token != null && token.isNotEmpty);
+    return voices.values.toList(growable: false);
+  }
+
+  Future<Map<String, dynamic>> serverModels({
+    String? action,
+    String? model,
+  }) async {
+    if (config.provider != 'sepia') {
+      throw const RemoteSpeechException('invalid-server');
+    }
+    final data = await _request(
+      action == null ? 'GET' : 'PUT',
+      _server('/api/tts/manage'),
+      headers: action == null ? const {} : {'Content-Type': 'application/json'},
+      body: action == null
+          ? null
+          : jsonEncode({'action': action, 'model': ?model}),
+      limit: 32 * 1024,
+    );
+    final decoded = jsonDecode(utf8.decode(data));
+    if (decoded is! Map<String, dynamic> ||
+        decoded['models'] is! List ||
+        (decoded['models'] as List).any(
+          (model) =>
+              model is! Map ||
+              model['id'] is! String ||
+              model['name'] is! String ||
+              model['bytes'] is! int ||
+              (model['voices'] != null && model['voices'] is! List),
+        )) {
+      throw const RemoteSpeechException('invalid-voice-list');
+    }
+    return decoded;
   }
 
   Future<void> enableServer() async {

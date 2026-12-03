@@ -58,12 +58,13 @@ def configured_model():
     return os.environ.get('SEPIA_TTS_MODEL', SUPERTONIC)
 
 
+@lru_cache(maxsize=len(MODELS))
 def manifest(model=SUPERTONIC):
     return json.loads((ROOT / f'{model}-model.json').read_text())
 
 
-def capabilities(directory, enabled):
-    model = configured_model()
+def capabilities(directory, enabled, *, model=None):
+    model = model or configured_model()
     info = MODELS.get(model)
     result = {'enabled': False, 'available': False, 'model': model,
               'languages': [], 'voices': []}
@@ -133,13 +134,13 @@ def validate_request(payload, model=SUPERTONIC):
 
 
 def _utterances(directory, model, text, voice, language, speed):
-    from vendor import supertonic as helper
     if model == TINY_VOCA:
         from vendor.tiny_voca_ptbr.text import NothingToPronounce
+        from vendor.tiny_voca_ptbr.voice import sentences
         engine = _load_tiny_voca(directory)
 
         def chunks():
-            for chunk in helper.chunk_text(text, max_len=160):
+            for chunk in sentences(text):
                 try:
                     yield engine.speak(chunk, voice=voice, speed=speed)[0]
                 except NothingToPronounce:
@@ -147,18 +148,21 @@ def _utterances(directory, model, text, voice, language, speed):
 
         return engine.sample_rate, chunks()
 
+    from vendor import supertonic as helper
     engine, styles = _load(directory)
 
     def chunks():
         for chunk in helper.chunk_text(text, max_len=120 if language in ('ja', 'ko') else 300):
-            samples, duration = engine._infer([chunk], [language], styles[voice], total_step=8, speed=speed)
-            yield samples[0, :int(engine.sample_rate * float(duration[0]))]
+            samples, _ = engine._infer([chunk], [language], styles[voice], total_step=8, speed=speed)
+            # The duration predictor sizes the latent, but the final vocoder
+            # frame can still contain speech beyond that estimate.
+            yield samples[0]
 
     return engine.sample_rate, chunks()
 
 
-def synthesize(directory, payload):
-    model = configured_model()
+def synthesize(directory, payload, *, model=None):
+    model = model or configured_model()
     if model not in MODELS:
         raise TtsError('invalid-model', 503)
     text, voice, language, speed = validate_request(payload, model)
@@ -168,8 +172,8 @@ def synthesize(directory, payload):
     try:
         import numpy as np
         rate, utterances = _utterances(directory, model, text, voice, language, speed)
-        parts = [np.zeros(int(rate * .12), dtype=np.float32)]
-        silence = np.zeros(int(rate * .2), dtype=np.float32)
+        parts = [np.zeros(int(rate * .16), dtype=np.float32)]
+        silence = np.zeros(int(rate * .24), dtype=np.float32)
         total = 0
         for audio in utterances:
             if not audio.size or not np.isfinite(audio).all():

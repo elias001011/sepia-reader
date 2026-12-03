@@ -11,6 +11,7 @@ import '../services/tts/remote_tts_engine.dart';
 import '../services/tts/tts_engine.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
+import 'server_voice_models_sheet.dart';
 
 class RemoteSpeechSheet extends StatefulWidget {
   const RemoteSpeechSheet({
@@ -32,7 +33,9 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
   final _model = TextEditingController(),
       _language = TextEditingController(),
       _url = TextEditingController();
+  static const _manualVoiceChoice = 'sepia-manual-voice-id';
   String _provider = 'azure';
+  bool _manualVoice = false;
   bool _ready = false,
       _busy = false,
       _consent = false,
@@ -65,6 +68,9 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
         _consent = config.consent;
         _prefetch = config.prefetch;
       });
+      if (_consent && (_provider == 'sepia' || _key.text.isNotEmpty)) {
+        unawaited(_listVoices());
+      }
     } catch (_) {
       if (mounted) setState(() => _error = context.l10n.remoteStorageError);
     }
@@ -98,6 +104,9 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
     };
   }
 
+  bool get _canListVoices =>
+      _consent && (_provider == 'sepia' || _key.text.trim().isNotEmpty);
+
   Future<void> _listVoices() async {
     setState(() {
       _busy = true;
@@ -113,8 +122,12 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
       if (!mounted) return;
       setState(() {
         _voices = voices;
-        if (voices.isNotEmpty && !voices.any((v) => v.id == _voice.text)) {
-          _voice.text = voices.first.id;
+        if (!_manualVoice &&
+            voices.isNotEmpty &&
+            (_voice.text.isEmpty ||
+                (_provider == 'sepia' &&
+                    !voices.any((v) => v.id == _voice.text)))) {
+          _chooseVoice(voices.first);
         }
       });
     } catch (error) {
@@ -124,6 +137,64 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
       if (identical(_client, client)) _client = null;
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _chooseVoice(TtsVoice voice) {
+    _voice.text = voice.id;
+    if (voice.locale.isNotEmpty) _language.text = voice.locale;
+    _manualVoice = false;
+  }
+
+  Future<void> _manageServer() async {
+    final client = RemoteSpeechClient(
+      _config,
+      syncUrl: widget.syncUrl,
+      syncToken: widget.syncToken,
+    );
+    try {
+      await showAppSheet<void>(
+        context: context,
+        builder: (_) => ServerVoiceModelsSheet(client: client),
+      );
+    } finally {
+      client.close();
+    }
+    if (mounted && _canListVoices) await _listVoices();
+  }
+
+  Widget _chooseVoiceField(BuildContext context) {
+    final l10n = context.l10n;
+    final voices = {for (final voice in _voices) voice.id: voice};
+    final current = _voice.text;
+    return SheetChoiceField<String>(
+      label: l10n.ttsVoice,
+      value: _manualVoice ? _manualVoiceChoice : current,
+      enabled: !_busy,
+      description: _voices.isEmpty ? l10n.remoteVoiceListHint : null,
+      choices: [
+        if (current.isNotEmpty && !voices.containsKey(current) && !_manualVoice)
+          SheetChoice(value: current, label: current),
+        for (final voice in voices.values)
+          SheetChoice(
+            value: voice.id,
+            label: voice.locale.isEmpty
+                ? voice.name
+                : '${voice.name} · ${voice.locale}',
+          ),
+        SheetChoice(
+          value: _manualVoiceChoice,
+          label: l10n.remoteManualVoice,
+          icon: Icons.edit_outlined,
+        ),
+      ],
+      onChanged: (id) => setState(() {
+        if (id == _manualVoiceChoice) {
+          _manualVoice = true;
+        } else if (voices[id] case final voice?) {
+          _chooseVoice(voice);
+        }
+      }),
+    );
   }
 
   Future<void> _enableServer() async {
@@ -272,6 +343,7 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
             _consent = false;
             _key.clear();
             _voices = [];
+            _manualVoice = false;
             _voice.text = value == 'azure'
                 ? 'pt-BR-AntonioNeural'
                 : value == 'sepia'
@@ -297,7 +369,17 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
               : null,
           secret: true,
         ),
-        _field(_voice, context.l10n.remoteVoiceId),
+        if (_provider == 'sepia')
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _manageServer,
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: Text(context.l10n.serverVoiceModels),
+            ),
+          ),
+        _chooseVoiceField(context),
+        if (_manualVoice) _field(_voice, context.l10n.remoteVoiceId),
         if (_provider == 'elevenlabs') _field(_model, context.l10n.remoteModel),
         _field(
           _language,
@@ -311,7 +393,12 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
           value: _consent,
           onChanged: _busy
               ? null
-              : (value) => setState(() => _consent = value ?? false),
+              : (value) {
+                  setState(() => _consent = value ?? false);
+                  if (_provider != 'azure' && _canListVoices) {
+                    unawaited(_listVoices());
+                  }
+                },
           title: Text(context.l10n.remoteConsent),
         ),
         SwitchListTile(
@@ -330,7 +417,11 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
             OutlinedButton.icon(
               onPressed: !_busy && _consent ? _listVoices : null,
               icon: const Icon(Icons.refresh),
-              label: Text(context.l10n.remoteLoadVoices),
+              label: Text(
+                _voices.isEmpty
+                    ? context.l10n.remoteLoadVoices
+                    : context.l10n.remoteRefreshVoices,
+              ),
             ),
             OutlinedButton.icon(
               onPressed: !_busy && _consent ? _listen : null,
@@ -348,28 +439,6 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
           TextButton(
             onPressed: !_busy && _consent ? _enableServer : null,
             child: Text(context.l10n.remoteEnableServer),
-          ),
-        if (_voices.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: SheetChoiceField<String>(
-              key: ValueKey(_voices.map((v) => v.id).join(',')),
-              label: context.l10n.ttsVoice,
-              value: _voices.any((v) => v.id == _voice.text)
-                  ? _voice.text
-                  : null,
-              enabled: !_busy,
-              choices: [
-                for (final voice in _voices)
-                  SheetChoice(
-                    value: voice.id,
-                    label: voice.locale.isEmpty
-                        ? voice.name
-                        : '${voice.name} · ${voice.locale}',
-                  ),
-              ],
-              onChanged: (value) => setState(() => _voice.text = value),
-            ),
           ),
         if (_busy)
           const Padding(

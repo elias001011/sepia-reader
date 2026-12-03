@@ -1240,6 +1240,65 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteLoadVoices => 'Connect and list voices';
 
   @override
+  String get remoteManualVoice => 'Enter a voice ID manually';
+
+  @override
+  String get remoteRefreshVoices => 'Refresh voice list';
+
+  @override
+  String get remoteVoiceListHint => 'Connect to load voices for this provider.';
+
+  @override
+  String get serverVoiceModels => 'Server voice models';
+
+  @override
+  String get serverVoiceModelsHint =>
+      'Download a model, then choose Use model. Audio is generated on the server.';
+
+  @override
+  String get serverVoiceModelsError =>
+      'Could not open the model catalog. Check the address, token and server version.';
+
+  @override
+  String get serverVoiceRuntime => 'Preparing the server dependencies…';
+
+  @override
+  String get serverVoiceDownloading => 'Downloading and verifying the model…';
+
+  @override
+  String get serverVoiceNeedsEspeak =>
+      'Install eSpeak NG on the server to use this model.';
+
+  @override
+  String get serverVoiceInstallFailed =>
+      'The download or setup failed. Try again or see the server installation log.';
+
+  @override
+  String get serverVoiceDisable => 'Turn off speech on the server';
+
+  @override
+  String get serverVoiceActive => 'Active';
+
+  @override
+  String get serverVoiceInstalled => 'Installed';
+
+  @override
+  String get serverVoiceUse => 'Use model';
+
+  @override
+  String get serverVoiceInstall => 'Download';
+
+  @override
+  String get serverVoiceRemove => 'Remove model';
+
+  @override
+  String get serverVoiceRemoveHint =>
+      'The model files will be deleted from the server. You can download them again later.';
+
+  @override
+  String get serverVoiceRetry => 'Try again';
+
+  @override
   String get remoteSessionOnly =>
       'In the browser, this configuration and key last only for this session.';
 
