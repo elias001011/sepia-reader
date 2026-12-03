@@ -136,6 +136,20 @@ class SpeechValidationTest(unittest.TestCase):
             with self.assertRaises(server_tts.TtsError):
                 server_tts.validate_request(payload)
 
+    def test_tiny_voca_advertises_and_validates_its_own_voices(self):
+        with patch.dict(os.environ, {'SEPIA_TTS_MODEL': 'tiny-voca'}):
+            result = server_tts.capabilities('', True)
+            self.assertEqual(result['model'], 'tiny-voca PT-BR')
+            self.assertEqual([voice['id'] for voice in result['voices']], ['F', 'M'])
+            self.assertEqual(
+                server_tts.validate_request({'text': 'Olá'}, server_tts.TINY_VOCA),
+                ('Olá', 'F', 'pt', 1.0),
+            )
+            for payload in ({'text': 'Olá', 'voice': 'M2'}, {'text': 'Olá', 'language': 'en'}):
+                with self.assertRaises(server_tts.TtsError):
+                    server_tts.validate_request(payload, server_tts.TINY_VOCA)
+        self.assertEqual(server_tts.validate_request({'text': 'Olá'})[1], 'M2')
+
     def test_busy_requests_do_not_queue_or_allocate_models(self):
         server_tts._LOCK.acquire()
         try:

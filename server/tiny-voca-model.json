@@ -1,0 +1,30 @@
+[
+  {
+    "repo": "Haple/tiny-voca-ptbr-kokoro",
+    "revision": "596401fc87f1635f73326872001e370d3aedab9b",
+    "path": "LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "actual_size": 11358
+  },
+  {
+    "repo": "Haple/tiny-voca-ptbr-kokoro",
+    "revision": "596401fc87f1635f73326872001e370d3aedab9b",
+    "path": "NOTICE",
+    "sha256": "12bbcca6d90412485509b4c199e430872777ea8d0c2b9ea0356905ab8a42e929",
+    "actual_size": 837
+  },
+  {
+    "repo": "Haple/tiny-voca-ptbr-kokoro",
+    "revision": "596401fc87f1635f73326872001e370d3aedab9b",
+    "path": "model/tiny-voca-ptbr.json",
+    "sha256": "1e495cbe1726f79dff37c2d9808d95d6251da1f10f26091d73f53cf78a68832b",
+    "actual_size": 954
+  },
+  {
+    "repo": "Haple/tiny-voca-ptbr-kokoro",
+    "revision": "596401fc87f1635f73326872001e370d3aedab9b",
+    "path": "model/tiny-voca-ptbr.onnx",
+    "sha256": "f6819ce8cd6eebf5cee2f5a9911c017fe348373fcb1dd42fe56ef885561eecde",
+    "actual_size": 21374289
+  }
+]

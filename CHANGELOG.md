@@ -2,6 +2,14 @@
 
 ## Não lançado
 
+## 2.6.3 — 2026-12-03
+
+- Reúne Sépia, busca da biblioteca e configurações na mesma barra. O livro segue a cor de destaque e as barras principal e de seleção têm a mesma altura.
+- Durante a multisseleção, as ações ficam na barra e valem para os itens selecionados. O seletor de destino apresenta pastas e subpastas em uma árvore expansível.
+- Restaura os botões separados do modo leitura, mantendo a busca no documento e seus atalhos.
+- Permite escolher voz, velocidade e tom por documento no painel de voz do leitor, com prévia e opção de seguir o padrão global.
+- Adiciona quatro vozes locais do Supertonic 3 INT8 e duas vozes brasileiras do tiny-voca no servidor.
+
 ## 2.6.2 — 2026-12-02
 
 - Adiciona busca com navegação entre ocorrências no editor, na prévia e no modo leitura. O editor busca em todos os capítulos, e o visualizador de código vai à linha encontrada.

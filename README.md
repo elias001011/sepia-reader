@@ -26,9 +26,11 @@ Leitor, biblioteca e editor de Markdown feito em Flutter. O Sépia foi pensado p
 - opções de voz:
   - **voz do sistema** — ultra leve, usa o que o Android ou o navegador já tem, nada para baixar;
   - **Supertonic 2 / 3** (~252 / 381 MiB) — vozes M1 e M2, modelos originais opcionais; a versão 3 M2 é recomendada e a 2 exige menos processamento;
+  - **Supertonic 3 INT8** (~145 MB) — vozes M1, M2, F1 e F2 em um pacote local menor;
   - **Piper** (~80 MB) — alternativa neural menor, com qualidade de pronúncia variável;
   - **Kokoro** (~400 MB) — mais natural, para quem tem espaço e memória sobrando;
-- **voz por API ou servidor** — Azure Speech, ElevenLabs ou Supertonic 3 no seu servidor Sépia, também na Lite; chave própria, autorização explícita e prévia antes de aplicar. Veja [TTS remoto](docs/TTS-REMOTO.md);
+- **voz por API ou servidor** — Azure Speech, ElevenLabs ou Supertonic 3 e tiny-voca no seu servidor Sépia, também na Lite; chave própria, autorização explícita e prévia antes de aplicar. Veja [TTS remoto](docs/TTS-REMOTO.md);
+- o painel de voz do leitor permite prévia e ajustes por documento, com opção de seguir as configurações globais;
 - as vozes neurais locais rodam offline no próprio aparelho via sherpa-onnx: nenhum texto sai do dispositivo, sem API e sem chave;
 - vozes baixadas sob demanda, com progresso, cancelamento, retomada de download interrompido e remoção; o download continua se você fechar as configurações e fica visível na biblioteca;
 - a sintaxe do Markdown não é lida em voz alta — tabelas viram texto, código e diagramas são pulados.

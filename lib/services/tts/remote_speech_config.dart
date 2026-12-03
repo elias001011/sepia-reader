@@ -19,6 +19,18 @@ class RemoteSpeechConfig {
   final String provider, apiKey, region, voice, model, language, serverUrl;
   final bool prefetch, consent;
 
+  RemoteSpeechConfig withVoice(String id, String locale) => RemoteSpeechConfig(
+    provider: provider,
+    apiKey: apiKey,
+    region: region,
+    voice: id,
+    model: model,
+    language: locale.isEmpty ? language : locale,
+    serverUrl: serverUrl,
+    prefetch: prefetch,
+    consent: consent,
+  );
+
   Map<String, Object> toJson() => {
     'provider': provider,
     'apiKey': apiKey,

@@ -9,6 +9,7 @@ import '../models/app_settings.dart';
 import '../models/bookmark.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
+import '../models/reading_voice.dart';
 import '../models/syncable.dart';
 import 'sync_merge.dart';
 import 'server_connection.dart';
@@ -97,6 +98,34 @@ class StorageService {
   /// it so a user-triggered sync can report whether the server was reached
   /// at all, instead of the spinner just stopping either way.
   int _serverResponses = 0;
+
+  static String _readingVoiceKey(String id) => 'sepia.readingVoice.v1.$id';
+
+  Future<ReadingVoice?> loadReadingVoice(String id) async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      final raw = prefs.getString(_readingVoiceKey(id));
+      if (raw == null) return null;
+      return ReadingVoice.fromJson(
+        Map<String, dynamic>.from(jsonDecode(raw) as Map),
+      );
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Future<void> saveReadingVoice(String id, ReadingVoice? voice) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _readingVoiceKey(id);
+    final written = voice == null
+        ? await prefs.remove(key)
+        : await prefs.setString(key, jsonEncode(voice.toJson()));
+    if (!written) throw StateError('could not save reading voice settings');
+  }
 
   Future<SyncConfig> loadSyncConfig() async {
     final cached = _cachedSyncConfig;

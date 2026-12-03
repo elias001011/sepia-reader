@@ -22,6 +22,7 @@ class SystemTtsEngine extends TtsEngine {
   /// to in Portuguese because that is what the device is set to.
   final String? preferredLanguage;
 
+  static final _platformTts = FlutterTts();
   FlutterTts? _tts;
   Completer<void>? _utterance;
   Future<void>? _preparing;
@@ -48,12 +49,16 @@ class SystemTtsEngine extends TtsEngine {
   }
 
   Future<void> _prepare() async {
-    final tts = FlutterTts();
+    final tts = _platformTts;
     // iOS/macOS only — it routes speech through the shared audio session so
     // it mixes properly with whatever else is playing. Every other platform
     // has no such method and throws, which is why the failure is swallowed
     // rather than handled.
     await tts.setSharedInstance(true).catchError((_) => 1);
+    _tts = tts;
+  }
+
+  void _bindHandlers(FlutterTts tts) {
     tts.setCompletionHandler(_finishUtterance);
     tts.setCancelHandler(_finishUtterance);
     tts.setErrorHandler((message) {
@@ -64,7 +69,6 @@ class SystemTtsEngine extends TtsEngine {
         pending.completeError(StateError('system speech failed: $message'));
       }
     });
-    _tts = tts;
   }
 
   void _finishUtterance() {
@@ -75,8 +79,7 @@ class SystemTtsEngine extends TtsEngine {
 
   @override
   Future<List<TtsVoice>> availableVoices() async {
-    await prepare();
-    final raw = await _tts!.getVoices;
+    final raw = await _platformTts.getVoices;
     if (raw is! List) return const [];
     final voices = <TtsVoice>[];
     for (final item in raw) {
@@ -169,6 +172,7 @@ class SystemTtsEngine extends TtsEngine {
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
     if (epoch != _epoch) return;
+    _bindHandlers(_tts!);
     final completer = Completer<void>();
     _utterance = completer;
     // The completion callback is the platform's to fire, and some engines

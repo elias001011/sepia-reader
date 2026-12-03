@@ -2,7 +2,7 @@ part 'supertonic_catalog.dart';
 
 /// Download and runtime groups shown in the voice manager.
 enum NeuralVoiceTier {
-  /// Optional Supertonic models, using original FP32 weights.
+  /// Optional Supertonic models with original and quantized weights.
   supertonic,
 
   /// A small, single-language model. Tens of megabytes, quick to load.
@@ -92,6 +92,7 @@ class VoicePack {
     this.lexicon = const [],
     this.revision = 'main',
     this.files = const [],
+    this.prepackedSupertonic = false,
   });
 
   /// Stable identifier, e.g. `piper/pt_BR-faber-medium`.
@@ -111,6 +112,18 @@ class VoicePack {
   /// Immutable revision and exact, hash-verified files for curated packs.
   final String revision;
   final List<VoicePackFile> files;
+
+  /// The quantized package already ships the two binary tables sherpa reads.
+  final bool prepackedSupertonic;
+
+  Uri get modelLicense {
+    for (final file in files) {
+      if (file.path == 'LICENSE' && file.sourceUrl != null) {
+        return Uri.parse(file.sourceUrl!);
+      }
+    }
+    return Uri.https('huggingface.co', '/$repo/blob/$revision/LICENSE');
+  }
 
   /// Download size, for the picker — measured from each repository's own
   /// listing rather than assumed, because it is the figure a phone with
@@ -413,8 +426,9 @@ Iterable<NeuralVoice> get allNeuralVoices =>
 
 /// An exact upstream file, downloaded unchanged and checked before installation.
 class VoicePackFile {
-  const VoicePackFile(this.path, this.bytes, this.sha256);
+  const VoicePackFile(this.path, this.bytes, this.sha256, {this.sourceUrl});
   final String path;
   final int bytes;
   final String sha256;
+  final String? sourceUrl;
 }

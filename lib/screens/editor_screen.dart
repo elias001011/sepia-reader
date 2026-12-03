@@ -11,19 +11,16 @@ import '../l10n/l10n.dart';
 import '../models/bookmark.dart';
 import '../models/app_settings.dart';
 import '../models/library_document.dart';
+import '../models/reading_voice.dart';
 import '../services/desktop_header_colors.dart';
 import '../services/document_io.dart';
 import '../services/document_kind.dart';
 import '../services/document_search.dart';
 import '../services/document_sections.dart';
 import '../services/html_preview.dart';
-import '../services/tts/neural_tts_engine.dart';
-import '../services/tts/remote_tts_engine.dart';
-import '../services/tts/system_tts_engine.dart';
+import '../services/tts/reading_voice_engines.dart';
 import '../services/tts/tts_engine.dart';
 import '../services/tts/tts_playback.dart';
-import '../services/tts/voice_catalog.dart';
-import '../services/tts/voice_store.dart';
 import '../state/app_controller.dart';
 import '../widgets/document_search_bar.dart';
 import '../widgets/markdown_view.dart';
@@ -193,11 +190,16 @@ class _EditorScreenState extends State<EditorScreen>
   /// coming later, its model) has no business staying resident while
   /// somebody is only reading.
   TtsPlaybackController? _tts;
-  final VoiceStore _voiceStore = VoiceStore();
+  late final _voiceEngines = ReadingVoiceEngines(
+    settings: () => widget.controller.settings,
+    remoteStore: widget.controller.remoteSpeech,
+  );
+  ReadingVoice? _readingVoice;
+  ({LibraryDocument document, DocumentSection section})? _speechPassage;
 
   /// Identifies which backend the player currently holds, so a settings
   /// change swaps it instead of silently reading in the old voice.
-  String? _engineKey;
+  Object? _engineKey;
 
   /// The last speech error already shown to the user, so a failure that
   /// arrives through the controller listener (one that lands after playback
@@ -599,69 +601,20 @@ class _EditorScreenState extends State<EditorScreen>
     return draft.copyWith(content: _markupResult!, extension: 'md');
   }
 
-  TtsPlaybackController get _speech =>
-      _tts ??= TtsPlaybackController(engine: _buildEngine())
-        ..addListener(_onSpeechChanged);
+  ReadingVoice get _effectiveVoice =>
+      _readingVoice ?? ReadingVoice.fromGlobal(widget.controller.settings);
 
-  /// The backend the current settings ask for.
-  ///
-  /// Falls back to the platform voice whenever the neural one cannot serve:
-  /// on the web, where there is no native inference, and when no voice has
-  /// been downloaded yet. Silence would be the wrong answer to "read this
-  /// to me"; a plainer voice is not.
-  TtsEngine _buildEngine() {
-    final settings = widget.controller.settings;
-    if (settings.ttsEngine == 'remote') {
-      return RemoteTtsEngine(
-        loadConfig: widget.controller.remoteSpeech.load,
-        syncUrl: settings.syncServerUrl,
-        syncToken: settings.syncToken,
-      );
-    }
-    if (settings.ttsEngine == 'neural' && _voiceStore.isSupported) {
-      final resolved = resolveVoice(settings.ttsNeuralVoiceId);
-      if (resolved != null) {
-        return NeuralTtsEngine(
-          pack: resolved.pack,
-          voice: resolved.voice,
-          store: _voiceStore,
-        );
-      }
-    }
-    return SystemTtsEngine(preferredLanguage: _preferredLanguage(settings));
-  }
-
-  /// The app's own language choice as a BCP-47 tag, or null when it follows
-  /// the system and the device's own answer should win.
-  static String? _preferredLanguage(AppSettings settings) =>
-      switch (settings.localeCode) {
-        'pt_BR' => 'pt-BR',
-        'en' => 'en-US',
-        _ => null,
-      };
-
-  String get _wantedEngineKey {
-    final settings = widget.controller.settings;
-    if (settings.ttsEngine == 'remote') {
-      return 'remote:${widget.controller.remoteSpeech.revision}:${settings.syncServerUrl}:${settings.syncToken}';
-    }
-    return settings.ttsEngine == 'neural' && _voiceStore.isSupported
-        ? 'neural:${settings.ttsNeuralVoiceId}'
-        : 'system';
-  }
-
-  Future<void> _ensureEngine() async {
-    final wanted = _wantedEngineKey;
+  Future<void> _ensureEngine(ReadingVoice voice) async {
+    final wanted = _voiceEngines.keyFor(voice);
     if (_tts == null) {
-      // Touching the getter builds the player with the right backend
-      // already; swapping it immediately afterwards would only churn.
       _engineKey = wanted;
-      _speech;
+      _tts = TtsPlaybackController(engine: _voiceEngines.build(voice))
+        ..addListener(_onSpeechChanged);
       return;
     }
     if (_engineKey == wanted) return;
     _engineKey = wanted;
-    await _tts!.useEngine(_buildEngine());
+    await _tts!.useEngine(_voiceEngines.build(voice));
   }
 
   /// Keeps the page under the voice: when the reader moves on to a chunk
@@ -734,54 +687,61 @@ class _EditorScreenState extends State<EditorScreen>
 
   Future<void> _startListening(
     LibraryDocument document,
-    DocumentSection section,
-  ) async {
+    DocumentSection section, {
+    bool startPaused = false,
+  }) async {
     final session = _readerSourceSnapshot;
     if (session == null || _listenStarting) return;
-    final settings = widget.controller.settings;
     // While this runs, _startListening owns error reporting: the controller
     // listener must not pop the neural error it is about to swallow by
     // falling back to the system voice. Mid-chapter failures, which arrive
     // after this returns, are the listener's to surface.
     _listenStartingFor = session;
     try {
-      await _ensureEngine();
+      _readingVoice = await widget.controller.loadReadingVoice(
+        widget.documentId,
+      );
       if (!mounted || !identical(_readerSourceSnapshot, session)) return;
+      final voice = _effectiveVoice;
+      await _ensureEngine(voice);
+      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
+      _speechPassage = (document: document, section: section);
       // One rebuild, to put the player bar's listener into the tree. Every
       // update after this comes through the listener instead.
       setState(() {});
       final controller = _tts!;
 
-      Future<TtsStartResult> run() async {
+      Future<TtsStartResult> run(String? voiceId) async {
         final result = await controller.start(
           document: document,
           section: section,
-          voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
-          rate: settings.ttsRate,
-          pitch: settings.ttsPitch,
+          voiceId: voiceId,
+          rate: voice.rate,
+          pitch: voice.pitch,
+          startPaused: startPaused,
         );
         return result == TtsStartResult.playing && controller.error != null
             ? TtsStartResult.failed
             : result;
       }
 
-      var result = await run();
+      var result = await run(voice.systemVoice);
       if (!mounted || !identical(_readerSourceSnapshot, session)) return;
 
       // A neural voice depends on a downloaded model, native inference and the
       // device's audio output — three things that can be missing or broken in
       // ways this app cannot fix. Silence is the wrong answer to "read this to
       // me"; falling back to the platform voice and saying so is not.
-      if (result == TtsStartResult.failed && _engineKey != 'system') {
+      if (result == TtsStartResult.failed &&
+          _engineKey != ReadingVoiceEngine.system) {
         debugPrint(
           'sepia: speech engine failed, falling back: ${controller.error}',
         );
-        _engineKey = 'system';
-        await controller.useEngine(
-          SystemTtsEngine(preferredLanguage: _preferredLanguage(settings)),
-        );
+        _engineKey = ReadingVoiceEngine.system;
+        await controller.useEngine(_voiceEngines.systemEngine());
         if (!mounted || !identical(_readerSourceSnapshot, session)) return;
-        result = await run();
+        final systemVoice = widget.controller.settings.ttsVoiceId;
+        result = await run(systemVoice.isEmpty ? null : systemVoice);
         if (!mounted || !identical(_readerSourceSnapshot, session)) return;
         if (result == TtsStartResult.playing) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1916,16 +1876,26 @@ class _EditorScreenState extends State<EditorScreen>
             // document underneath them.
             ValueListenableBuilder<bool>(
               valueListenable: _readerControls,
-              child: _toolbarIsland(
-                context,
-                child: searching
-                    ? _findBar()
-                    : _readerActions(
-                        context,
-                        compact: compact,
-                        availableWidth: constraints.maxWidth - 20,
+              child: searching
+                  ? Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 440),
+                        child: Material(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(14),
+                          child: _findBar(),
+                        ),
                       ),
-              ),
+                    )
+                  : _readerActions(
+                      context,
+                      compact: compact,
+                      availableWidth:
+                          constraints.maxWidth - (compact ? 20 : 32),
+                    ),
               builder: (context, visible, controls) => Stack(
                 children: [
                   Positioned(
@@ -1947,8 +1917,8 @@ class _EditorScreenState extends State<EditorScreen>
                   ),
                   Positioned(
                     top: safeTop + (compact ? 7 : 12),
-                    left: 10,
-                    right: 10,
+                    left: compact ? 10 : 16,
+                    right: compact ? 10 : 16,
                     child: AnimatedSlide(
                       duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOut,
@@ -1961,14 +1931,7 @@ class _EditorScreenState extends State<EditorScreen>
                           excluding: !visible,
                           child: IgnorePointer(
                             ignoring: !visible,
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 520,
-                                ),
-                                child: controls,
-                              ),
-                            ),
+                            child: controls,
                           ),
                         ),
                       ),
@@ -2006,21 +1969,102 @@ class _EditorScreenState extends State<EditorScreen>
 
   Future<void> _openSpeechSettings() async {
     final speech = _tts;
-    if (speech == null) return;
+    if (speech == null || !speech.canChangePlayback) return;
+    var resumeAfterPreview = false;
+    var dismissed = false;
+    var revision = 0;
+    TtsEngine? preview;
+    Future<void> previewStopped = Future.value();
+
+    Future<void> stopPreview() {
+      revision++;
+      final engine = preview;
+      preview = null;
+      if (engine != null) {
+        previewStopped = previewStopped
+            .then((_) => engine.release())
+            .catchError((Object error) {
+              debugPrint(
+                'sepia: could not release reader voice preview: $error',
+              );
+            });
+      }
+      return previewStopped;
+    }
+
+    Future<void> playPreview(ReadingVoice voice) async {
+      final generation = ++revision;
+      await previewStopped;
+      if (dismissed || generation != revision) return;
+      if (speech.isPlaying) {
+        resumeAfterPreview = true;
+        await speech.pause();
+      }
+      if (dismissed || generation != revision) return;
+      final engine = preview = _voiceEngines.build(voice);
+      try {
+        await engine.prepare();
+        if (generation != revision) return;
+        await engine.configure(
+          voiceId: voice.systemVoice,
+          rate: voice.rate,
+          pitch: voice.pitch,
+        );
+        if (generation == revision && mounted) {
+          await engine.speak(context.l10n.ttsPreviewText);
+        }
+      } finally {
+        if (generation == revision) await stopPreview();
+      }
+    }
+
     final applied = await showAppSheet<bool>(
       context: context,
       builder: (_) => SpeechSettingsSheet(
         controller: widget.controller,
-        supportsPitch: speech.supportsPitch,
+        documentId: widget.documentId,
+        engines: _voiceEngines,
+        initial: _readingVoice,
+        onPreview: playPreview,
+        onStopPreview: stopPreview,
       ),
     );
-    if (applied != true || !mounted || !identical(speech, _tts)) return;
-    final settings = widget.controller.settings;
-    await speech.reconfigure(
-      voiceId: settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId,
-      rate: settings.ttsRate,
-      pitch: settings.ttsPitch,
-    );
+    dismissed = true;
+    await stopPreview();
+    if (!mounted || !_readingMode || !identical(speech, _tts)) return;
+    if (applied == true) {
+      _readingVoice = await widget.controller.loadReadingVoice(
+        widget.documentId,
+      );
+      if (!mounted || !_readingMode || !speech.canChangePlayback) return;
+      final voice = _effectiveVoice;
+      final chunk = speech.currentChunkIndex;
+      final passage = _speechPassage;
+      if (_engineKey != _voiceEngines.keyFor(voice) &&
+          chunk != null &&
+          passage != null) {
+        // Another backend can use different utterance limits. Rebuild from
+        // the current passage, while retaining the chapter title and end.
+        final section = passage.section;
+        await _startListening(
+          passage.document,
+          DocumentSection(
+            title: section.title,
+            level: section.level,
+            startChunk: chunk,
+            endChunk: section.endChunk,
+          ),
+          startPaused: !speech.isPlaying && !resumeAfterPreview,
+        );
+        return;
+      }
+      await speech.reconfigure(
+        voiceId: voice.systemVoice,
+        rate: voice.rate,
+        pitch: voice.pitch,
+      );
+    }
+    if (resumeAfterPreview && mounted && _readingMode) await speech.resume();
   }
 
   /// Playback controls, pinned to the bottom while something is being read.
@@ -2178,57 +2222,61 @@ class _EditorScreenState extends State<EditorScreen>
     ];
     final showListen = widget.controller.settings.ttsEnabled;
     final actionCount = 3 + extras.length + (showListen ? 1 : 0);
-    final overflow = compact && availableWidth < actionCount * 36 + 8;
-    return Padding(
-      padding: EdgeInsets.all(compact ? 4 : 5),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _readerButton(
-            compact,
-            l10n.backToLibrary,
-            Icons.arrow_back_rounded,
-            _close,
-          ),
-          _readerButton(
-            compact,
-            _findTooltip,
-            Icons.search_rounded,
-            _openFind,
-            emphasized: true,
-          ),
-          if (showListen)
-            _readerButton(
-              compact,
-              l10n.ttsListen,
-              Icons.headphones_rounded,
-              _openListenSheet,
-            ),
-          if (overflow)
-            _readerButton(
-              compact,
-              l10n.adjustments,
-              Icons.more_horiz_rounded,
-              () async {
-                final action = await showSheetChoices<VoidCallback>(
-                  context: context,
-                  title: l10n.adjustments,
-                  choices: extras,
-                );
-                if (mounted) action?.call();
-              },
-            )
-          else
-            for (final action in extras)
-              _readerButton(compact, action.label, action.icon!, action.value),
-          _readerButton(
-            compact,
-            l10n.exitReadingMode,
-            Icons.edit_rounded,
-            _exitReadingMode,
-          ),
-        ],
+    final gap = !compact
+        ? 8.0
+        : availableWidth < actionCount * 36 + 30
+        ? 2.0
+        : 5.0;
+    final overflow =
+        compact && availableWidth < actionCount * 36 + (actionCount - 2) * gap;
+    final right = <Widget>[
+      if (showListen)
+        _readerButton(
+          compact,
+          l10n.ttsListen,
+          Icons.headphones_rounded,
+          _openListenSheet,
+        ),
+      if (overflow)
+        _readerButton(
+          compact,
+          l10n.adjustments,
+          Icons.more_horiz_rounded,
+          () async {
+            final action = await showSheetChoices<VoidCallback>(
+              context: context,
+              title: l10n.adjustments,
+              choices: extras,
+            );
+            if (mounted) action?.call();
+          },
+        )
+      else
+        for (final action in extras)
+          _readerButton(compact, action.label, action.icon!, action.value),
+      _readerButton(
+        compact,
+        l10n.exitReadingMode,
+        Icons.edit_rounded,
+        _exitReadingMode,
       ),
+    ];
+    return Row(
+      children: [
+        _readerButton(
+          compact,
+          l10n.backToLibrary,
+          Icons.arrow_back_rounded,
+          _close,
+        ),
+        SizedBox(width: gap),
+        _readerButton(compact, _findTooltip, Icons.search_rounded, _openFind),
+        const Spacer(),
+        for (var i = 0; i < right.length; i++) ...[
+          if (i > 0) SizedBox(width: gap),
+          right[i],
+        ],
+      ],
     );
   }
 
@@ -2236,25 +2284,23 @@ class _EditorScreenState extends State<EditorScreen>
     bool compact,
     String tooltip,
     IconData icon,
-    VoidCallback onPressed, {
-    bool emphasized = false,
-  }) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    padding: EdgeInsets.zero,
-    visualDensity: VisualDensity.compact,
-    style: IconButton.styleFrom(
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      fixedSize: Size.square(compact ? 36 : 44),
-      backgroundColor: emphasized
-          ? Theme.of(context).colorScheme.secondaryContainer
-          : null,
-      foregroundColor: emphasized
-          ? Theme.of(context).colorScheme.onSecondaryContainer
-          : null,
+    VoidCallback onPressed,
+  ) => Material(
+    color: Colors.black.withValues(alpha: .32),
+    shape: const CircleBorder(),
+    child: IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      color: Colors.white,
+      padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        fixedSize: Size.square(compact ? 36 : 48),
+      ),
+      iconSize: compact ? 18 : 24,
+      icon: Icon(icon),
     ),
-    iconSize: compact ? 20 : 23,
-    icon: Icon(icon),
   );
 
   void _toggleMarkupSource() {

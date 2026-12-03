@@ -214,8 +214,9 @@ jobs:
           cp server/main.py "dist/sepia-${VERSION}-server.py"
           cp server/sepia.py "dist/sepia-${VERSION}-cli.py"
           tar -C server -czf "dist/sepia-${VERSION}-tts-server.tar.gz" \
-            main.py server_tts.py supertonic-model.json requirements-tts.txt \
-            vendor/supertonic.py vendor/SUPERTONIC-LICENSE.txt
+            main.py server_tts.py supertonic-model.json tiny-voca-model.json requirements-tts.txt \
+            vendor/supertonic.py vendor/SUPERTONIC-LICENSE.txt \
+            --exclude=__pycache__ vendor/tiny_voca_ptbr
           cd dist
           sha256sum sepia-*.apk "sepia-${VERSION}-web.tar.gz" "sepia-${VERSION}-linux-x64.tar.gz" "sepia-${VERSION}-server.py" "sepia-${VERSION}-cli.py" "sepia-${VERSION}-tts-server.tar.gz" > SHA256SUMS.txt
           ls -lh
