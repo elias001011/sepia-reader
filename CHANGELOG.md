@@ -2,6 +2,10 @@
 
 ## Não lançado
 
+## 2.6.5 — 2026-12-05
+
+- Restaura a interpretação Markdown de um asterisco isolado como item de lista vazio.
+
 ## 2.6.4 — 2026-12-05
 
 - A lupa da biblioteca abre e fecha a busca no mesmo lugar. O teclado perde o foco ao sair do campo, e a busca em andamento pode continuar filtrando a biblioteca.

@@ -39,7 +39,8 @@ void main() {
           (decoration.border! as Border).top.style == BorderStyle.solid &&
           (decoration.border! as Border).bottom.style == BorderStyle.none;
     });
-    expect(rules, findsNWidgets(3));
+    expect(rules, findsNWidgets(2));
+    expect(find.text('•'), findsOneWidget);
     for (final rule in rules.evaluate()) {
       expect(
         tester.getSize(find.byWidget(rule.widget)).width,
@@ -48,9 +49,9 @@ void main() {
     }
   });
 
-  test('only a standalone asterisk becomes a section rule', () {
-    expect(markdownChunkData('*', ''), '---');
-    expect(markdownChunkData('  *  ', ''), '---');
+  test('standalone asterisks preserve their Markdown meaning', () {
+    expect(markdownChunkData('*', ''), '*');
+    expect(markdownChunkData('  *  ', ''), '  *  ');
     expect(markdownChunkData('* item', ''), '* item');
     expect(markdownChunkData('~~~\n*\n~~~', ''), '~~~\n*\n~~~');
   });
