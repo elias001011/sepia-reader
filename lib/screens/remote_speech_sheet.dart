@@ -36,6 +36,7 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
   static const _manualVoiceChoice = 'sepia-manual-voice-id';
   String _provider = 'azure';
   bool _manualVoice = false;
+  bool _showAdvanced = false;
   bool _ready = false,
       _busy = false,
       _consent = false,
@@ -63,6 +64,14 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
       _model.text = config.model;
       _language.text = config.language;
       _url.text = config.serverUrl;
+      if (_url.text.trim().isEmpty && widget.syncUrl.trim().isNotEmpty) {
+        _url.text = widget.syncUrl.trim();
+      }
+      if (_provider == 'sepia' &&
+          _key.text.trim().isEmpty &&
+          widget.syncToken.isNotEmpty) {
+        _key.text = widget.syncToken;
+      }
       setState(() {
         _ready = true;
         _consent = config.consent;
@@ -319,169 +328,185 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
     ),
   );
   @override
-  Widget build(BuildContext context) => SheetScaffold(
-    title: context.l10n.remoteTitle,
-    description: context.l10n.remotePrivacy,
-    footer: FilledButton(
-      onPressed: _ready && !_busy ? _save : null,
-      child: Text(context.l10n.apply),
-    ),
-    children: [
-      if (!_ready && _error == null)
-        const Center(child: CircularProgressIndicator()),
-      if (_ready) ...[
-        SheetChoiceField<String>(
-          label: context.l10n.remoteProvider,
-          value: _provider,
-          enabled: !_busy,
-          choices: [
-            const SheetChoice(value: 'azure', label: 'Azure Speech'),
-            const SheetChoice(value: 'elevenlabs', label: 'ElevenLabs'),
-            SheetChoice(value: 'sepia', label: context.l10n.remoteSepiaServer),
-          ],
-          onChanged: (value) => setState(() {
-            _provider = value;
-            _consent = false;
-            _key.clear();
-            _voices = [];
-            _manualVoice = false;
-            _voice.text = value == 'azure'
-                ? 'pt-BR-AntonioNeural'
-                : value == 'sepia'
-                ? 'M2'
-                : '';
-          }),
-        ),
-        const SizedBox(height: 12),
-        if (_provider == 'azure') _field(_region, context.l10n.remoteRegion),
-        if (_provider == 'sepia')
-          _field(
-            _url,
-            context.l10n.remoteServerUrl,
-            hint: context.l10n.remoteServerUrlHint,
-          ),
-        _field(
-          _key,
-          _provider == 'sepia'
-              ? context.l10n.remoteServerToken
-              : context.l10n.remoteApiKey,
-          hint: _provider == 'sepia'
-              ? context.l10n.remoteServerTokenHint
-              : null,
-          secret: true,
-        ),
-        if (_provider == 'sepia')
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _manageServer,
-              icon: const Icon(Icons.cloud_download_outlined),
-              label: Text(context.l10n.serverVoiceModels),
-            ),
-          ),
-        _chooseVoiceField(context),
-        if (_manualVoice) _field(_voice, context.l10n.remoteVoiceId),
-        if (_provider == 'elevenlabs') _field(_model, context.l10n.remoteModel),
-        _field(
-          _language,
-          context.l10n.language,
-          hint: _provider == 'elevenlabs'
-              ? context.l10n.remoteElevenLanguageHint
-              : null,
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          value: _consent,
-          onChanged: _busy
-              ? null
-              : (value) {
-                  setState(() => _consent = value ?? false);
-                  if (_provider != 'azure' && _canListVoices) {
-                    unawaited(_listVoices());
-                  }
-                },
-          title: Text(context.l10n.remoteConsent),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          value: _prefetch,
-          onChanged: _busy
-              ? null
-              : (value) => setState(() => _prefetch = value),
-          title: Text(context.l10n.remotePrefetch),
-          subtitle: Text(context.l10n.remotePrefetchHint),
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: !_busy && _consent ? _listVoices : null,
-              icon: const Icon(Icons.refresh),
-              label: Text(
-                _voices.isEmpty
-                    ? context.l10n.remoteLoadVoices
-                    : context.l10n.remoteRefreshVoices,
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: !_busy && _consent ? _listen : null,
-              icon: const Icon(Icons.volume_up),
-              label: Text(context.l10n.ttsPreview),
-            ),
-            if (_busy && _preview != null)
-              TextButton(
-                onPressed: () => _preview?.stop(),
-                child: Text(context.l10n.ttsStop),
-              ),
-          ],
-        ),
-        if (_provider == 'sepia')
-          TextButton(
-            onPressed: !_busy && _consent ? _enableServer : null,
-            child: Text(context.l10n.remoteEnableServer),
-          ),
-        if (_busy)
-          const Padding(
-            padding: EdgeInsets.all(12),
-            child: LinearProgressIndicator(),
-          ),
-        const SizedBox(height: 12),
-        Text(
-          kIsWeb
-              ? context.l10n.remoteSessionOnly
-              : context.l10n.remoteSecureStorage,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        TextButton(
-          onPressed: () => launchUrl(
-            Uri.parse(switch (_provider) {
-              'azure' => 'https://azure.microsoft.com/pricing/details/speech/',
-              'elevenlabs' => 'https://elevenlabs.io/pricing/api',
-              _ => 'https://github.com/elias001011/sepia-reader/blob/main/docs/TTS-REMOTO.md',
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return SheetScaffold(
+      title: l10n.remoteTitle,
+      description: l10n.remotePrivacy,
+      footer: FilledButton(
+        onPressed: _ready && !_busy ? _save : null,
+        child: Text(l10n.apply),
+      ),
+      children: [
+        if (!_ready && _error == null)
+          const Center(child: CircularProgressIndicator()),
+        if (_ready) ...[
+          Text(l10n.remoteWhere, style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          SheetChoiceField<String>(
+            label: l10n.remoteProvider,
+            value: _provider,
+            enabled: !_busy,
+            choices: [
+              SheetChoice(value: 'sepia', label: l10n.remoteSepiaServer),
+              const SheetChoice(value: 'azure', label: 'Azure Speech'),
+              const SheetChoice(value: 'elevenlabs', label: 'ElevenLabs'),
+            ],
+            onChanged: (value) => setState(() {
+              _provider = value;
+              _consent = false;
+              _voices = [];
+              _manualVoice = false;
+              _showAdvanced = false;
+              if (value == 'sepia') {
+                if (_url.text.trim().isEmpty) _url.text = widget.syncUrl.trim();
+                if (_key.text.trim().isEmpty) _key.text = widget.syncToken;
+                if (_voice.text.isEmpty) _voice.text = 'M2';
+              } else {
+                _key.clear();
+                _voice.text = value == 'azure' ? 'pt-BR-AntonioNeural' : '';
+              }
             }),
           ),
-          child: Text(
+          const SizedBox(height: 8),
+          Text(
             _provider == 'sepia'
-                ? context.l10n.remoteSetupGuide
-                : context.l10n.remotePricing,
+                ? l10n.remoteSepiaPlain
+                : l10n.remoteCloudPlain,
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-        ),
-        TextButton(
-          onPressed: !_busy ? _forget : null,
-          child: Text(context.l10n.remoteForget),
-        ),
+          const SizedBox(height: 12),
+          if (_provider == 'sepia') ...[
+            _field(_url, l10n.remoteServerUrl, hint: l10n.remoteServerUrlHint),
+            _field(
+              _key,
+              l10n.remoteServerToken,
+              hint: l10n.remoteServerTokenHint,
+              secret: true,
+            ),
+          ] else ...[
+            if (_provider == 'azure') _field(_region, l10n.remoteRegion),
+            _field(_key, l10n.remoteApiKey, secret: true),
+          ],
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _consent,
+            onChanged: _busy
+                ? null
+                : (value) => setState(() => _consent = value ?? false),
+            title: Text(l10n.remoteConsent),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: !_busy && _consent ? _listVoices : null,
+                icon: const Icon(Icons.link_rounded),
+                label: Text(
+                  _voices.isEmpty
+                      ? l10n.remoteLoadVoices
+                      : l10n.remoteRefreshVoices,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: !_busy && _consent ? _listen : null,
+                icon: const Icon(Icons.volume_up_rounded),
+                label: Text(l10n.ttsPreview),
+              ),
+            ],
+          ),
+          if (_voices.isNotEmpty || _voice.text.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _chooseVoiceField(context),
+          ],
+          if (_provider == 'sepia') ...[
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: _busy ? null : _manageServer,
+              icon: const Icon(Icons.download_rounded),
+              label: Text(l10n.remoteInstallPortuguese),
+            ),
+            Text(
+              l10n.remoteInstallPortugueseHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() => _showAdvanced = !_showAdvanced),
+              child: Text(l10n.remoteAdvanced),
+            ),
+          ),
+          if (_showAdvanced) ...[
+            if (_manualVoice) _field(_voice, l10n.remoteVoiceId),
+            if (_provider == 'elevenlabs') _field(_model, l10n.remoteModel),
+            _field(
+              _language,
+              l10n.language,
+              hint: _provider == 'elevenlabs'
+                  ? l10n.remoteElevenLanguageHint
+                  : null,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _prefetch,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _prefetch = value),
+              title: Text(l10n.remotePrefetch),
+              subtitle: Text(l10n.remotePrefetchHint),
+            ),
+            if (_provider == 'sepia')
+              TextButton(
+                onPressed: !_busy && _consent ? _enableServer : null,
+                child: Text(l10n.remoteEnableServer),
+              ),
+            TextButton(
+              onPressed: () => launchUrl(
+                Uri.parse(switch (_provider) {
+                  'azure' =>
+                    'https://azure.microsoft.com/pricing/details/speech/',
+                  'elevenlabs' => 'https://elevenlabs.io/pricing/api',
+                  _ => 'https://github.com/elias001011/sepia-reader/blob/main/docs/TTS-REMOTO.md',
+                }),
+              ),
+              child: Text(
+                _provider == 'sepia'
+                    ? l10n.remoteSetupGuide
+                    : l10n.remotePricing,
+              ),
+            ),
+          ],
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: LinearProgressIndicator(),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            kIsWeb ? l10n.remoteSessionOnly : l10n.remoteSecureStorage,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          TextButton(
+            onPressed: !_busy ? _forget : null,
+            child: Text(l10n.remoteForget),
+          ),
+        ],
+        if (!_ready && _error != null)
+          TextButton(onPressed: _forget, child: Text(l10n.remoteForget)),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
       ],
-      if (!_ready && _error != null)
-        TextButton(onPressed: _forget, child: Text(context.l10n.remoteForget)),
-      if (_error != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        ),
-    ],
-  );
+    );
+  }
 }

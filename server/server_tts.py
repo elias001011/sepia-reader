@@ -172,8 +172,11 @@ def synthesize(directory, payload, *, model=None):
     try:
         import numpy as np
         rate, utterances = _utterances(directory, model, text, voice, language, speed)
-        parts = [np.zeros(int(rate * .16), dtype=np.float32)]
-        silence = np.zeros(int(rate * .24), dtype=np.float32)
+        # A short tail only. Some vocoders still have speech in the last
+        # frame after the duration estimate; this is not a pause between
+        # sentences. The client starts the next piece when playback ends.
+        tail = np.zeros(int(rate * .04), dtype=np.float32)
+        parts = []
         total = 0
         for audio in utterances:
             if not audio.size or not np.isfinite(audio).all():
@@ -181,7 +184,7 @@ def synthesize(directory, payload, *, model=None):
             total += audio.size
             if total > rate * 120:
                 raise TtsError('audio-too-long', 413)
-            parts.extend([audio, silence])
+            parts.extend([audio, tail])
         if not total:
             raise TtsError('empty-audio', 422)
         audio = np.concatenate(parts)

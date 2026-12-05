@@ -1197,11 +1197,32 @@ class AppLocalizationsPt extends AppLocalizations {
   String get ttsRecommended => 'Recomendada';
 
   @override
-  String get remoteTitle => 'TTS remoto';
+  String get remoteTitle => 'Voz fora do aparelho';
 
   @override
   String get remotePrivacy =>
-      'Envia os trechos de leitura ao provedor ou servidor escolhido. Pode consumir cota ou gerar cobrança na sua conta.';
+      'O texto lido sai deste aparelho. No servidor Sépia ele fica com você; numa conta de nuvem pode gerar custo.';
+
+  @override
+  String get remoteWhere => 'Onde a voz é gerada';
+
+  @override
+  String get remoteSepiaPlain =>
+      'Usa o servidor Sépia que você já sincroniza. Endereço e token vêm preenchidos quando existem.';
+
+  @override
+  String get remoteCloudPlain =>
+      'A leitura é enviada para a conta abaixo. Confira o plano antes de ouvir um livro inteiro.';
+
+  @override
+  String get remoteInstallPortuguese => 'Instalar vozes em português';
+
+  @override
+  String get remoteInstallPortugueseHint =>
+      'Baixa um modelo leve no servidor, cerca de 21 MB, e passa a usá-lo.';
+
+  @override
+  String get remoteAdvanced => 'Mais opções';
 
   @override
   String get remoteProvider => 'Provedor';
@@ -1260,11 +1281,11 @@ class AppLocalizationsPt extends AppLocalizations {
       'Conecte para carregar as vozes desse provedor.';
 
   @override
-  String get serverVoiceModels => 'Modelos de voz no servidor';
+  String get serverVoiceModels => 'Vozes no servidor';
 
   @override
   String get serverVoiceModelsHint =>
-      'Baixe um modelo e selecione Usar modelo. O áudio é gerado no servidor.';
+      'Escolha uma voz. Se ela ainda não estiver no servidor, o Sépia baixa e ativa.';
 
   @override
   String get serverVoiceModelsError =>

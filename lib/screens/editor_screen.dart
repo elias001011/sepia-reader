@@ -21,7 +21,6 @@ import '../services/document_sections.dart';
 import '../services/html_preview.dart';
 import '../services/tts/reading_voice_engines.dart';
 import '../services/tts/remote_speech_client.dart';
-import '../services/tts/tts_engine.dart';
 import '../services/tts/tts_playback.dart';
 import '../state/app_controller.dart';
 import '../widgets/document_search_bar.dart';
@@ -34,7 +33,7 @@ import 'bookmarks_sheet.dart';
 import 'chapter_navigation_sheet.dart';
 import 'listen_sheet.dart';
 import 'reader_settings_sheet.dart';
-import 'speech_settings_sheet.dart';
+import 'settings_sheet.dart';
 
 String _joinEditorSections(List<String> parts) => parts.join();
 
@@ -197,7 +196,6 @@ class _EditorScreenState extends State<EditorScreen>
     settings: () => widget.controller.settings,
     remoteStore: widget.controller.remoteSpeech,
   );
-  ReadingVoice? _readingVoice;
   String? _requestedReaderFont;
   ({LibraryDocument document, DocumentSection section})? _speechPassage;
 
@@ -624,7 +622,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   ReadingVoice get _effectiveVoice =>
-      _readingVoice ?? ReadingVoice.fromGlobal(widget.controller.settings);
+      ReadingVoice.fromGlobal(widget.controller.settings);
 
   Future<void> _ensureEngine(ReadingVoice voice) async {
     final wanted = _voiceEngines.keyFor(voice);
@@ -724,10 +722,6 @@ class _EditorScreenState extends State<EditorScreen>
     // after this returns, are the listener's to surface.
     _listenStartingFor = session;
     try {
-      _readingVoice = await widget.controller.loadReadingVoice(
-        widget.documentId,
-      );
-      if (!mounted || !identical(_readerSourceSnapshot, session)) return;
       final voice = _effectiveVoice;
       await _ensureEngine(voice);
       if (!mounted || !identical(_readerSourceSnapshot, session)) return;
@@ -1235,7 +1229,11 @@ class _EditorScreenState extends State<EditorScreen>
           _openBookmarksSheet,
       const SingleActivator(LogicalKeyboardKey.f4, includeRepeats: false):
           _showReaderControls,
+      primaryShortcut(LogicalKeyboardKey.keyL): _openListenSheet,
+      primaryShortcut(LogicalKeyboardKey.comma): _openSpeechSettings,
     },
+    if (!_readingMode)
+      primaryShortcut(LogicalKeyboardKey.comma): _openReaderSettings,
     primaryShortcut(LogicalKeyboardKey.enter): _readingMode
         ? _exitReadingMode
         : _enterReadingMode,
@@ -2007,104 +2005,51 @@ class _EditorScreenState extends State<EditorScreen>
     ),
   );
 
+  /// Opens the same voice section used in Configurações. Playback keeps
+  /// using those global settings; there is no separate reader layout.
   Future<void> _openSpeechSettings() async {
     final speech = _tts;
     if (speech == null || !speech.canChangePlayback) return;
-    var resumeAfterPreview = false;
-    var dismissed = false;
-    var revision = 0;
-    TtsEngine? preview;
-    Future<void> previewStopped = Future.value();
-
-    Future<void> stopPreview() {
-      revision++;
-      final engine = preview;
-      preview = null;
-      if (engine != null) {
-        previewStopped = previewStopped
-            .then((_) => engine.release())
-            .catchError((Object error) {
-              debugPrint(
-                'sepia: could not release reader voice preview: $error',
-              );
-            });
-      }
-      return previewStopped;
-    }
-
-    Future<void> playPreview(ReadingVoice voice) async {
-      final generation = ++revision;
-      await previewStopped;
-      if (dismissed || generation != revision) return;
-      if (speech.isPlaying) {
-        resumeAfterPreview = true;
-        await speech.pause();
-      }
-      if (dismissed || generation != revision) return;
-      final engine = preview = _voiceEngines.build(voice);
-      try {
-        await engine.prepare();
-        if (generation != revision) return;
-        await engine.configure(
-          voiceId: voice.systemVoice,
-          rate: voice.rate,
-          pitch: voice.pitch,
-        );
-        if (generation == revision && mounted) {
-          await engine.speak(context.l10n.ttsPreviewText);
-        }
-      } finally {
-        if (generation == revision) await stopPreview();
-      }
-    }
-
-    final applied = await showAppSheet<bool>(
+    final wasPlaying = speech.isPlaying;
+    if (wasPlaying) await speech.pause();
+    if (!mounted) return;
+    final before = widget.controller.settings;
+    await showAppSheet<void>(
       context: context,
-      builder: (_) => SpeechSettingsSheet(
-        controller: widget.controller,
-        documentId: widget.documentId,
-        engines: _voiceEngines,
-        initial: _readingVoice,
-        onPreview: playPreview,
-        onStopPreview: stopPreview,
-      ),
+      enableDrag: false,
+      builder: (_) =>
+          SettingsSheet(controller: widget.controller, focusSpeech: true),
     );
-    dismissed = true;
-    await stopPreview();
     if (!mounted || !_readingMode || !identical(speech, _tts)) return;
-    if (applied == true) {
-      _readingVoice = await widget.controller.loadReadingVoice(
-        widget.documentId,
-      );
-      if (!mounted || !_readingMode || !speech.canChangePlayback) return;
-      final voice = _effectiveVoice;
-      final chunk = speech.currentChunkIndex;
-      final passage = _speechPassage;
-      if (_engineKey != _voiceEngines.keyFor(voice) &&
-          chunk != null &&
-          passage != null) {
-        // Another backend can use different utterance limits. Rebuild from
-        // the current passage, while retaining the chapter title and end.
-        final section = passage.section;
-        await _startListening(
-          passage.document,
-          DocumentSection(
-            title: section.title,
-            level: section.level,
-            startChunk: chunk,
-            endChunk: section.endChunk,
-          ),
-          startPaused: !speech.isPlaying && !resumeAfterPreview,
-        );
-        return;
-      }
-      await speech.reconfigure(
-        voiceId: voice.systemVoice,
-        rate: voice.rate,
-        pitch: voice.pitch,
-      );
+    final after = widget.controller.settings;
+    final changed =
+        before.ttsEnabled != after.ttsEnabled ||
+        before.ttsEngine != after.ttsEngine ||
+        before.ttsVoiceId != after.ttsVoiceId ||
+        before.ttsNeuralVoiceId != after.ttsNeuralVoiceId ||
+        before.ttsRate != after.ttsRate ||
+        before.ttsPitch != after.ttsPitch ||
+        after.ttsEngine == 'remote';
+    final chunk = speech.currentChunkIndex;
+    final passage = _speechPassage;
+    if (!changed ||
+        chunk == null ||
+        passage == null ||
+        !speech.canChangePlayback) {
+      if (wasPlaying && speech.canChangePlayback) await speech.resume();
+      return;
     }
-    if (resumeAfterPreview && mounted && _readingMode) await speech.resume();
+    final section = passage.section;
+    await _startListening(
+      passage.document,
+      DocumentSection(
+        title: section.title,
+        level: section.level,
+        startChunk: chunk,
+        endChunk: section.endChunk,
+      ),
+      startPaused: !wasPlaying,
+    );
   }
 
   /// Playback controls, pinned to the bottom while something is being read.
@@ -2262,13 +2207,17 @@ class _EditorScreenState extends State<EditorScreen>
     ];
     final showListen = widget.controller.settings.ttsEnabled;
     final actionCount = 3 + extras.length + (showListen ? 1 : 0);
+    // Budget stays above the drawn 36 px so a compact bar groups actions
+    // before they overflow. The icons themselves stay at the 2.6 size.
+    const buttonBudget = 40.0;
     final gap = !compact
         ? 8.0
-        : availableWidth < actionCount * 40 + 30
+        : availableWidth < actionCount * buttonBudget + 30
         ? 2.0
         : 5.0;
     final overflow =
-        compact && availableWidth < actionCount * 40 + (actionCount - 2) * gap;
+        compact &&
+        availableWidth < actionCount * buttonBudget + (actionCount - 2) * gap;
     final right = <Widget>[
       if (showListen)
         _readerButton(
@@ -2333,16 +2282,16 @@ class _EditorScreenState extends State<EditorScreen>
       onPressed: onPressed,
       color: Colors.white,
       constraints: BoxConstraints.tightFor(
-        width: compact ? 40 : 48,
-        height: compact ? 40 : 48,
+        width: compact ? 36 : 48,
+        height: compact ? 36 : 48,
       ),
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        fixedSize: Size.square(compact ? 40 : 48),
+        fixedSize: Size.square(compact ? 36 : 48),
       ),
-      iconSize: compact ? 22 : 24,
+      iconSize: compact ? 18 : 24,
       icon: Icon(icon),
     ),
   );

@@ -540,6 +540,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         primaryShortcut(LogicalKeyboardKey.keyF): _openSearch,
         primaryShortcut(LogicalKeyboardKey.keyN): _createDocument,
         primaryShortcut(LogicalKeyboardKey.keyO): _importFiles,
+        primaryShortcut(LogicalKeyboardKey.comma): _openSettings,
       },
       const SingleActivator(LogicalKeyboardKey.escape): () {
         if (_selecting) {
@@ -656,8 +657,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final grid = widget.controller.settings.libraryLayout == 'grid';
     final scheme = Theme.of(context).colorScheme;
     final trailing = _selecting
-        ? _EntrySelectionIndicator(selected: selected)
+        ? const SizedBox(width: 48, height: 48)
         : _EntryMenu(actions: actions);
+    final leading = Icon(
+      selected && _selecting ? Icons.check_circle : icon,
+      color: selected && _selecting ? scheme.primary : iconColor,
+    );
     return Card(
       clipBehavior: Clip.antiAlias,
       color: selected ? scheme.secondaryContainer : null,
@@ -672,13 +677,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Icon(icon, color: iconColor),
-                        const Spacer(),
-                        trailing,
-                      ],
-                    ),
+                    Row(children: [leading, const Spacer(), trailing]),
                     Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
                     Text(
                       subtitle,
@@ -690,7 +689,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 )
               : Row(
                   children: [
-                    Icon(icon, color: iconColor),
+                    leading,
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -922,6 +921,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ? _headerHeight
       : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
 
+  Widget _barIconButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onPressed,
+  }) => IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    icon: Icon(icon),
+    visualDensity: VisualDensity.compact,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+    style: IconButton.styleFrom(
+      fixedSize: const Size.square(40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
+    ),
+  );
+
   Widget _topBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final l10n = context.l10n;
@@ -957,52 +974,46 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ],
         if (_searchOpen) ...[
-          SizedBox(width: wide ? 18 : 8),
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 520),
-                child: _searchField(context, compact: !wide),
-              ),
-            ),
-          ),
+          const SizedBox(width: 8),
+          Expanded(child: _searchField(context, compact: !wide)),
         ] else
           const Spacer(),
         TextFieldTapRegion(
           groupId: _searchFocus,
-          child: IconButton(
-            tooltip: _searchOpen
-                ? MaterialLocalizations.of(context).closeButtonLabel
-                : l10n.searchHint,
-            isSelected: _searchOpen,
-            onPressed: _searchOpen ? _clearSearch : _openSearch,
-            icon: const Icon(Icons.search_rounded),
-            selectedIcon: const Icon(Icons.close_rounded),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _barIconButton(
+                tooltip: _searchOpen
+                    ? MaterialLocalizations.of(context).closeButtonLabel
+                    : l10n.searchHint,
+                icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
+                onPressed: _searchOpen ? _clearSearch : _openSearch,
+              ),
+              _barIconButton(
+                tooltip: l10n.appearance,
+                icon: Icons.settings_rounded,
+                onPressed: _openSettings,
+              ),
+              if (wide) ...[
+                const SizedBox(width: 4),
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      _showLibraryActions(group: _LibraryActionGroup.import),
+                  icon: const Icon(Icons.upload_file_rounded),
+                  label: Text(l10n.importLabel),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: () =>
+                      _showLibraryActions(group: _LibraryActionGroup.create),
+                  icon: const Icon(Icons.add_rounded),
+                  label: Text(l10n.newLabel),
+                ),
+              ],
+            ],
           ),
         ),
-        const SizedBox(width: 4),
-        IconButton(
-          tooltip: l10n.appearance,
-          onPressed: _openSettings,
-          icon: const Icon(Icons.settings_rounded),
-        ),
-        if (wide) ...[
-          const SizedBox(width: 4),
-          OutlinedButton.icon(
-            onPressed: () =>
-                _showLibraryActions(group: _LibraryActionGroup.import),
-            icon: const Icon(Icons.upload_file_rounded),
-            label: Text(l10n.importLabel),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            onPressed: () =>
-                _showLibraryActions(group: _LibraryActionGroup.create),
-            icon: const Icon(Icons.add_rounded),
-            label: Text(l10n.newLabel),
-          ),
-        ],
       ],
     );
   }
@@ -1948,27 +1959,6 @@ class _EntryHitTarget extends StatelessWidget {
   }
 }
 
-class _EntrySelectionIndicator extends StatelessWidget {
-  const _EntrySelectionIndicator({required this.selected});
-
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    // Keep the menu's footprint. The card itself handles selection.
-    return ExcludeSemantics(
-      child: IconButton(
-        onPressed: null,
-        icon: Icon(
-          selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-          color: selected ? scheme.primary : scheme.outline,
-        ),
-      ),
-    );
-  }
-}
-
 class _FolderCard extends StatelessWidget {
   const _FolderCard({
     required this.folder,
@@ -2163,7 +2153,16 @@ class _DocumentCard extends StatelessWidget {
                   ),
                   const Spacer(),
                   if (selecting)
-                    _EntrySelectionIndicator(selected: selected)
+                    SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        selected
+                            ? Icons.check_circle_rounded
+                            : Icons.circle_outlined,
+                        color: selected ? scheme.primary : scheme.outline,
+                      ),
+                    )
                   else ...[
                     IconButton(
                       tooltip: document.isFavorite

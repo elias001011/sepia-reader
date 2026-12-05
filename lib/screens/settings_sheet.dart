@@ -22,8 +22,16 @@ import 'cli_access_switch.dart';
 import 'remote_speech_sheet.dart';
 
 class SettingsSheet extends StatefulWidget {
-  const SettingsSheet({super.key, required this.controller});
+  const SettingsSheet({
+    super.key,
+    required this.controller,
+    this.focusSpeech = false,
+  });
   final AppController controller;
+
+  /// Scrolls the voice section into view. Used by the reader, which has no
+  /// voice layout of its own.
+  final bool focusSpeech;
 
   @override
   State<SettingsSheet> createState() => _SettingsSheetState();
@@ -56,6 +64,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   /// the latest" before asking anyone asserts something nobody verified —
   /// and it said it even with the check switched off.
   bool _checkedUpdate = false;
+  final _speechKey = GlobalKey();
 
   @override
   void initState() {
@@ -65,6 +74,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
     unawaited(_loadLastSync());
     unawaited(_loadVersion());
     unawaited(widget.controller.voiceDownloads.refreshInstalled());
+    if (widget.focusSpeech) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _speechKey.currentContext;
+        if (target == null) return;
+        Scrollable.ensureVisible(
+          target,
+          alignment: 0.05,
+          duration: const Duration(milliseconds: 250),
+        );
+      });
+    }
   }
 
   @override
@@ -355,7 +375,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 setState(() => _draft = _draft.copyWith(keepScreenOn: value)),
           ),
           const Divider(height: 32),
-          _sectionTitle(context, context.l10n.ttsSection),
+          KeyedSubtree(
+            key: _speechKey,
+            child: _sectionTitle(context, context.l10n.ttsSection),
+          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(context.l10n.ttsEnable),
@@ -698,17 +721,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   Widget _neuralVoiceRow(BuildContext context) {
     final resolved = resolveVoice(_draft.ttsNeuralVoiceId);
-    return Row(
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Expanded(
-          child: Text(
-            resolved == null
-                ? context.l10n.ttsNoNeuralVoice
-                : '${resolved.voice.languageLabel} · ${resolved.pack.isSupertonic ? '${resolved.pack.label} · ' : ''}${resolved.voice.label}',
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+        Text(
+          resolved == null
+              ? context.l10n.ttsNoNeuralVoice
+              : '${resolved.voice.languageLabel} · ${resolved.pack.isSupertonic ? '${resolved.pack.label} · ' : ''}${resolved.voice.label}',
+          style: Theme.of(context).textTheme.bodyMedium,
         ),
-        const SizedBox(width: 12),
         FilledButton.tonalIcon(
           onPressed: _openVoiceDownloads,
           icon: const Icon(Icons.download_rounded),
@@ -781,9 +804,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
           const SizedBox(width: 12),
-          Text(
-            context.l10n.ttsLoadingVoices,
-            style: Theme.of(context).textTheme.bodySmall,
+          Expanded(
+            child: Text(
+              context.l10n.ttsLoadingVoices,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
         ],
       );

@@ -75,10 +75,11 @@ class RemoteTtsEngine extends TtsEngine {
   bool get preserveSpeechPunctuation => true;
   @override
   int get utteranceLimit => 600;
+
+  /// Playback resolves on the player completion event. A fixed gap after
+  /// that started the next sentence late instead of when the audio ended.
   @override
-  Duration get utteranceGap => _config?.provider == 'sepia'
-      ? Duration.zero
-      : const Duration(milliseconds: 140);
+  Duration get utteranceGap => Duration.zero;
   @override
   Future<bool> isAvailable() async => true;
 

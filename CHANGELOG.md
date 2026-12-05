@@ -2,6 +2,15 @@
 
 ## Não lançado
 
+## 2.7.0 — 2026-12-05
+
+- Mantém a barra da biblioteca com o livro na cor de destaque e a busca integrada. A lupa e Configurações ficam no mesmo grupo, sem o vão entre os botões.
+- Conserva a busca no documento, os atalhos de teclado e o cartão de boas-vindas. No desktop, Ctrl+, abre as configurações; na leitura, Ctrl+L começa a ouvir e Ctrl+, abre a voz.
+- O botão de voz no leitor abre as configurações reais do aplicativo, na seção de voz, em vez de um painel separado.
+- A fala seguinte só começa quando a reprodução atual terminou. A pausa longa entre trechos sai; no servidor fica só uma margem curta para o áudio não ser cortado.
+- A voz fora do aparelho fica em linguagem comum, com instalação direta das vozes em português no servidor Sépia.
+- Os ícones do modo leitura voltam ao tamanho da 2.6.0. A marca de seleção volta para o ícone do item, sem deslocar o título.
+
 ## 2.6.5 — 2026-12-05
 
 - Restaura a interpretação Markdown de um asterisco isolado como item de lista vazio.
