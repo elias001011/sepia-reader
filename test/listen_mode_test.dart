@@ -107,22 +107,10 @@ void main() {
     final spokenBefore = calls.where((call) => call.method == 'speak').length;
     await tester.tap(find.byTooltip('Ajustes da fala'));
     await tester.pumpAndSettle();
-    final rateLabel = find.text('Velocidade');
-    await tester.ensureVisible(rateLabel);
-    await tester.pumpAndSettle();
-    final slider = tester.widget<Slider>(
-      find
-          .descendant(
-            of: find
-                .ancestor(of: rateLabel, matching: find.byType(Column))
-                .first,
-            matching: find.byType(Slider),
-          )
-          .first,
-    );
+    final slider = tester.widget<Slider>(find.byType(Slider).first);
     slider.onChanged!(1.5);
     await tester.pump();
-    await tester.tap(find.text('Salvar'));
+    await tester.tap(find.text('Aplicar'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Continuar'), findsOneWidget);
     expect(calls.where((call) => call.method == 'speak').length, spokenBefore);

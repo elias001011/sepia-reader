@@ -33,7 +33,7 @@ import 'bookmarks_sheet.dart';
 import 'chapter_navigation_sheet.dart';
 import 'listen_sheet.dart';
 import 'reader_settings_sheet.dart';
-import 'settings_sheet.dart';
+import 'speech_settings_sheet.dart';
 
 String _joinEditorSections(List<String> parts) => parts.join();
 
@@ -2005,50 +2005,27 @@ class _EditorScreenState extends State<EditorScreen>
     ),
   );
 
-  /// Opens the same voice section used in Configurações. Playback keeps
-  /// using those global settings; there is no separate reader layout.
+  /// Speed and pitch of the reading in progress. The voice itself is
+  /// chosen in the app settings, as in 2.6.
   Future<void> _openSpeechSettings() async {
     final speech = _tts;
     if (speech == null || !speech.canChangePlayback) return;
-    final wasPlaying = speech.isPlaying;
-    if (wasPlaying) await speech.pause();
-    if (!mounted) return;
-    final before = widget.controller.settings;
-    await showAppSheet<void>(
+    final applied = await showAppSheet<bool>(
       context: context,
-      enableDrag: false,
-      builder: (_) =>
-          SettingsSheet(controller: widget.controller, focusSpeech: true),
-    );
-    if (!mounted || !_readingMode || !identical(speech, _tts)) return;
-    final after = widget.controller.settings;
-    final changed =
-        before.ttsEnabled != after.ttsEnabled ||
-        before.ttsEngine != after.ttsEngine ||
-        before.ttsVoiceId != after.ttsVoiceId ||
-        before.ttsNeuralVoiceId != after.ttsNeuralVoiceId ||
-        before.ttsRate != after.ttsRate ||
-        before.ttsPitch != after.ttsPitch ||
-        after.ttsEngine == 'remote';
-    final chunk = speech.currentChunkIndex;
-    final passage = _speechPassage;
-    if (!changed ||
-        chunk == null ||
-        passage == null ||
-        !speech.canChangePlayback) {
-      if (wasPlaying && speech.canChangePlayback) await speech.resume();
-      return;
-    }
-    final section = passage.section;
-    await _startListening(
-      passage.document,
-      DocumentSection(
-        title: section.title,
-        level: section.level,
-        startChunk: chunk,
-        endChunk: section.endChunk,
+      builder: (_) => SpeechSettingsSheet(
+        controller: widget.controller,
+        supportsPitch: speech.supportsPitch,
       ),
-      startPaused: !wasPlaying,
+    );
+    if (applied != true || !mounted || !identical(speech, _tts)) return;
+    final settings = widget.controller.settings;
+    final voice = _effectiveVoice;
+    await speech.reconfigure(
+      voiceId:
+          voice.systemVoice ??
+          (settings.ttsVoiceId.isEmpty ? null : settings.ttsVoiceId),
+      rate: settings.ttsRate,
+      pitch: settings.ttsPitch,
     );
   }
 

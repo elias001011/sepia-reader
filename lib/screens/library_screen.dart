@@ -921,21 +921,34 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ? _headerHeight
       : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
 
+  static const _barButtonSize = 40.0;
+
   Widget _barIconButton({
     required String tooltip,
     required IconData icon,
     required VoidCallback onPressed,
-  }) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    icon: Icon(icon),
-    visualDensity: VisualDensity.compact,
-    padding: EdgeInsets.zero,
-    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-    style: IconButton.styleFrom(
-      fixedSize: const Size.square(40),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  }) => SizedBox.square(
+    dimension: _barButtonSize,
+    child: IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon, size: 22),
       padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.standard,
+      alignment: Alignment.center,
+      constraints: const BoxConstraints.tightFor(
+        width: _barButtonSize,
+        height: _barButtonSize,
+      ),
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(_barButtonSize),
+        minimumSize: const Size.square(_barButtonSize),
+        maximumSize: const Size.square(_barButtonSize),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.standard,
+        alignment: Alignment.center,
+      ),
     ),
   );
 

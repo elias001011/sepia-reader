@@ -2,6 +2,8 @@
 
 ## Não lançado
 
+- No modo leitura, o botão de ajustes da fala volta a abrir só velocidade e tom, como na 2.6.
+
 ## 2.7.0 — 2026-12-05
 
 - Mantém a barra da biblioteca com o livro na cor de destaque e a busca integrada. A lupa e Configurações ficam no mesmo grupo, sem o vão entre os botões.
