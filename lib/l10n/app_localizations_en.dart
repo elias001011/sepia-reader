@@ -1195,11 +1195,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ttsRecommended => 'Recommended';
 
   @override
-  String get remoteTitle => 'Remote speech';
+  String get remoteTitle => 'Voice outside this device';
 
   @override
   String get remotePrivacy =>
-      'Sends reading passages to the selected provider or server. This may use quota or incur charges on your account.';
+      'The text being read leaves this device. On your Sépia server it stays with you; a cloud account may incur charges.';
+
+  @override
+  String get remoteWhere => 'Where the voice is generated';
+
+  @override
+  String get remoteSepiaPlain =>
+      'Uses the Sépia server you already sync with. Address and token are filled in when they exist.';
+
+  @override
+  String get remoteCloudPlain =>
+      'Reading is sent to the account below. Check the plan before listening to a whole book.';
+
+  @override
+  String get remoteInstallPortuguese => 'Install Portuguese voices';
+
+  @override
+  String get remoteInstallPortugueseHint =>
+      'Downloads a small model on the server, about 21 MB, and starts using it.';
+
+  @override
+  String get remoteAdvanced => 'More options';
 
   @override
   String get remoteProvider => 'Provider';
@@ -1257,11 +1278,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteVoiceListHint => 'Connect to load voices for this provider.';
 
   @override
-  String get serverVoiceModels => 'Server voice models';
+  String get serverVoiceModels => 'Voices on the server';
 
   @override
   String get serverVoiceModelsHint =>
-      'Download a model, then choose Use model. Audio is generated on the server.';
+      'Pick a voice. If it is not on the server yet, Sépia downloads it and switches to it.';
 
   @override
   String get serverVoiceModelsError =>

@@ -145,13 +145,17 @@ void main() {
       await tester.pumpAndSettle();
 
       final search = find.byTooltip('Search by title or content…');
+      final settings = find.byTooltip('Settings');
       final field = find.byKey(const ValueKey('library-search'));
       final toolbar = find.byKey(const ValueKey('library-toolbar'));
       final title = find.text('Library');
       final origin = tester.getTopLeft(title);
       final searchButtonPosition = tester.getCenter(search);
+      final settingsPosition = tester.getCenter(settings);
       expect(origin.dx, 16);
       expect(origin.dy - tester.getBottomLeft(toolbar).dy, lessThan(25));
+      expect(settingsPosition.dy, closeTo(searchButtonPosition.dy, 1));
+      expect(settingsPosition.dx - searchButtonPosition.dx, inInclusiveRange(36, 44));
 
       await tester.tap(search);
       await tester.pumpAndSettle();

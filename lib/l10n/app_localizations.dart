@@ -1973,14 +1973,50 @@ abstract class AppLocalizations {
   /// No description provided for @remoteTitle.
   ///
   /// In en, this message translates to:
-  /// **'Remote speech'**
+  /// **'Voice outside this device'**
   String get remoteTitle;
 
   /// No description provided for @remotePrivacy.
   ///
   /// In en, this message translates to:
-  /// **'Sends reading passages to the selected provider or server. This may use quota or incur charges on your account.'**
+  /// **'The text being read leaves this device. On your Sépia server it stays with you; a cloud account may incur charges.'**
   String get remotePrivacy;
+
+  /// No description provided for @remoteWhere.
+  ///
+  /// In en, this message translates to:
+  /// **'Where the voice is generated'**
+  String get remoteWhere;
+
+  /// No description provided for @remoteSepiaPlain.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the Sépia server you already sync with. Address and token are filled in when they exist.'**
+  String get remoteSepiaPlain;
+
+  /// No description provided for @remoteCloudPlain.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading is sent to the account below. Check the plan before listening to a whole book.'**
+  String get remoteCloudPlain;
+
+  /// No description provided for @remoteInstallPortuguese.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Portuguese voices'**
+  String get remoteInstallPortuguese;
+
+  /// No description provided for @remoteInstallPortugueseHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads a small model on the server, about 21 MB, and starts using it.'**
+  String get remoteInstallPortugueseHint;
+
+  /// No description provided for @remoteAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'More options'**
+  String get remoteAdvanced;
 
   /// No description provided for @remoteProvider.
   ///
@@ -2087,13 +2123,13 @@ abstract class AppLocalizations {
   /// No description provided for @serverVoiceModels.
   ///
   /// In en, this message translates to:
-  /// **'Server voice models'**
+  /// **'Voices on the server'**
   String get serverVoiceModels;
 
   /// No description provided for @serverVoiceModelsHint.
   ///
   /// In en, this message translates to:
-  /// **'Download a model, then choose Use model. Audio is generated on the server.'**
+  /// **'Pick a voice. If it is not on the server yet, Sépia downloads it and switches to it.'**
   String get serverVoiceModelsHint;
 
   /// No description provided for @serverVoiceModelsError.

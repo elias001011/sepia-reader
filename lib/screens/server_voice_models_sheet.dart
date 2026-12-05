@@ -25,6 +25,15 @@ class _ServerVoiceModelsSheetState extends State<ServerVoiceModelsSheet> {
     _ => false,
   };
 
+  Map<dynamic, dynamic>? get _portuguese {
+    for (final row in _status?['models'] as List? ?? const []) {
+      if (row is Map && row['id'] == 'tiny-voca' && row['active'] != true) {
+        return row;
+      }
+    }
+    return null;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -88,6 +97,23 @@ class _ServerVoiceModelsSheetState extends State<ServerVoiceModelsSheet> {
             job['error'] == 'missing-espeak'
                 ? l10n.serverVoiceNeedsEspeak
                 : l10n.serverVoiceInstallFailed,
+          ),
+        if (_portuguese case final portuguese?)
+          FilledButton.icon(
+            onPressed: _busy || _installing
+                ? null
+                : () => _load(
+                    action: portuguese['ready'] == true
+                        ? 'activate'
+                        : 'install',
+                    model: 'tiny-voca',
+                  ),
+            icon: const Icon(Icons.record_voice_over_rounded),
+            label: Text(
+              portuguese['ready'] == true
+                  ? l10n.serverVoiceUse
+                  : l10n.remoteInstallPortuguese,
+            ),
           ),
         for (final row in (_status?['models'] as List? ?? const []))
           _model(context, row as Map),

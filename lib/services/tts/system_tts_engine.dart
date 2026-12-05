@@ -31,9 +31,11 @@ class SystemTtsEngine extends TtsEngine {
   @override
   String get label => 'system';
 
-  // Some platform engines release audio focus after reporting completion.
+  /// [speak] already waits for the platform completion callback, which is
+  /// when the utterance has actually finished. An extra gap here was a pause
+  /// the system voice does not need.
   @override
-  Duration get utteranceGap => const Duration(milliseconds: 140);
+  Duration get utteranceGap => Duration.zero;
 
   @override
   Future<bool> isAvailable() async {
