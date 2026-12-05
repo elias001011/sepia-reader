@@ -5,6 +5,49 @@ import 'package:sepia_reader/models/library_document.dart';
 import 'package:sepia_reader/widgets/markdown_view.dart';
 
 void main() {
+  testWidgets('Markdown section rules span the reading column', (tester) async {
+    final now = DateTime.utc(2026);
+    final document = LibraryDocument(
+      id: 'rules',
+      title: 'Rules',
+      content: 'Antes\n\n---\n\nDepois\n\n***\n\nFim',
+      extension: 'md',
+      createdAt: now,
+      updatedAt: now,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 700,
+            child: DocumentView(
+              document: document,
+              settings: const AppSettings(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rules = find.byWidgetPredicate((widget) {
+      if (widget is! Container || widget.decoration is! BoxDecoration) {
+        return false;
+      }
+      final decoration = widget.decoration! as BoxDecoration;
+      return decoration.border is Border &&
+          (decoration.border! as Border).top.style == BorderStyle.solid &&
+          (decoration.border! as Border).bottom.style == BorderStyle.none;
+    });
+    expect(rules, findsNWidgets(2));
+    for (final rule in rules.evaluate()) {
+      expect(
+        tester.getSize(find.byWidget(rule.widget)).width,
+        greaterThan(200),
+      );
+    }
+  });
+
   testWidgets('markdown reading view only builds on-screen paragraphs', (
     tester,
   ) async {

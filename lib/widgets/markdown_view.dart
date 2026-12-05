@@ -506,18 +506,21 @@ class DocumentView extends StatelessWidget {
             bottom: blockSpacing,
           ),
           child: highlight(
-            MarkdownBody(
-              data: markdownChunkData(chunk, linkDefinitions),
-              selectable: false,
-              softLineBreak: true,
-              syntaxHighlighter: syntaxHighlighter,
-              styleSheet: markdownStyle,
-              builders: {
-                'code': DiagramAwareCodeBuilder(
-                  textColor: readerText,
-                  fontSize: settings.readerFontSize,
-                ),
-              },
+            SizedBox(
+              width: double.infinity,
+              child: MarkdownBody(
+                data: markdownChunkData(chunk, linkDefinitions),
+                selectable: false,
+                softLineBreak: true,
+                syntaxHighlighter: syntaxHighlighter,
+                styleSheet: markdownStyle,
+                builders: {
+                  'code': DiagramAwareCodeBuilder(
+                    textColor: readerText,
+                    fontSize: settings.readerFontSize,
+                  ),
+                },
+              ),
             ),
           ),
         );

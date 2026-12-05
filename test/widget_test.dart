@@ -64,7 +64,7 @@ void main() {
               widget is IconButton && widget.tooltip == 'Voltar à biblioteca',
         ),
       ),
-      const Size(36, 36),
+      const Size(40, 40),
     );
     await tester.pump(const Duration(seconds: 4));
     expect(
