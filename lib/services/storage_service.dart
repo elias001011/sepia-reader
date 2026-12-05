@@ -85,6 +85,7 @@ class StorageService {
 
   SyncConfig? _cachedSyncConfig;
   Future<void> _pendingPushes = Future.value();
+  final _activePushes = <Future<http.Response>>{};
   Future<void> _pendingDocumentWrites = Future.value();
 
   /// `true`/`false` once the server has given a definitive answer about merge
@@ -97,7 +98,6 @@ class StorageService {
   /// Counts GETs that actually came back from the server. [forcePull] resets
   /// it so a user-triggered sync can report whether the server was reached
   /// at all, instead of the spinner just stopping either way.
-  int _serverResponses = 0;
 
   static String _readingVoiceKey(String id) => 'sepia.readingVoice.v1.$id';
 
@@ -172,9 +172,14 @@ class StorageService {
   Future<bool> isSyncEnabled() async => (await loadSyncConfig()).enabled;
 
   Future<void> saveSyncConfig(SyncConfig config) async {
+    final previous = _cachedSyncConfig;
+    if (previous?.enabled != config.enabled ||
+        previous?.serverUrl != config.serverUrl ||
+        previous?.token != config.token) {
+      _mergeWriteCapability = null;
+      _connectionGeneration++;
+    }
     _cachedSyncConfig = config;
-    _mergeWriteCapability = null;
-    _connectionGeneration++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_syncConfigKey, jsonEncode(config.toJson()));
   }
@@ -274,6 +279,7 @@ class StorageService {
 
   Future<dynamic> _fetchJson(String path) async {
     final config = await loadSyncConfig();
+    final generation = _connectionGeneration;
     final uri = _resolve(path, config);
     if (uri == null) return null;
     try {
@@ -285,50 +291,53 @@ class StorageService {
       ).timeout(_networkTimeout);
       if (response.statusCode != 200) return null;
       final decoded = await decodeStoredJson(utf8.decode(response.bodyBytes));
-      _serverResponses++;
-      await _markSynced();
-      return decoded;
+      return generation == _connectionGeneration ? decoded : null;
     } catch (error) {
       debugPrint('sepia: GET $path failed: $error');
       return null;
     }
   }
 
-  Future<void> _pushJson(String path, Object body) {
+  Future<bool> _pushJson(String path, Object body) {
     // Keep outgoing snapshots in issue order. The server merges records too,
     // but serialization here also protects settings (a single object) and
     // prevents an older request from finishing after a newer one.
     return _enqueuePush(() => _sendJson(path, body));
   }
 
-  Future<void> _enqueuePush(Future<void> Function() operation) {
+  Future<T> _enqueuePush<T>(Future<T> Function() operation) {
     final queued = _pendingPushes.then((_) => operation());
-    _pendingPushes = queued;
+    _pendingPushes = queued.then<void>((_) {}, onError: (_, _) {});
     return queued;
   }
 
-  Future<void> _sendJson(String path, Object body, {SyncConfig? config}) async {
+  Future<bool> _sendJson(String path, Object body, {SyncConfig? config}) async {
     try {
       config ??= await loadSyncConfig();
+      final generation = _connectionGeneration;
       final uri = _resolve(path, config);
-      if (uri == null) return;
-      final response = await serverRequest(
+      if (uri == null) return false;
+      final encoded = await encodeStoredJson(body);
+      if (generation != _connectionGeneration) return false;
+      final request = serverRequest(
         _client,
         'PUT',
         uri,
         headers: {..._mergeHeaders, ..._authHeaders(config)},
-        body: await encodeStoredJson(body),
-      ).timeout(_networkTimeout);
-      if (response.statusCode != 200) {
-        debugPrint('sepia: PUT $path returned ${response.statusCode}');
-      } else {
-        await _markSynced();
-      }
+        body: encoded,
+      );
+      _activePushes.add(request);
+      final response = await request
+          .whenComplete(() => _activePushes.remove(request))
+          .timeout(_networkTimeout);
+      if (response.statusCode == 200) return true;
+      debugPrint('sepia: PUT $path returned ${response.statusCode}');
     } catch (error) {
       // Never let one failed push poison the queue: every queued operation
       // completes even when its network request does not.
       debugPrint('sepia: PUT $path failed: $error');
     }
+    return false;
   }
 
   @visibleForTesting
@@ -447,6 +456,7 @@ class StorageService {
     required String path,
     required List<T> Function(List<dynamic>) decode,
     required Map<String, dynamic> Function(T) encode,
+    void Function(bool)? onSynced,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final remoteRaw = await _fetchJson(path);
@@ -473,13 +483,22 @@ class StorageService {
           (remote == null ||
               remote.length != remoteRaw.length ||
               !sameRecordVersions(remote, merged));
+      var synced = remote != null && remote.length == remoteRaw.length;
       if (localChanged || remoteChanged) {
         final encoded = merged.map(encode).toList(growable: false);
         if (localChanged) {
           await prefs.setString(key, await encodeStoredJson(encoded));
         }
-        if (remoteChanged) unawaited(_pushJson(path, encoded));
+        if (remoteChanged) {
+          final push = _pushJson(path, encoded);
+          if (onSynced == null) {
+            unawaited(push);
+          } else {
+            synced = await push && synced;
+          }
+        }
       }
+      onSynced?.call(synced);
       return merged;
     }
 
@@ -513,11 +532,14 @@ class StorageService {
     }
   }
 
-  Future<List<LibraryDocument>> loadDocuments() => _loadMerged(
+  Future<List<LibraryDocument>> loadDocuments({
+    void Function(bool)? onSynced,
+  }) => _loadMerged(
     key: _documentsKey,
     path: '/api/documents',
     decode: _decodeDocuments,
     encode: (document) => document.toJson(),
+    onSynced: onSynced,
   );
 
   List<LibraryDocument> _decodeDocuments(List<dynamic> raw) => raw
@@ -545,7 +567,7 @@ class StorageService {
     );
   }
 
-  Future<AppSettings> loadSettings() async {
+  Future<AppSettings> loadSettings({void Function(bool)? onSynced}) async {
     final prefs = await SharedPreferences.getInstance();
     final local = _decodeSettings(prefs.getString(_settingsKey));
     final remoteRaw = await _fetchJson('/api/settings');
@@ -567,6 +589,7 @@ class StorageService {
         (local == null ||
             _isNewer(remote.settingsUpdatedAt, local.settingsUpdatedAt))) {
       await prefs.setString(_settingsKey, jsonEncode(remote.toJson()));
+      onSynced?.call(true);
       return _withLocalSyncConfig(remote);
     }
 
@@ -579,7 +602,14 @@ class StorageService {
         ..remove('syncEnabled')
         ..remove('syncServerUrl')
         ..remove('syncToken');
-      unawaited(_pushJson('/api/settings', remoteJson));
+      final push = _pushJson('/api/settings', remoteJson);
+      if (onSynced == null) {
+        unawaited(push);
+      } else {
+        onSynced(await push);
+      }
+    } else {
+      onSynced?.call(remote != null || (remoteRaw is Map && remoteRaw.isEmpty));
     }
     return _withLocalSyncConfig(resolved);
   }
@@ -618,12 +648,14 @@ class StorageService {
     return a.isAfter(b);
   }
 
-  Future<List<LibraryFolder>> loadFolders() => _loadMerged(
-    key: _foldersKey,
-    path: '/api/folders',
-    decode: _decodeFolders,
-    encode: (folder) => folder.toJson(),
-  );
+  Future<List<LibraryFolder>> loadFolders({void Function(bool)? onSynced}) =>
+      _loadMerged(
+        key: _foldersKey,
+        path: '/api/folders',
+        decode: _decodeFolders,
+        encode: (folder) => folder.toJson(),
+        onSynced: onSynced,
+      );
 
   List<LibraryFolder> _decodeFolders(List<dynamic> raw) => raw
       .map((item) {
@@ -637,11 +669,14 @@ class StorageService {
       .whereType<LibraryFolder>()
       .toList();
 
-  Future<List<ReadingBookmark>> loadBookmarks() => _loadMerged(
+  Future<List<ReadingBookmark>> loadBookmarks({
+    void Function(bool)? onSynced,
+  }) => _loadMerged(
     key: _bookmarksKey,
     path: '/api/bookmarks',
     decode: _decodeBookmarks,
     encode: (bookmark) => bookmark.toJson(),
+    onSynced: onSynced,
   );
 
   // Bookmarks written before the chunk-index redesign carry a
@@ -833,7 +868,7 @@ class StorageService {
       List<LibraryFolder> folders,
       List<ReadingBookmark> bookmarks,
       AppSettings settings,
-      bool reachedServer,
+      int syncedCollections,
     })
   >
   forcePull() async {
@@ -841,38 +876,43 @@ class StorageService {
     // Otherwise the GET can observe the old server snapshot and report a
     // successful sync before the local edit has even arrived.
     await _pendingPushes;
-    _serverResponses = 0;
+    final generation = _connectionGeneration;
+    var syncedCollections = 0;
+    void countSuccess(bool ok) {
+      if (ok) syncedCollections++;
+    }
+
     // Independent endpoints should not multiply a timeout by four. The old
     // serial sequence could leave a pull-to-refresh spinning for two minutes
     // when a server was unreachable.
     final results = await Future.wait<Object>([
-      loadDocuments(),
-      loadFolders(),
-      loadBookmarks(),
-      loadSettings(),
+      loadDocuments(onSynced: countSuccess),
+      loadFolders(onSynced: countSuccess),
+      loadBookmarks(onSynced: countSuccess),
+      loadSettings(onSynced: countSuccess),
     ]);
     final documents = results[0] as List<LibraryDocument>;
     final folders = results[1] as List<LibraryFolder>;
     final bookmarks = results[2] as List<ReadingBookmark>;
     final settings = results[3] as AppSettings;
+    if (generation != _connectionGeneration) syncedCollections = 0;
+    if (syncedCollections == results.length) await _markSynced();
     return (
       documents: documents,
       folders: folders,
       bookmarks: bookmarks,
       settings: settings,
-      reachedServer: _serverResponses > 0,
+      syncedCollections: syncedCollections,
     );
   }
 
   /// Erases the server's copy of the library, used when the user turns sync
   /// off and asks for the remote copy to go with it.
   ///
-  /// Takes the config explicitly because it must run while syncing is still
-  /// enabled, before the new (disabled) preferences are stored. Returns
-  /// whether every write landed, so the caller can be honest about a server
-  /// that could not be reached instead of claiming a deletion that never
-  /// happened.
-  Future<bool> clearServer(SyncConfig config) async {
+  /// Uses the previous connection after sync has been disabled locally.
+  Future<bool> clearServer(SyncConfig config) => _enqueuePush(() async {
+    // A timed-out request may still commit on the server.
+    if (_activePushes.isNotEmpty) return false;
     Future<bool> put(String path, Object body) async {
       final uri = _resolve(path, config);
       if (uri == null) return false;
@@ -901,5 +941,5 @@ class StorageService {
       put('/api/settings', const <String, dynamic>{}),
     ]);
     return results.every((ok) => ok);
-  }
+  });
 }

@@ -1124,6 +1124,12 @@ abstract class AppLocalizations {
   /// **'Library synced with the server.'**
   String get syncPullDone;
 
+  /// No description provided for @syncPullPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync was partial. Some data could not be synced.'**
+  String get syncPullPartial;
+
   /// No description provided for @syncPullFailed.
   ///
   /// In en, this message translates to:
@@ -1327,6 +1333,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Next passage'**
   String get ttsNext;
+
+  /// No description provided for @ttsLanguageUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The active voice model does not support the selected language.'**
+  String get ttsLanguageUnavailable;
 
   /// No description provided for @ttsFailed.
   ///

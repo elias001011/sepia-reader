@@ -479,7 +479,10 @@ class DocumentView extends StatelessWidget {
                 text: renderedSearchText(chunk, linkDefinitions),
                 match: match,
                 color: searchColor,
-                child: child,
+                child: NotificationListener<ScrollUpdateNotification>(
+                  onNotification: MarkdownSearchHighlight.repaintOnScroll,
+                  child: child,
+                ),
               );
         if (isMathBlock(chunk)) {
           return Padding(

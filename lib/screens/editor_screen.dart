@@ -12,6 +12,7 @@ import '../models/bookmark.dart';
 import '../models/app_settings.dart';
 import '../models/library_document.dart';
 import '../models/reading_voice.dart';
+import '../services/bundled_reader_fonts.dart';
 import '../services/desktop_header_colors.dart';
 import '../services/document_io.dart';
 import '../services/document_kind.dart';
@@ -19,6 +20,7 @@ import '../services/document_search.dart';
 import '../services/document_sections.dart';
 import '../services/html_preview.dart';
 import '../services/tts/reading_voice_engines.dart';
+import '../services/tts/remote_speech_client.dart';
 import '../services/tts/tts_engine.dart';
 import '../services/tts/tts_playback.dart';
 import '../state/app_controller.dart';
@@ -196,6 +198,7 @@ class _EditorScreenState extends State<EditorScreen>
     remoteStore: widget.controller.remoteSpeech,
   );
   ReadingVoice? _readingVoice;
+  String? _requestedReaderFont;
   ({LibraryDocument document, DocumentSection section})? _speechPassage;
 
   /// Identifies which backend the player currently holds, so a settings
@@ -252,6 +255,7 @@ class _EditorScreenState extends State<EditorScreen>
     });
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_refresh);
+    _prepareReaderFont();
   }
 
   @override
@@ -323,10 +327,27 @@ class _EditorScreenState extends State<EditorScreen>
 
   void _refresh() {
     if (!mounted) return;
+    _prepareReaderFont();
     unawaited(_updateWakeLock());
     final autoHide = widget.controller.settings.autoHideReaderControls;
     if (_readingMode && autoHide != _lastAutoHide) _showReaderControls();
     setState(() {});
+  }
+
+  void _prepareReaderFont() {
+    final family = widget.controller.settings.readerFont;
+    if (family == _requestedReaderFont ||
+        BundledReaderFonts.isAvailable(family)) {
+      return;
+    }
+    _requestedReaderFont = family;
+    unawaited(
+      widget.controller.loadReaderFont().then((_) {
+        if (mounted && widget.controller.settings.readerFont == family) {
+          setState(() {});
+        }
+      }),
+    );
   }
 
   void _onChanged() {
@@ -664,8 +685,12 @@ class _EditorScreenState extends State<EditorScreen>
     if (error == _surfacedTtsError) return;
     _surfacedTtsError = error;
     if (!mounted) return;
+    final message =
+        error == RemoteSpeechException.languageUnavailable.toString()
+        ? context.l10n.ttsLanguageUnavailable
+        : context.l10n.ttsFailed(error);
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(context.l10n.ttsFailed(error))));
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _openListenSheet() async {
@@ -1138,7 +1163,7 @@ class _EditorScreenState extends State<EditorScreen>
               )
               .firstOrNull
               ?.toRect()
-        : MarkdownSearchHighlight.firstBox(render);
+        : MarkdownSearchHighlight.revealFirstBox(render);
     if (box == null) {
       unawaited(Scrollable.ensureVisible(line, alignment: .22));
       return;

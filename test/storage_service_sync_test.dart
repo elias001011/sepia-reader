@@ -25,6 +25,77 @@ LibraryDocument document(String content, DateTime updatedAt) => LibraryDocument(
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('exclusão espera o envio em andamento e desliga novos envios', () async {
+    final pushStarted = Completer<void>();
+    final releasePush = Completer<void>();
+    final deleteStarted = Completer<void>();
+    final controller = AppController(
+      updateChecker: offlineUpdateChecker(),
+      storage: StorageService(
+        client: MockClient((request) async {
+          if (request.url.path == '/api/documents') {
+            if (jsonDecode(request.body).isNotEmpty as bool) {
+              pushStarted.complete();
+              await releasePush.future;
+            } else {
+              deleteStarted.complete();
+            }
+          }
+          return http.Response('{}', 200);
+        }),
+      ),
+    );
+    await controller.initialize();
+    await controller.updateSettings(
+      controller.settings.copyWith(
+        syncEnabled: true,
+        syncServerUrl: 'https://sync.test',
+      ),
+    );
+    await controller.createDocument(title: 'Em andamento');
+    await pushStarted.future;
+    final wipe = controller.turnOffSyncAndClearServer(controller.settings);
+    expect(controller.settings.syncEnabled, isFalse);
+    await controller.createDocument(title: 'Somente local');
+    expect(deleteStarted.isCompleted, isFalse);
+    releasePush.complete();
+    expect(await wipe, isTrue);
+    expect(deleteStarted.isCompleted, isTrue);
+  });
+
+  test(
+    'sincronização parcial não registra sucesso nem atualiza a data',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'sepia.syncconfig.v1': jsonEncode(
+          const SyncConfig(
+            enabled: true,
+            serverUrl: 'https://sync.test',
+          ).toJson(),
+        ),
+      });
+      var healthy = false;
+      final storage = StorageService(
+        client: MockClient((request) async {
+          if (request.url.path == '/api/settings') {
+            return http.Response('{}', 200);
+          }
+          return http.Response('[]', healthy ? 200 : 503);
+        }),
+      );
+      final controller = AppController(
+        storage: storage,
+        updateChecker: offlineUpdateChecker(),
+      );
+      await controller.initialize();
+      expect(await controller.forceSync(), SyncRunResult.partial);
+      expect(await storage.loadLastSyncAt(), isNull);
+      healthy = true;
+      expect(await controller.forceSync(), SyncRunResult.done);
+      expect(await storage.loadLastSyncAt(), isNotNull);
+    },
+  );
+
   group('migração da configuração de sync', () {
     test('preserva a configuração gravada no payload antigo', () async {
       SharedPreferences.setMockInitialValues({
@@ -556,7 +627,7 @@ void main() {
 
       final result = await storage.forcePull();
 
-      expect(result.reachedServer, isTrue);
+      expect(result.syncedCollections, 3);
       expect(result.settings.seedColor, const Color(0xFF112233));
     });
   });

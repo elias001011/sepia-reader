@@ -100,6 +100,7 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
       'server-tts-disabled' ||
       'unavailable' => context.l10n.remoteServerUnavailable,
       'missing-voice' => context.l10n.remoteVoiceRequired,
+      'server-language-unavailable' => context.l10n.ttsLanguageUnavailable,
       _ => context.l10n.remoteConnectionError,
     };
   }

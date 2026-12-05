@@ -630,6 +630,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get syncPullDone => 'Library synced with the server.';
 
   @override
+  String get syncPullPartial =>
+      'Sync was partial. Some data could not be synced.';
+
+  @override
   String get syncPullFailed =>
       'Could not reach the server. Your local library is untouched.';
 
@@ -774,6 +778,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ttsNext => 'Next passage';
+
+  @override
+  String get ttsLanguageUnavailable =>
+      'The active voice model does not support the selected language.';
 
   @override
   String ttsFailed(String error) {

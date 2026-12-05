@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show CheckedState;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -58,11 +59,31 @@ void main() {
         final entryMenu = find.byIcon(Icons.more_vert);
         expect(entryMenu, findsWidgets);
 
+        Offset titleOffset(String title) {
+          final text = find.text(title);
+          final card = find.ancestor(of: text, matching: find.byType(Card));
+          return tester.getTopLeft(text) - tester.getTopLeft(card.first);
+        }
+
         await tester.ensureVisible(find.text('First.md'));
+        final semantics = tester.ensureSemantics();
+        final firstOrigin = titleOffset('First.md');
+        final secondOrigin = titleOffset('Second.md');
         await tester.longPress(find.text('First.md'));
         await tester.pumpAndSettle();
+        expect(titleOffset('First.md'), firstOrigin);
+        expect(titleOffset('Second.md'), secondOrigin);
+        CheckedState selectedState(String title) => tester
+            .getSemantics(find.text(title))
+            .getSemanticsData()
+            .flagsCollection
+            .isChecked;
+        expect(selectedState('First.md'), CheckedState.isTrue);
+        expect(selectedState('Second.md'), CheckedState.isFalse);
         await tester.tap(find.text('Second.md'));
         await tester.pumpAndSettle();
+        expect(selectedState('Second.md'), CheckedState.isTrue);
+        semantics.dispose();
 
         expect(tester.getSize(toolbar), initialSize);
         expect(entryMenu, findsNothing);

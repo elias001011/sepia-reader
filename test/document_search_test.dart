@@ -172,6 +172,23 @@ void main() {
     expect(tester.testTextInput.isVisible, isFalse);
   });
 
+  for (final content in [
+    'Antes target depois.',
+    '~~~\ntarget\n~~~',
+    r'$$ target $$',
+  ]) {
+    testWidgets('plain Markdown highlight: $content', (tester) async {
+      await _open(tester, content);
+      await _control(tester, LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Find in document (Ctrl+F)'));
+      await tester.pumpAndSettle();
+      await _search(tester, 'target');
+      expect(_count('1/1'), findsOneWidget);
+      expect(_markdownMatchBox(tester), isNotNull);
+    });
+  }
+
   testWidgets('reader highlights only the selected Markdown occurrence', (
     tester,
   ) async {
@@ -204,6 +221,47 @@ void main() {
     expect(find.byType(MarkdownSearchHighlight), findsNothing);
     expect(_findField, findsNothing);
     expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('reader reveals Markdown code matches on both ends of a line', (
+    tester,
+  ) async {
+    await _open(tester, '~~~text\ntarget ${'x' * 160} target\n~~~', width: 320);
+    await _control(tester, LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Find in document (Ctrl+F)'));
+    await tester.pumpAndSettle();
+    await _search(tester, 'target');
+
+    final scrollable = find.descendant(
+      of: find.byType(MarkdownSearchHighlight),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.right,
+      ),
+    );
+    ScrollPosition horizontalScroll() =>
+        tester.state<ScrollableState>(scrollable).position;
+
+    expect(_count('1/2'), findsOneWidget);
+    final firstWidth = _markdownMatchBox(tester)!.width;
+    expect(horizontalScroll().pixels, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(_count('2/2'), findsOneWidget);
+    final lastOffset = horizontalScroll().pixels;
+    expect(lastOffset, greaterThan(0));
+    expect(_markdownMatchBox(tester)!.width, closeTo(firstWidth, .1));
+    final highlight = tester.renderObject(find.byType(MarkdownSearchHighlight));
+    expect(highlight.debugNeedsPaint, isFalse);
+    horizontalScroll().jumpTo(lastOffset - 10);
+    expect(highlight.debugNeedsPaint, isTrue);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(_count('1/2'), findsOneWidget);
+    expect(horizontalScroll().pixels, lessThan(lastOffset));
+    expect(_markdownMatchBox(tester)!.width, closeTo(firstWidth, .1));
   });
 
   testWidgets(

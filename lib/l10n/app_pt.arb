@@ -299,6 +299,7 @@
   "syncWipeFailed": "Sincronização desligada, mas não foi possível apagar a cópia no servidor. Ela continua lá.",
   "syncWipeDone": "Cópia do servidor apagada.",
   "syncPullDone": "Biblioteca sincronizada com o servidor.",
+  "syncPullPartial": "A sincronização foi parcial. Alguns dados não foram sincronizados.",
   "syncPullFailed": "Não foi possível falar com o servidor. Sua biblioteca local está intacta.",
   "syncPullDisabled": "A sincronização está desligada. Ligue nas configurações para usar este gesto.",
   "deleteFolderTitle": "Excluir “{name}”?",
@@ -371,6 +372,7 @@
   "ttsResume": "Continuar",
   "ttsPrevious": "Trecho anterior",
   "ttsNext": "Próximo trecho",
+  "ttsLanguageUnavailable": "O modelo de voz ativo não oferece o idioma escolhido.",
   "ttsFailed": "A leitura em voz alta falhou: {error}",
   "@ttsFailed": {
     "placeholders": {
