@@ -2264,11 +2264,11 @@ class _EditorScreenState extends State<EditorScreen>
     final actionCount = 3 + extras.length + (showListen ? 1 : 0);
     final gap = !compact
         ? 8.0
-        : availableWidth < actionCount * 36 + 30
+        : availableWidth < actionCount * 40 + 30
         ? 2.0
         : 5.0;
     final overflow =
-        compact && availableWidth < actionCount * 36 + (actionCount - 2) * gap;
+        compact && availableWidth < actionCount * 40 + (actionCount - 2) * gap;
     final right = <Widget>[
       if (showListen)
         _readerButton(
@@ -2332,13 +2332,17 @@ class _EditorScreenState extends State<EditorScreen>
       tooltip: tooltip,
       onPressed: onPressed,
       color: Colors.white,
+      constraints: BoxConstraints.tightFor(
+        width: compact ? 40 : 48,
+        height: compact ? 40 : 48,
+      ),
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        fixedSize: Size.square(compact ? 36 : 48),
+        fixedSize: Size.square(compact ? 40 : 48),
       ),
-      iconSize: compact ? 18 : 24,
+      iconSize: compact ? 22 : 24,
       icon: Icon(icon),
     ),
   );

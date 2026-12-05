@@ -4,6 +4,7 @@
 - O título da biblioteca fica alinhado aos arquivos, e o espaço entre a barra e a lista permanece estável ao abrir ou fechar a busca.
 - A busca destaca somente os caracteres da ocorrência atual, inclusive quando ela atravessa trechos com formatação diferente. O botão de busca no editor e na prévia também fecha o campo.
 
+- Mantém as linhas de separação na largura da coluna de leitura e amplia os controles em telas compactas.
 - Mantém os títulos dos cartões alinhados durante a multisseleção e informa a seleção aos leitores de tela.
 - Corrige a importação de pastas na web e exibe um aviso quando a sincronização for parcial. Ao apagar a cópia do servidor, espera os envios pendentes.
 - Mantém o idioma escolhido ao trocar de modelo de voz. Ocorrências em blocos de código longos ficam visíveis ao navegar pela busca.
