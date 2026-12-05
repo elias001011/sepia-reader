@@ -103,14 +103,17 @@ class UpdateChecker {
     final response = await _client
         .get(uri, headers: const {'Accept': 'application/vnd.github+json'})
         .timeout(const Duration(seconds: 10));
+    if (!kIsWeb && (response.statusCode == 403 || response.statusCode == 429)) {
+      return _checkReleaseRedirect();
+    }
     if (response.statusCode != 200) {
       throw HttpExceptionLike('HTTP ${response.statusCode}');
     }
-    await _markChecked();
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
     if (decoded is! Map) throw const HttpExceptionLike('unexpected response');
     final tag = decoded['tag_name'] as String?;
-    if (tag == null) return null;
+    if (tag == null) throw const HttpExceptionLike('missing release tag');
+    await _markChecked();
     final latest = tag.startsWith('v') ? tag.substring(1) : tag;
     if (compareVersions(latest, await currentVersion()) <= 0) return null;
 
@@ -122,6 +125,37 @@ class UpdateChecker {
       notes: (decoded['body'] as String? ?? '').trim(),
       apkUrl: await _preferredApk(decoded['assets']),
     );
+  }
+
+  /// GitHub's release page does not use the API's unauthenticated quota.
+  /// It redirects to the latest tag, so it can still offer the release page
+  /// when the API rate-limits a device or its shared network.
+  Future<AppUpdate?> _checkReleaseRedirect() async {
+    final uri = Uri.https('github.com', '/$repository/releases/latest');
+    final request = http.Request('GET', uri)..followRedirects = false;
+    final response = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 10));
+    final location = response.headers['location'];
+    if (![301, 302, 303, 307, 308].contains(response.statusCode) ||
+        location == null) {
+      throw HttpExceptionLike('HTTP ${response.statusCode}');
+    }
+    final target = uri.resolve(location);
+    final prefix = '/$repository/releases/tag/';
+    if (target.scheme != 'https' ||
+        target.host != 'github.com' ||
+        !target.path.startsWith(prefix)) {
+      throw const HttpExceptionLike('unexpected release redirect');
+    }
+    final tag = target.path.substring(prefix.length);
+    if (!RegExp(r'^v?\d+\.\d+\.\d+$').hasMatch(tag)) {
+      throw const HttpExceptionLike('unexpected release tag');
+    }
+    final latest = tag.startsWith('v') ? tag.substring(1) : tag;
+    await _markChecked();
+    if (compareVersions(latest, await currentVersion()) <= 0) return null;
+    return AppUpdate(version: latest, pageUrl: target.toString(), notes: '');
   }
 
   /// Picks the APK this device can actually install.
