@@ -54,7 +54,10 @@ Future<FolderImportSelection?> pickDocumentFolder() async {
           .split('/')
           .where((part) => part.isNotEmpty)
           .toList();
-      if (parts.length > 1) folderName ??= parts.removeAt(0);
+      if (parts.length > 1) {
+        final root = parts.removeAt(0);
+        folderName ??= root;
+      }
       final relativePath = parts.join('/');
       if (!isSupportedDocumentPath(relativePath) ||
           file.size > maxImportedFileBytes) {

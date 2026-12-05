@@ -656,20 +656,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final grid = widget.controller.settings.libraryLayout == 'grid';
     final scheme = Theme.of(context).colorScheme;
     final trailing = _selecting
-        ? Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Icon(
-              selected ? Icons.check_circle_rounded : Icons.circle_outlined,
-              color: selected ? scheme.primary : scheme.outline,
-            ),
-          )
+        ? _EntrySelectionIndicator(selected: selected)
         : _EntryMenu(actions: actions);
     return Card(
       clipBehavior: Clip.antiAlias,
       color: selected ? scheme.secondaryContainer : null,
-      child: InkWell(
-        onTap: _selecting ? onSelect : onOpen,
-        onLongPress: onSelect,
+      child: _EntryHitTarget(
+        selecting: _selecting,
+        selected: selected,
+        onOpen: onOpen,
+        onSelect: onSelect,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: grid
@@ -1572,6 +1568,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (!mounted) return;
     final message = switch (result) {
       SyncRunResult.done => context.l10n.syncPullDone,
+      SyncRunResult.partial => context.l10n.syncPullPartial,
       SyncRunResult.failed => context.l10n.syncPullFailed,
       SyncRunResult.disabled => context.l10n.syncPullDisabled,
     };
@@ -1922,6 +1919,56 @@ class _EntryMenu extends StatelessWidget {
   }
 }
 
+class _EntryHitTarget extends StatelessWidget {
+  const _EntryHitTarget({
+    required this.selecting,
+    required this.selected,
+    required this.onOpen,
+    required this.onSelect,
+    required this.child,
+  });
+
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onOpen;
+  final VoidCallback onSelect;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final target = InkWell(
+      onTap: selecting ? onSelect : onOpen,
+      onLongPress: onSelect,
+      child: child,
+    );
+    if (!selecting) return target;
+    return MergeSemantics(
+      child: Semantics(checked: selected, child: target),
+    );
+  }
+}
+
+class _EntrySelectionIndicator extends StatelessWidget {
+  const _EntrySelectionIndicator({required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // Keep the menu's footprint. The card itself handles selection.
+    return ExcludeSemantics(
+      child: IconButton(
+        onPressed: null,
+        icon: Icon(
+          selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+          color: selected ? scheme.primary : scheme.outline,
+        ),
+      ),
+    );
+  }
+}
+
 class _FolderCard extends StatelessWidget {
   const _FolderCard({
     required this.folder,
@@ -1959,9 +2006,11 @@ class _FolderCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(20),
             )
           : null,
-      child: InkWell(
-        onTap: selecting ? onToggleSelect : onOpen,
-        onLongPress: onToggleSelect,
+      child: _EntryHitTarget(
+        selecting: selecting,
+        selected: selected,
+        onOpen: onOpen,
+        onSelect: onToggleSelect,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -2085,9 +2134,11 @@ class _DocumentCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(20),
             )
           : null,
-      child: InkWell(
-        onTap: selecting ? onToggleSelect : onOpen,
-        onLongPress: onToggleSelect,
+      child: _EntryHitTarget(
+        selecting: selecting,
+        selected: selected,
+        onOpen: onOpen,
+        onSelect: onToggleSelect,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -2112,12 +2163,7 @@ class _DocumentCard extends StatelessWidget {
                   ),
                   const Spacer(),
                   if (selecting)
-                    Icon(
-                      selected
-                          ? Icons.check_circle_rounded
-                          : Icons.circle_outlined,
-                      color: selected ? scheme.primary : scheme.outline,
-                    )
+                    _EntrySelectionIndicator(selected: selected)
                   else ...[
                     IconButton(
                       tooltip: document.isFavorite

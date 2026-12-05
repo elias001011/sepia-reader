@@ -11,7 +11,6 @@ def prepare_fonts(assets: Path) -> None:
     # Keep this list in sync with BundledReaderFonts.initialFamilies.
     initial_families = {
         "Inter",
-        "Merriweather",
         "Roboto",
         "Roboto Mono",
         "MaterialIcons",
@@ -28,7 +27,7 @@ def prepare_fonts(assets: Path) -> None:
                 if not (assets / path).is_file():
                     raise FileNotFoundError(assets / path)
             lazy[family["family"]] = paths
-    if not lazy or not {"Inter", "Merriweather", "MaterialIcons"}.issubset(
+    if "Merriweather" not in lazy or not {"Inter", "MaterialIcons"}.issubset(
         family["family"] for family in eager
     ):
         raise ValueError("Unexpected web font manifest")

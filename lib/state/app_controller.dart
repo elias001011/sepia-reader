@@ -30,7 +30,7 @@ const welcomeDocumentId = 'sepia.welcome.v1';
 
 /// Outcome of a user-triggered sync, so the library can say what actually
 /// happened instead of just spinning and stopping.
-enum SyncRunResult { done, failed, disabled }
+enum SyncRunResult { done, partial, failed, disabled }
 
 class AppController extends ChangeNotifier {
   AppController({StorageService? storage, UpdateChecker? updateChecker})
@@ -117,7 +117,7 @@ class AppController extends ChangeNotifier {
     // until they completed or timed out.
     _settings = await _storage.loadLocalSettings();
     await CustomFonts.load(selectedFamily: _settings.readerFont);
-    await _loadReaderFont();
+    if (!BundledReaderFonts.lazy) await loadReaderFont();
     _folders.addAll(await _storage.loadLocalFolders());
     _documents.addAll(await _storage.loadLocalDocuments());
     _libraryUnreadable = _storage.documentsUnreadable;
@@ -671,7 +671,7 @@ class AppController extends ChangeNotifier {
       ),
     );
     await _storage.saveSettings(stamped);
-    await _loadReaderFont();
+    if (!BundledReaderFonts.lazy) await loadReaderFont();
     notifyListeners();
   }
 
@@ -681,16 +681,16 @@ class AppController extends ChangeNotifier {
     String token = '',
   }) => _storage.testConnection(serverUrl, token: token);
 
-  /// Erases the server's copy of the library, using the sync settings that
-  /// are still in force. Must be called *before* sync is turned off, and
-  /// reports whether it actually succeeded.
-  Future<bool> clearServerCopy() => _storage.clearServer(
-    SyncConfig(
+  /// Stops new uploads before erasing the copy on the previous server.
+  Future<bool> turnOffSyncAndClearServer(AppSettings settings) async {
+    final previous = SyncConfig(
       enabled: _settings.syncEnabled,
       serverUrl: _settings.syncServerUrl,
       token: _settings.syncToken,
-    ),
-  );
+    );
+    await updateSettings(settings.copyWith(syncEnabled: false));
+    return _storage.clearServer(previous);
+  }
 
   /// Timestamp of the last successful exchange with the server, if any.
   Future<DateTime?> lastSyncAt() => _storage.loadLastSyncAt();
@@ -711,9 +711,16 @@ class AppController extends ChangeNotifier {
   }
 
   Future<SyncRunResult> _forceSync() async {
-    if (!await _storage.isSyncEnabled()) return SyncRunResult.disabled;
+    final connection = await _storage.loadSyncConfig();
+    if (!connection.enabled) return SyncRunResult.disabled;
     final settingsClockAtStart = _settings.settingsUpdatedAt;
     final result = await _storage.forcePull();
+    final current = await _storage.loadSyncConfig();
+    if (!current.enabled) return SyncRunResult.disabled;
+    if (connection.serverUrl != current.serverUrl ||
+        connection.token != current.token) {
+      return SyncRunResult.failed;
+    }
 
     // Background sync runs while the library is usable. Merge its answer with
     // the current in-memory state instead of replacing it: an edit made while
@@ -766,9 +773,13 @@ class AppController extends ChangeNotifier {
         jsonEncode(result.settings.toJson())) {
       await _storage.saveSettings(mergedSettings);
     }
-    await _loadReaderFont();
+    if (!BundledReaderFonts.lazy) await loadReaderFont();
     notifyListeners();
-    return result.reachedServer ? SyncRunResult.done : SyncRunResult.failed;
+    return switch (result.syncedCollections) {
+      4 => SyncRunResult.done,
+      0 => SyncRunResult.failed,
+      _ => SyncRunResult.partial,
+    };
   }
 
   @override
@@ -777,7 +788,7 @@ class AppController extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> _loadReaderFont() async {
+  Future<void> loadReaderFont() async {
     try {
       final family = _settings.readerFont;
       await CustomFonts.ensureLoaded(family);

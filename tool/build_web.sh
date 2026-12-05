@@ -5,8 +5,20 @@ set -euo pipefail
 # shipped inside build/web instead of being fetched from public CDNs.
 (cd web/fonts/fallback && sha256sum --check SHA256SUMS.txt)
 
-flutter build web --release --wasm --no-web-resources-cdn --no-tree-shake-icons \
-  --dart-define=SEPIA_LAZY_WEB_FONTS=true
+# The web reader uses the stub for native neural voices. Resolve the web
+# package without Sherpa so its binaries never enter the asset manifest.
+mkdir -p build
+web_workspace=$(mktemp -d "$(pwd)/build/sepia-web.XXXXXXXX")
+trap 'rm -rf "$web_workspace"' EXIT
+cp -R pubspec.yaml pubspec.lock l10n.yaml lib assets web "$web_workspace/"
+sed -i '/^  sherpa_onnx:/d' "$web_workspace/pubspec.yaml"
+(
+  cd "$web_workspace"
+  flutter build web --release --wasm --no-web-resources-cdn --no-tree-shake-icons \
+    --dart-define=SEPIA_LAZY_WEB_FONTS=true
+)
+rm -rf build/web
+mv "$web_workspace/build/web" build/web
 
 # Flutter can remove the root entry point as a stale output when switching SDKs
 # in a reused workspace. This script always builds for the root path, and the
@@ -18,6 +30,7 @@ fi
 grep -Fq '<base href="/">' build/web/index.html
 
 python3 tool/prepare_web_fonts.py build/web/assets
+test ! -e build/web/assets/packages/sherpa_onnx_web
 
 # Flutter's loader references a development source map that is not shipped in
 # release archives. Removing only that hint keeps browser consoles free of a

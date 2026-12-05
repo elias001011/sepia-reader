@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../models/reading_voice.dart';
 import '../services/tts/reading_voice_engines.dart';
+import '../services/tts/remote_speech_client.dart';
 import '../services/tts/tts_engine.dart';
 import '../state/app_controller.dart';
 import '../widgets/sheet_choices.dart';
@@ -92,9 +93,11 @@ class _SpeechSettingsSheetState extends State<SpeechSettingsSheet> {
       await widget.onPreview(_draft);
     } catch (error) {
       if (mounted && revision == _previewRevision) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.ttsFailed('$error'))),
-        );
+        final message = error == RemoteSpeechException.languageUnavailable
+            ? context.l10n.ttsLanguageUnavailable
+            : context.l10n.ttsFailed('$error');
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted && revision == _previewRevision) {

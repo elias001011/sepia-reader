@@ -10,7 +10,6 @@ class BundledReaderFonts {
 
   static const initialFamilies = {
     'Inter',
-    'Merriweather',
     'Roboto',
     'Roboto Mono',
     'MaterialIcons',

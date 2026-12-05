@@ -16,6 +16,74 @@ Uint8List testWav([int mark = 0]) {
 }
 
 void main() {
+  for (final language in ['pt-BR', 'en-US']) {
+    test('Sépia follows model changes without changing $language', () async {
+      var tinyVoca = false;
+      var catalogRequests = 0;
+      final requested = <(String, String)>[];
+      final client = RemoteSpeechClient(
+        RemoteSpeechConfig(
+          provider: 'sepia',
+          serverUrl: 'https://example.org',
+          voice: 'M2',
+          language: language,
+          consent: true,
+        ),
+        client: MockClient((request) async {
+          final voice = tinyVoca ? 'F' : 'M2';
+          if (request.url.path == '/api/tts/voices') {
+            catalogRequests++;
+            return http.Response(
+              jsonEncode({
+                'enabled': true,
+                'languages': tinyVoca ? ['pt'] : ['en', 'pt'],
+                'voices': [
+                  {'id': voice, 'name': voice, 'locale': 'pt-BR'},
+                ],
+              }),
+              200,
+            );
+          }
+          expect(request.url.path, '/api/tts/speech');
+          final body = jsonDecode(request.body);
+          final selection = (
+            body['voice'] as String,
+            body['language'] as String,
+          );
+          requested.add(selection);
+          if (selection.$1 != voice || (tinyVoca && selection.$2 != 'pt')) {
+            return http.Response('{"error":"invalid-voice-or-language"}', 400);
+          }
+          return http.Response.bytes(testWav(), 200);
+        }),
+      );
+
+      final locale = language.split('-').first;
+      await client.synthesize('First passage', 1);
+      tinyVoca = true;
+      if (locale == 'pt') {
+        await client.synthesize('Próximo trecho', 1);
+        await client.synthesize('Outro trecho', 1);
+      } else {
+        await expectLater(
+          client.synthesize('Next passage', 1),
+          throwsA(same(RemoteSpeechException.languageUnavailable)),
+        );
+      }
+      tinyVoca = false;
+      await client.synthesize('Final passage', 1);
+      expect(catalogRequests, locale == 'pt' ? 2 : 1);
+      expect(requested, [
+        ('M2', locale),
+        ('M2', locale),
+        if (locale == 'pt') ...[('F', 'pt'), ('F', 'pt'), ('F', 'pt')],
+        ('M2', locale),
+      ]);
+      expect(client.config.voice, 'M2');
+      expect(client.config.language, language);
+    });
+  }
+
   test(
     'Azure sends escaped prose in SSML with fixed origin and speed',
     () async {

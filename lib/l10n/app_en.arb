@@ -307,6 +307,7 @@
   "syncWipeFailed": "Syncing is off, but the copy on the server could not be erased. It is still there.",
   "syncWipeDone": "Server copy erased.",
   "syncPullDone": "Library synced with the server.",
+  "syncPullPartial": "Sync was partial. Some data could not be synced.",
   "syncPullFailed": "Could not reach the server. Your local library is untouched.",
   "syncPullDisabled": "Syncing is off. Turn it on in settings to use this gesture.",
   "deleteFolderTitle": "Delete “{name}”?",
@@ -379,6 +380,7 @@
   "ttsResume": "Continue",
   "ttsPrevious": "Previous passage",
   "ttsNext": "Next passage",
+  "ttsLanguageUnavailable": "The active voice model does not support the selected language.",
   "ttsFailed": "Reading aloud failed: {error}",
   "@ttsFailed": {
     "placeholders": {

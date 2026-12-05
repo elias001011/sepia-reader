@@ -2,11 +2,14 @@
 
 ## Não lançado
 
-## 2.6.4 — 2026-12-03
+## 2.6.4 — 2026-12-05
 
 - A lupa da biblioteca abre e fecha a busca no mesmo lugar. O teclado perde o foco ao sair do campo, e a busca em andamento pode continuar filtrando a biblioteca.
 - Alinha o cabeçalho da biblioteca à lista e elimina o espaço duplicado abaixo da barra.
 - Destaca apenas os caracteres da ocorrência atual no Markdown, na prévia HTML e no código.
+- Mantém o alinhamento dos cartões na multisseleção e anuncia o estado de seleção aos leitores de tela.
+- Corrige a importação de pastas na web, sinaliza sincronização parcial e espera os envios pendentes antes de apagar a cópia no servidor.
+- Mantém o idioma ao trocar o modelo de voz, revela ocorrências em blocos de código longos e reduz o carregamento inicial da web.
 
 ## 2.6.3 — 2026-12-03
 

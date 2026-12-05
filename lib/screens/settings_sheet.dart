@@ -204,11 +204,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
     );
     var wipeFailed = false;
     if (_wipeServerOnSave) {
-      // Must happen while syncing is still enabled, otherwise the request
-      // has no server to go to.
-      wipeFailed = !await widget.controller.clearServerCopy();
+      wipeFailed = !await widget.controller.turnOffSyncAndClearServer(draft);
+    } else {
+      await widget.controller.updateSettings(draft);
     }
-    await widget.controller.updateSettings(draft);
     if (!mounted) return;
     if (_wipeServerOnSave) {
       ScaffoldMessenger.of(context).showSnackBar(

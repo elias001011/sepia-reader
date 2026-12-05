@@ -10,6 +10,9 @@ import 'tts_engine.dart';
 
 class RemoteSpeechException implements Exception {
   const RemoteSpeechException(this.code, [this.status]);
+  static const languageUnavailable = RemoteSpeechException(
+    'server-language-unavailable',
+  );
   final String code;
   final int? status;
   @override
@@ -21,6 +24,9 @@ class SpeechRecording {
   final Uint8List bytes;
   final String mimeType;
 }
+
+typedef _ServerVoice = ({String id, String language});
+typedef _ServerVoiceCatalog = ({List<TtsVoice> voices, List<String> languages});
 
 /// Providers have fixed HTTPS origins; only the explicitly selected Sépia
 /// server is user-addressable. Redirects never receive credentials.
@@ -36,6 +42,7 @@ class RemoteSpeechClient {
   final String syncUrl, syncToken;
   final http.Client _client;
   final bool _ownsClient;
+  _ServerVoice? _compatibleServerVoice;
   static const maxAudioBytes = 12 * 1024 * 1024;
 
   Uri _azure(String path) {
@@ -155,43 +162,121 @@ class RemoteSpeechClient {
       if (config.provider == 'elevenlabs') {
         return await _elevenLabsVoices(abort);
       }
-      final uri = switch (config.provider) {
-        'azure' => _azure('/cognitiveservices/voices/list'),
-        'sepia' => _server('/api/tts/voices'),
-        _ => throw const RemoteSpeechException('unknown-provider'),
-      };
+      if (config.provider == 'sepia') {
+        return (await _serverVoiceCatalog(abort)).voices;
+      }
+      if (config.provider != 'azure') {
+        throw const RemoteSpeechException('unknown-provider');
+      }
       final decoded = jsonDecode(
         utf8.decode(
-          await _request('GET', uri, abort: abort, limit: 2 * 1024 * 1024),
+          await _request(
+            'GET',
+            _azure('/cognitiveservices/voices/list'),
+            abort: abort,
+            limit: 2 * 1024 * 1024,
+          ),
         ),
       );
-      if (config.provider == 'azure') {
-        return [
-          for (final voice in decoded as List)
-            TtsVoice(
-              id: voice['ShortName'] as String,
-              name:
-                  voice['DisplayName'] as String? ??
-                  voice['ShortName'] as String,
-              locale: voice['Locale'] as String,
-            ),
-        ];
-      }
-      if (config.provider == 'sepia' && (decoded as Map)['enabled'] != true) {
-        throw const RemoteSpeechException('server-tts-disabled');
-      }
       return [
-        for (final voice in (decoded as Map)['voices'] as List)
+        for (final voice in decoded as List)
           TtsVoice(
-            id: (voice['voice_id'] ?? voice['id']) as String,
-            name: voice['name'] as String,
-            locale: (voice['locale'] ?? config.language) as String,
+            id: voice['ShortName'] as String,
+            name:
+                voice['DisplayName'] as String? ?? voice['ShortName'] as String,
+            locale: voice['Locale'] as String,
           ),
       ];
     } on RemoteSpeechException {
       rethrow;
+    } on http.RequestAbortedException {
+      rethrow;
     } catch (_) {
       throw const RemoteSpeechException('invalid-voice-list');
+    }
+  }
+
+  Future<_ServerVoiceCatalog> _serverVoiceCatalog(Future<void>? abort) async {
+    final bytes = await _request(
+      'GET',
+      _server('/api/tts/voices'),
+      abort: abort,
+      limit: 2 * 1024 * 1024,
+    );
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes)) as Map;
+      if (decoded['enabled'] != true) {
+        throw const RemoteSpeechException('server-tts-disabled');
+      }
+      return (
+        voices: [
+          for (final voice in decoded['voices'] as List)
+            TtsVoice(
+              id: (voice['voice_id'] ?? voice['id']) as String,
+              name: voice['name'] as String,
+              locale: (voice['locale'] ?? config.language) as String,
+            ),
+        ],
+        languages: (decoded['languages'] as List?)?.cast<String>() ?? const [],
+      );
+    } on RemoteSpeechException {
+      rethrow;
+    } catch (_) {
+      throw const RemoteSpeechException('invalid-voice-list');
+    }
+  }
+
+  Future<Uint8List> _synthesizeOnServer(
+    String text,
+    double speed,
+    Future<void>? abort,
+  ) async {
+    final preferred = (
+      id: config.voice,
+      language: config.language.split('-').first,
+    );
+    final current = _compatibleServerVoice ?? preferred;
+    Future<Uint8List> request(_ServerVoice voice) => _request(
+      'POST',
+      _server('/api/tts/speech'),
+      headers: {'Content-Type': 'application/json', 'Accept': 'audio/wav'},
+      body: jsonEncode({
+        'text': text,
+        'voice': voice.id,
+        'language': voice.language,
+        'speed': speed,
+      }),
+      abort: abort,
+    );
+
+    try {
+      return await request(current);
+    } on RemoteSpeechException catch (error) {
+      if (error.status != 400) rethrow;
+      // Another device can activate a model with different voices or languages.
+      // Refresh only on rejection and keep the saved preference for later.
+      final catalog = await _serverVoiceCatalog(abort);
+      if (catalog.voices.isEmpty) rethrow;
+      final languages = catalog.languages.map(
+        (locale) => locale.split('-').first,
+      );
+      final language = preferred.language;
+      if (languages.isNotEmpty && !languages.contains(language)) {
+        throw RemoteSpeechException.languageUnavailable;
+      }
+      final voice =
+          catalog.voices
+              .where((voice) => voice.id == preferred.id)
+              .firstOrNull ??
+          catalog.voices
+              .where((voice) => voice.locale.split('-').first == language)
+              .firstOrNull ??
+          catalog.voices.first;
+      final compatible = (id: voice.id, language: language);
+      if (compatible == current) rethrow;
+      final bytes = await request(compatible);
+      _compatibleServerVoice = compatible == preferred ? null : compatible;
+      return bytes;
     }
   }
 
@@ -287,6 +372,26 @@ class RemoteSpeechClient {
     if (text.trim().isEmpty || text.length > 2000) {
       throw const RemoteSpeechException('invalid-text');
     }
+    final bytes = config.provider == 'sepia'
+        ? await _synthesizeOnServer(text, speed, abort)
+        : await _synthesizeInCloud(text, speed, abort);
+    final wav =
+        bytes.length > 12 &&
+        ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
+        ascii.decode(bytes.sublist(8, 12), allowInvalid: true) == 'WAVE';
+    final mp3 =
+        bytes.length > 3 &&
+        (ascii.decode(bytes.sublist(0, 3), allowInvalid: true) == 'ID3' ||
+            (bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0));
+    if (!wav && !mp3) throw const RemoteSpeechException('invalid-audio');
+    return SpeechRecording(bytes, wav ? 'audio/wav' : 'audio/mpeg');
+  }
+
+  Future<Uint8List> _synthesizeInCloud(
+    String text,
+    double speed,
+    Future<void>? abort,
+  ) {
     final Uri uri;
     final Map<String, String> headers;
     final String body;
@@ -301,7 +406,7 @@ class RemoteSpeechClient {
           const HtmlEscape(HtmlEscapeMode.attribute).convert(value);
       body =
           '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${xml(config.language)}"><voice name="${xml(config.voice)}"><prosody rate="${((speed - 1) * 100).round()}%">${xml(text)}</prosody></voice></speak>';
-    } else if (config.provider == 'elevenlabs') {
+    } else {
       uri = Uri.https(
         'api.elevenlabs.io',
         '/v1/text-to-speech/${Uri.encodeComponent(config.voice)}',
@@ -317,33 +422,8 @@ class RemoteSpeechClient {
           'language_code': config.language.split('-').first,
         'voice_settings': {'speed': speed},
       });
-    } else {
-      uri = _server('/api/tts/speech');
-      headers = {'Content-Type': 'application/json', 'Accept': 'audio/wav'};
-      body = jsonEncode({
-        'text': text,
-        'voice': config.voice,
-        'language': config.language.split('-').first,
-        'speed': speed,
-      });
     }
-    final bytes = await _request(
-      'POST',
-      uri,
-      headers: headers,
-      body: body,
-      abort: abort,
-    );
-    final wav =
-        bytes.length > 12 &&
-        ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
-        ascii.decode(bytes.sublist(8, 12), allowInvalid: true) == 'WAVE';
-    final mp3 =
-        bytes.length > 3 &&
-        (ascii.decode(bytes.sublist(0, 3), allowInvalid: true) == 'ID3' ||
-            (bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0));
-    if (!wav && !mp3) throw const RemoteSpeechException('invalid-audio');
-    return SpeechRecording(bytes, wav ? 'audio/wav' : 'audio/mpeg');
+    return _request('POST', uri, headers: headers, body: body, abort: abort);
   }
 
   void close() {
