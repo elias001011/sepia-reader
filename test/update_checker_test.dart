@@ -90,6 +90,62 @@ void main() {
     );
   });
 
+  test('usa a página da release quando a API retorna 403 ou 429', () async {
+    for (final status in [403, 429]) {
+      final client = MockClient((request) async {
+        if (request.url.host == 'api.github.com') {
+          return http.Response('limitado', status);
+        }
+        expect(request.followRedirects, isFalse);
+        return http.Response(
+          '',
+          302,
+          headers: {
+            'location': '/elias001011/sepia-reader/releases/tag/v2.1.0',
+          },
+        );
+      });
+      final update = await UpdateChecker(client: client).check(force: true);
+      expect(update?.version, '2.1.0');
+      expect(
+        update?.pageUrl,
+        'https://github.com/elias001011/sepia-reader/releases/tag/v2.1.0',
+      );
+      expect(update?.apkUrl, isNull);
+    }
+  });
+
+  test('não aceita redirecionamento de release para outro site', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'api.github.com') return http.Response('', 403);
+      return http.Response(
+        '',
+        302,
+        headers: {
+          'location': 'https://example.com/elias001011/sepia-reader/releases/tag/v2.1.0',
+        },
+      );
+    });
+    final checker = UpdateChecker(client: client);
+    await expectLater(
+      checker.check(force: true),
+      throwsA(isA<HttpExceptionLike>()),
+    );
+    expect(await checker.isDueForCheck(), isTrue);
+  });
+
+  test('alternativa reconhece versão atual', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'api.github.com') return http.Response('', 403);
+      return http.Response(
+        '',
+        302,
+        headers: {'location': '/elias001011/sepia-reader/releases/tag/v2.0.0'},
+      );
+    });
+    expect(await UpdateChecker(client: client).check(force: true), isNull);
+  });
+
   test('não pergunta de novo antes da hora', () async {
     final checker = UpdateChecker(client: releaseClient(release('v2.1.0')));
     expect(await checker.isDueForCheck(), isTrue);

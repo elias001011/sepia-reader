@@ -5,6 +5,7 @@
 ## 2.6.5 — 2026-12-05
 
 - Restaura a interpretação Markdown de um asterisco isolado como item de lista vazio.
+- Quando a API do GitHub bloqueia a verificação de atualizações no aplicativo instalado, consulta a página da última release como alternativa.
 
 ## 2.6.4 — 2026-12-05
 
