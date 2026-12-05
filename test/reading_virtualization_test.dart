@@ -10,7 +10,7 @@ void main() {
     final document = LibraryDocument(
       id: 'rules',
       title: 'Rules',
-      content: 'Antes\n\n---\n\nDepois\n\n***\n\nFim',
+      content: 'Antes\n\n---\n\nDepois\n\n***\n\nFim\n\n*\n\nOutra cena.',
       extension: 'md',
       createdAt: now,
       updatedAt: now,
@@ -39,13 +39,20 @@ void main() {
           (decoration.border! as Border).top.style == BorderStyle.solid &&
           (decoration.border! as Border).bottom.style == BorderStyle.none;
     });
-    expect(rules, findsNWidgets(2));
+    expect(rules, findsNWidgets(3));
     for (final rule in rules.evaluate()) {
       expect(
         tester.getSize(find.byWidget(rule.widget)).width,
         greaterThan(200),
       );
     }
+  });
+
+  test('only a standalone asterisk becomes a section rule', () {
+    expect(markdownChunkData('*', ''), '---');
+    expect(markdownChunkData('  *  ', ''), '---');
+    expect(markdownChunkData('* item', ''), '* item');
+    expect(markdownChunkData('~~~\n*\n~~~', ''), '~~~\n*\n~~~');
   });
 
   testWidgets('markdown reading view only builds on-screen paragraphs', (

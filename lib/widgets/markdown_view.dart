@@ -304,8 +304,11 @@ bool isLinkDefinitionOnly(String chunk) {
 
 bool isMathBlock(String chunk) => _mathBlock.hasMatch(chunk);
 
-String markdownChunkData(String chunk, String definitions) =>
-    chunk.contains('[') ? '${rewriteFootnotes(chunk)}$definitions' : chunk;
+String markdownChunkData(String chunk, String definitions) {
+  // A lone asterisk between paragraphs is commonly used as a scene break.
+  if (chunk.trim() == '*') return '---';
+  return chunk.contains('[') ? '${rewriteFootnotes(chunk)}$definitions' : chunk;
+}
 
 String formulaBlockText(String source) =>
     source.trim().replaceAll(RegExp(r'^\$\$|\$\$$'), '').trim();
