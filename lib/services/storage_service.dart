@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_settings.dart';
 import '../models/bookmark.dart';
+import '../models/document_summary.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
 import '../models/reading_voice.dart';
@@ -61,6 +62,7 @@ class StorageService {
   static const _libraryIntroSeenKey = 'sepia.libraryIntroSeen.v1';
   static const _foldersKey = 'sepia.folders.v1';
   static const _bookmarksKey = 'sepia.bookmarks.v1';
+  static const _summariesKey = 'sepia.summaries.v1';
   static const _syncConfigKey = 'sepia.syncconfig.v1';
   static const _lastSyncKey = 'sepia.lastsync.v1';
 
@@ -254,6 +256,11 @@ class StorageService {
   Future<List<ReadingBookmark>> loadLocalBookmarks() async {
     final prefs = await SharedPreferences.getInstance();
     return _decodeListRaw(prefs.getString(_bookmarksKey), _decodeBookmarks);
+  }
+
+  Future<List<DocumentSummary>> loadLocalSummaries() async {
+    final prefs = await SharedPreferences.getInstance();
+    return _decodeListRaw(prefs.getString(_summariesKey), _decodeSummaries);
   }
 
   Future<AppSettings> loadLocalSettings() async {
@@ -705,6 +712,73 @@ class StorageService {
     unawaited(_pushJson('/api/bookmarks', json));
   }
 
+  Future<List<DocumentSummary>> loadSummaries({
+    void Function(bool)? onSynced,
+  }) async {
+    var synced = false;
+    final summaries = await _loadMerged(
+      key: _summariesKey,
+      path: '/api/summaries',
+      decode: _decodeSummaries,
+      encode: (summary) => summary.toJson(),
+      onSynced: (ok) => synced = ok,
+    );
+    if (!synced && await _serverLacksSummaries()) {
+      // A server from before summaries existed has nothing to sync for
+      // this collection; that is not a partial sync, the summaries simply
+      // stay on this device until the server is updated.
+      synced = true;
+    }
+    onSynced?.call(synced);
+    return summaries;
+  }
+
+  /// True only when `/healthz` answered and its API list has no summaries
+  /// endpoint. Unreachable or unparseable answers stay false, so a real
+  /// outage still reports as partial.
+  Future<bool> _serverLacksSummaries() async {
+    final config = await loadSyncConfig();
+    final uri = _resolve('/healthz', config);
+    if (uri == null) return false;
+    try {
+      final response = await serverRequest(
+        _client,
+        'GET',
+        uri,
+      ).timeout(_probeTimeout);
+      if (response.statusCode != 200) return false;
+      final decoded = await decodeStoredJson(utf8.decode(response.bodyBytes));
+      if (decoded is! Map) return false;
+      final api = decoded['api'];
+      return api is List && !api.contains('/api/summaries');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  List<DocumentSummary> _decodeSummaries(List<dynamic> raw) => raw
+      .map((item) {
+        try {
+          return DocumentSummary.fromJson(
+            Map<String, dynamic>.from(item as Map),
+          );
+        } catch (error) {
+          debugPrint('sepia: dropping unreadable summary: $error');
+          return null;
+        }
+      })
+      .whereType<DocumentSummary>()
+      .toList();
+
+  Future<void> saveSummaries(List<DocumentSummary> summaries) async {
+    final json = summaries.map((summary) => summary.toJson()).toList();
+    await (await SharedPreferences.getInstance()).setString(
+      _summariesKey,
+      jsonEncode(json),
+    );
+    unawaited(_pushJson('/api/summaries', json));
+  }
+
   Future<void> saveDocuments(List<LibraryDocument> documents) async {
     // Snapshot before the first await: AppController owns a mutable list, and a
     // later edit must not leak into this older snapshot while prefs loads.
@@ -867,6 +941,7 @@ class StorageService {
       List<LibraryDocument> documents,
       List<LibraryFolder> folders,
       List<ReadingBookmark> bookmarks,
+      List<DocumentSummary> summaries,
       AppSettings settings,
       int syncedCollections,
     })
@@ -889,18 +964,21 @@ class StorageService {
       loadDocuments(onSynced: countSuccess),
       loadFolders(onSynced: countSuccess),
       loadBookmarks(onSynced: countSuccess),
+      loadSummaries(onSynced: countSuccess),
       loadSettings(onSynced: countSuccess),
     ]);
     final documents = results[0] as List<LibraryDocument>;
     final folders = results[1] as List<LibraryFolder>;
     final bookmarks = results[2] as List<ReadingBookmark>;
-    final settings = results[3] as AppSettings;
+    final summaries = results[3] as List<DocumentSummary>;
+    final settings = results[4] as AppSettings;
     if (generation != _connectionGeneration) syncedCollections = 0;
     if (syncedCollections == results.length) await _markSynced();
     return (
       documents: documents,
       folders: folders,
       bookmarks: bookmarks,
+      summaries: summaries,
       settings: settings,
       syncedCollections: syncedCollections,
     );
@@ -927,7 +1005,10 @@ class StorageService {
           },
           body: await encodeStoredJson(body),
         ).timeout(_networkTimeout);
-        return response.statusCode == 200;
+        // An old server without the summaries endpoint has no summary
+        // copy to erase; its 404 there is success, not failure.
+        return response.statusCode == 200 ||
+            (path == '/api/summaries' && response.statusCode == 404);
       } catch (error) {
         debugPrint('sepia: clearing $path failed: $error');
         return false;
@@ -938,6 +1019,7 @@ class StorageService {
       put('/api/documents', const []),
       put('/api/folders', const []),
       put('/api/bookmarks', const []),
+      put('/api/summaries', const []),
       put('/api/settings', const <String, dynamic>{}),
     ]);
     return results.every((ok) => ok);

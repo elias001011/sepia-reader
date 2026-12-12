@@ -1389,4 +1389,174 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get remoteElevenLanguageHint =>
       'Multilingual v2 detects the language from the text. Other models receive this language when supported.';
+
+  @override
+  String get summaryAction => 'Summary';
+
+  @override
+  String get summaryTitle => 'Summary';
+
+  @override
+  String get summaryEmpty => 'This document has no summary yet.';
+
+  @override
+  String get summaryGenerate => 'Generate summary';
+
+  @override
+  String get summaryRegenerate => 'Generate again';
+
+  @override
+  String get summaryRegenerateConfirm =>
+      'Generate a new summary? The document will be sent to the AI again and the saved summary replaced.';
+
+  @override
+  String get summaryDelete => 'Delete summary';
+
+  @override
+  String get summaryDeleteConfirm => 'Delete this document\'s saved summary?';
+
+  @override
+  String get summaryCopy => 'Copy';
+
+  @override
+  String get summaryCopied => 'Summary copied';
+
+  @override
+  String get summaryGenerating => 'Generating summary…';
+
+  @override
+  String summaryGeneratingPart(int done, int total) {
+    return 'Generating summary… part $done of $total';
+  }
+
+  @override
+  String get summaryCancel => 'Cancel';
+
+  @override
+  String get summaryStale =>
+      'The document changed after this summary was generated.';
+
+  @override
+  String summaryMeta(String model, String locale, String date) {
+    return '$model · $locale · $date';
+  }
+
+  @override
+  String get summaryAiOff =>
+      'Summary AI is off. Turn it on in settings to generate summaries.';
+
+  @override
+  String get summaryConfigureAi => 'Configure AI';
+
+  @override
+  String get summaryDocumentChanged =>
+      'The document changed while generating, so the summary was not saved.';
+
+  @override
+  String get summaryErrorNotConfigured =>
+      'Configure the AI and allow sending to generate the summary.';
+
+  @override
+  String get summaryErrorEmptyDocument =>
+      'The document is empty; there is nothing to summarize.';
+
+  @override
+  String get summaryErrorAuthentication =>
+      'The API key was refused. Check the key in the AI settings.';
+
+  @override
+  String get summaryErrorQuota =>
+      'Gemini quota or request limit reached. Try again later.';
+
+  @override
+  String get summaryErrorNetwork =>
+      'Could not reach Gemini. Check the connection and try again.';
+
+  @override
+  String get summaryErrorProvider =>
+      'Gemini refused the request. Try again or check the configured model.';
+
+  @override
+  String get summaryErrorEmptyResult =>
+      'Gemini returned no summary. Nothing was saved.';
+
+  @override
+  String get aiSection => 'Summary AI';
+
+  @override
+  String get aiSectionDescription =>
+      'Summarizes one document from its … menu. The summary is saved and syncs with the server; reopening the window sends nothing.';
+
+  @override
+  String get aiMode => 'Mode';
+
+  @override
+  String get aiModeOff => 'Off';
+
+  @override
+  String get aiModeGemini => 'Gemini (cloud)';
+
+  @override
+  String get aiGeminiKey => 'Gemini API key';
+
+  @override
+  String get aiGeminiModel => 'Model';
+
+  @override
+  String get aiGeminiModelHint =>
+      'Default: the latest stable Flash-Lite when this version shipped.';
+
+  @override
+  String get aiGeminiConsent =>
+      'I allow sending the document\'s content to Google when generating a summary';
+
+  @override
+  String get aiGeminiConsentHint =>
+      'Only the chosen document is sent, and only when you tap generate. The key stays in this device\'s secure storage, outside sync.';
+
+  @override
+  String get aiSave => 'Save';
+
+  @override
+  String get aiForget => 'Delete this device\'s AI configuration';
+
+  @override
+  String get aiKeyRequired => 'Enter the API key to use Gemini.';
+
+  @override
+  String get aiConsentRequired => 'Allow sending to Google to use Gemini.';
+
+  @override
+  String get aiSaved => 'AI configuration saved';
+
+  @override
+  String get aiModeLocal => 'On this device (local)';
+
+  @override
+  String get aiLocalModel => 'Local model';
+
+  @override
+  String get aiLocalHint =>
+      'The document never leaves the device. The model downloads once and can be deleted anytime. Smaller models are faster but summarize worse.';
+
+  @override
+  String get aiLocalInstalled => 'Downloaded on this device';
+
+  @override
+  String get aiLocalNotInstalled => 'Not downloaded yet';
+
+  @override
+  String get aiLocalDownload => 'Download model';
+
+  @override
+  String get aiLocalDelete => 'Delete downloaded model';
+
+  @override
+  String aiLocalDownloading(int percent) {
+    return 'Downloading… $percent%';
+  }
+
+  @override
+  String get aiLocalDownloadFailed =>
+      'The download failed. Check the connection and try again.';
 }

@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/app_settings.dart';
 import '../models/bookmark.dart';
+import '../models/document_summary.dart';
 import '../models/folder_import.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
@@ -13,6 +14,7 @@ import '../models/syncable.dart';
 import '../services/bundled_reader_fonts.dart';
 import '../services/document_kind.dart';
 import '../services/custom_fonts.dart';
+import '../services/ai/ai_config.dart';
 import '../services/storage_service.dart';
 import '../services/tts/voice_download_manager.dart';
 import '../services/tts/remote_speech_config.dart';
@@ -46,10 +48,12 @@ class AppController extends ChangeNotifier {
   /// started one does not take a several-hundred-megabyte install with it.
   final VoiceDownloadManager voiceDownloads = VoiceDownloadManager();
   final RemoteSpeechStore remoteSpeech = RemoteSpeechStore();
+  final AiSummaryConfigStore aiSummaryConfig = AiSummaryConfigStore();
   final Uuid _uuid = const Uuid();
   final List<LibraryDocument> _documents = [];
   final List<LibraryFolder> _folders = [];
   final List<ReadingBookmark> _bookmarks = [];
+  final List<DocumentSummary> _summaries = [];
   AppSettings _settings = const AppSettings();
   bool _firstLibraryIntro = false;
   Future<SyncRunResult>? _syncInFlight;
@@ -100,6 +104,17 @@ class AppController extends ChangeNotifier {
     return List.unmodifiable(matches);
   }
 
+  /// The saved summary for [documentId], or null when none exists (or it was
+  /// deleted). Reading it never calls the AI: regeneration is explicit.
+  DocumentSummary? summaryForDocument(String documentId) {
+    for (final summary in _summaries) {
+      if (summary.documentId == documentId && !summary.isDeleted) {
+        return summary;
+      }
+    }
+    return null;
+  }
+
   bool _libraryUnreadable = false;
 
   /// True once, right after a start where the saved library could not be read
@@ -122,6 +137,7 @@ class AppController extends ChangeNotifier {
     _documents.addAll(await _storage.loadLocalDocuments());
     _libraryUnreadable = _storage.documentsUnreadable;
     _bookmarks.addAll(await _storage.loadLocalBookmarks());
+    _summaries.addAll(await _storage.loadLocalSummaries());
     _firstLibraryIntro = await _storage.claimFirstLibraryIntro();
     _observeMutationTimes();
     // "Empty" means no *live* documents: a library whose documents were all
@@ -243,8 +259,10 @@ class AppController extends ChangeNotifier {
       _bookmarks[i] = bookmark.copyWith(updatedAt: now, deletedAt: now);
       hadBookmarks = true;
     }
+    final hadSummary = _tombstoneSummaries({id}, now);
     await _persistDocuments();
     if (hadBookmarks) await _persistBookmarks();
+    if (hadSummary) await _persistSummaries();
     notifyListeners();
   }
 
@@ -397,10 +415,12 @@ class AppController extends ChangeNotifier {
         _bookmarks[i] = _bookmarks[i].copyWith(updatedAt: now, deletedAt: now);
       }
     }
+    _tombstoneSummaries(doomedDocuments, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
+      _persistSummaries(),
     ]);
     notifyListeners();
   }
@@ -482,10 +502,12 @@ class AppController extends ChangeNotifier {
         _bookmarks[i] = _bookmarks[i].copyWith(updatedAt: now, deletedAt: now);
       }
     }
+    _tombstoneSummaries(documentIds, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
+      _persistSummaries(),
     ]);
     notifyListeners();
   }
@@ -645,6 +667,67 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Stores a freshly generated summary. Returns false without saving when
+  /// the document was deleted or edited while generation ran, so a summary
+  /// is never attached to a version it did not read.
+  Future<bool> saveDocumentSummary({
+    required LibraryDocument document,
+    required String text,
+    required String locale,
+    required String provider,
+    required String model,
+  }) async {
+    final current = documentById(document.id);
+    if (current == null ||
+        documentSummarySourceHash(current) !=
+            documentSummarySourceHash(document)) {
+      return false;
+    }
+    final now = _nextMutationTime();
+    final existingIndex = _summaries.indexWhere(
+      (summary) => summary.documentId == document.id,
+    );
+    final summary = DocumentSummary(
+      documentId: document.id,
+      text: text,
+      locale: locale,
+      provider: provider,
+      model: model,
+      sourceHash: documentSummarySourceHash(document),
+      createdAt: existingIndex == -1 || _summaries[existingIndex].isDeleted
+          ? now
+          : _summaries[existingIndex].createdAt,
+      updatedAt: now,
+    );
+    if (existingIndex == -1) {
+      _summaries.add(summary);
+    } else {
+      _summaries[existingIndex] = summary;
+    }
+    await _persistSummaries();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> deleteDocumentSummary(String documentId) async {
+    if (!_tombstoneSummaries({documentId}, _nextMutationTime())) return;
+    await _persistSummaries();
+    notifyListeners();
+  }
+
+  bool _tombstoneSummaries(Set<String> documentIds, DateTime now) {
+    var changed = false;
+    for (var i = 0; i < _summaries.length; i++) {
+      final summary = _summaries[i];
+      if (!documentIds.contains(summary.documentId) || summary.isDeleted) {
+        continue;
+      }
+      _summaries[i] = summary.copyWith(updatedAt: now, deletedAt: now);
+      changed = true;
+    }
+    return changed;
+  }
+
   Future<ReadingVoice?> loadReadingVoice(String id) =>
       _storage.loadReadingVoice(id);
 
@@ -734,6 +817,23 @@ class AppController extends ChangeNotifier {
     final mergedBookmarks = purgeExpiredTombstones(
       mergeById(_bookmarks, result.bookmarks),
     );
+    final liveDocumentIds = mergedDocuments
+        .where((document) => !document.isDeleted)
+        .map((document) => document.id)
+        .toSet();
+    final now = DateTime.now().toUtc();
+    final mergedSummaries = purgeExpiredTombstones(
+      mergeById(_summaries, result.summaries).map((summary) {
+        // A document deleted on a client from before summaries existed
+        // leaves its summary alive on the server. Tombstone orphans here
+        // so the text of a deleted document does not linger forever.
+        if (!summary.isDeleted &&
+            !liveDocumentIds.contains(summary.documentId)) {
+          return summary.copyWith(updatedAt: now, deletedAt: now);
+        }
+        return summary;
+      }).toList(),
+    );
     // StorageService already resolved the local/remote settings clocks. Trust
     // that answer unless the user changed settings after this sync began; in
     // that case updateSettings stamped a different clock and the live draft
@@ -752,6 +852,9 @@ class AppController extends ChangeNotifier {
     _bookmarks
       ..clear()
       ..addAll(mergedBookmarks);
+    _summaries
+      ..clear()
+      ..addAll(mergedSummaries);
     _settings = mergedSettings;
     _visibleDocuments = null;
     _visibleFolders = null;
@@ -769,6 +872,9 @@ class AppController extends ChangeNotifier {
     if (!sameRecordVersions(mergedBookmarks, result.bookmarks)) {
       await _storage.saveBookmarks(mergedBookmarks);
     }
+    if (!sameRecordVersions(mergedSummaries, result.summaries)) {
+      await _storage.saveSummaries(mergedSummaries);
+    }
     if (jsonEncode(mergedSettings.toJson()) !=
         jsonEncode(result.settings.toJson())) {
       await _storage.saveSettings(mergedSettings);
@@ -776,7 +882,7 @@ class AppController extends ChangeNotifier {
     if (!BundledReaderFonts.lazy) await loadReaderFont();
     notifyListeners();
     return switch (result.syncedCollections) {
-      4 => SyncRunResult.done,
+      5 => SyncRunResult.done,
       0 => SyncRunResult.failed,
       _ => SyncRunResult.partial,
     };
@@ -811,6 +917,7 @@ class AppController extends ChangeNotifier {
       ..._documents,
       ..._folders,
       ..._bookmarks,
+      ..._summaries,
     ]) {
       if (_mutationClock == null || record.updatedAt.isAfter(_mutationClock!)) {
         _mutationClock = record.updatedAt.toUtc();
@@ -839,6 +946,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _persistBookmarks() => _storage.saveBookmarks(_bookmarks);
+
+  Future<void> _persistSummaries() => _storage.saveSummaries(_summaries);
 
   Future<void> _persistLibrary() async {
     await Future.wait([_persistDocuments(), _persistFolders()]);

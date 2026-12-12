@@ -26,6 +26,7 @@ import '../widgets/sheet_scaffold.dart';
 import '../widgets/voice_download_banner.dart';
 import 'editor_screen.dart';
 import 'folder_destination_sheet.dart';
+import 'document_summary_sheet.dart';
 import 'settings_sheet.dart';
 
 const _libraryMaxWidth = 1180.0;
@@ -620,6 +621,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         actions: {
           document.isFavorite ? context.l10n.unfavorite : context.l10n.favorite:
               () => widget.controller.toggleFavorite(document.id),
+          context.l10n.summaryAction: () => _openSummary(document),
           context.l10n.rename: () => _renameDocument(document),
           context.l10n.moveTo: () => _moveDocument(document),
           context.l10n.exportLabel: () => _export(document),
@@ -640,6 +642,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       onRename: () => _renameDocument(document),
       onMove: () => _moveDocument(document),
       onExport: () => _export(document),
+      onSummary: () => _openSummary(document),
       onDelete: () => _confirmDelete(document),
     );
   }
@@ -921,21 +924,34 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ? _headerHeight
       : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
 
+  static const _barButtonSize = 40.0;
+
   Widget _barIconButton({
     required String tooltip,
     required IconData icon,
     required VoidCallback onPressed,
-  }) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    icon: Icon(icon),
-    visualDensity: VisualDensity.compact,
-    padding: EdgeInsets.zero,
-    constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-    style: IconButton.styleFrom(
-      fixedSize: const Size.square(40),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  }) => SizedBox.square(
+    dimension: _barButtonSize,
+    child: IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon, size: 22),
       padding: EdgeInsets.zero,
+      visualDensity: VisualDensity.standard,
+      alignment: Alignment.center,
+      constraints: const BoxConstraints.tightFor(
+        width: _barButtonSize,
+        height: _barButtonSize,
+      ),
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(_barButtonSize),
+        minimumSize: const Size.square(_barButtonSize),
+        maximumSize: const Size.square(_barButtonSize),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.standard,
+        alignment: Alignment.center,
+      ),
     ),
   );
 
@@ -1869,6 +1885,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  void _openSummary(LibraryDocument document) {
+    showAppSheet<void>(
+      context: context,
+      enableDrag: false,
+      builder: (_) => DocumentSummarySheet(
+        controller: widget.controller,
+        documentId: document.id,
+      ),
+    );
+  }
+
   Future<void> _confirmDelete(LibraryDocument document) async {
     final confirmed = await showSheetConfirm(
       context: context,
@@ -1906,6 +1933,7 @@ class _EntryMenu extends StatelessWidget {
       context.l10n.exportLabel: Icons.download_rounded,
       context.l10n.delete: Icons.delete_outline_rounded,
       context.l10n.favorite: Icons.star_border_rounded,
+      context.l10n.summaryAction: Icons.auto_awesome_rounded,
       context.l10n.unfavorite: Icons.star_rounded,
     };
     return IconButton(
@@ -2088,6 +2116,7 @@ class _DocumentCard extends StatelessWidget {
     required this.onRename,
     required this.onMove,
     required this.onExport,
+    required this.onSummary,
     required this.onDelete,
   });
   final LibraryDocument document;
@@ -2100,6 +2129,7 @@ class _DocumentCard extends StatelessWidget {
   final VoidCallback onRename;
   final VoidCallback onMove;
   final VoidCallback onExport;
+  final VoidCallback onSummary;
   final VoidCallback onDelete;
 
   @override
@@ -2183,6 +2213,7 @@ class _DocumentCard extends StatelessWidget {
                         context.l10n.rename: onRename,
                         context.l10n.moveTo: onMove,
                         context.l10n.exportLabel: onExport,
+                        context.l10n.summaryAction: onSummary,
                         context.l10n.delete: onDelete,
                       },
                     ),

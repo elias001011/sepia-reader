@@ -29,6 +29,7 @@ Leitor, biblioteca e editor de Markdown feito em Flutter. O Sépia foi pensado p
   - **Supertonic 3 INT8** (~145 MB) — vozes M1, M2, F1 e F2 em um pacote local menor;
   - **Piper** (~80 MB) — alternativa neural menor, com qualidade de pronúncia variável;
   - **Kokoro** (~400 MB) — mais natural, para quem tem espaço e memória sobrando;
+- **resumo por IA (opcional)** — pelo menu `...` de um documento, resume no idioma do sistema operacional, com o Gemini usando sua própria chave ou com um modelo local baixado no aparelho (Liquid LFM3-1.7B, Qwen3.5-0.8B ou Liquid LFM2.5-350M); nasce desligado, o Gemini pede autorização explícita e o resumo fica salvo e sincronizado, sem reenviar o arquivo ao reabrir. Na Lite só o Gemini, sem dependência nova;
 - **voz por API ou servidor** — Azure Speech, ElevenLabs ou Supertonic 3 e tiny-voca no seu servidor Sépia, também na Lite; chave própria, autorização explícita e prévia antes de aplicar. Veja [TTS remoto](docs/TTS-REMOTO.md);
 - o painel de voz do leitor permite prévia e ajustes por documento, com opção de seguir as configurações globais;
 - as vozes neurais locais rodam offline no próprio aparelho via sherpa-onnx: nenhum texto sai do dispositivo, sem API e sem chave;
@@ -85,6 +86,8 @@ Cada Release traz **duas** builds Android do mesmo app:
 | TTS por API ou servidor | sim | sim, sem modelos neurais locais |
 | Fontes, temas e as 16 paletas de leitura | idênticas nos dois, **empacotadas** (offline) | ← |
 | Editor, marcadores, navegação por capítulos | sim | sim |
+| Resumo por IA (Gemini, chave própria) | sim | sim, sem dependência nova |
+| Resumo por IA local (modelo baixado) | sim | não |
 | Sincronização com servidor próprio | sim | sim |
 | Aviso de nova versão | aponta para os APKs `sepia-*` | aponta para os APKs `sepia-lite-*` |
 | `applicationId` | `dev.elias.sepia_reader` | `dev.elias.sepia_reader.lite` (as duas convivem no mesmo aparelho) |
@@ -162,7 +165,7 @@ são anexados a cada GitHub Release.
 
 `sepia-<versão>-server.py` é um único arquivo Python (só a biblioteca padrão,
 3.9+). Ele expõe uma API JSON pequena e atômica em `/api/documents`,
-`/api/folders`, `/api/settings` e `/api/bookmarks` — é isso que os apps Android
+`/api/folders`, `/api/settings`, `/api/bookmarks` e `/api/summaries` — é isso que os apps Android
 (Sépia **e** Sépia Lite) e a web usam para manter a biblioteca igual em vários
 aparelhos. Nenhum conteúdo passa por terceiros: os dados ficam em arquivos JSON
 ao lado do script. Ele **não** é o app Flutter — pra hospedar o sync você nunca
