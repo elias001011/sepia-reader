@@ -63,8 +63,12 @@
   "documentSearchCount": "{current} of {total} matches",
   "@documentSearchCount": {
     "placeholders": {
-      "current": {"type": "int"},
-      "total": {"type": "int"}
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
     }
   },
   "librarySearch": "Search…",
@@ -83,9 +87,21 @@
   "actionsLabel": "Actions",
   "root": "Library root",
   "expandFolder": "Show subfolders of {folder}",
-  "@expandFolder": { "placeholders": { "folder": { "type": "String" } } },
+  "@expandFolder": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
   "collapseFolder": "Hide subfolders of {folder}",
-  "@collapseFolder": { "placeholders": { "folder": { "type": "String" } } },
+  "@collapseFolder": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
   "moveTo": "Move to…",
   "moveDocument": "Move document",
   "openFolder": "Open folder",
@@ -688,5 +704,84 @@
   "remoteEngineHint": "Uses the network and moves speech synthesis off the device.",
   "remoteConfigure": "Configure remote speech",
   "remoteEnableServer": "Enable server speech",
-  "remoteElevenLanguageHint": "Multilingual v2 detects the language from the text. Other models receive this language when supported."
+  "remoteElevenLanguageHint": "Multilingual v2 detects the language from the text. Other models receive this language when supported.",
+  "summaryAction": "Summary",
+  "summaryTitle": "Summary",
+  "summaryEmpty": "This document has no summary yet.",
+  "summaryGenerate": "Generate summary",
+  "summaryRegenerate": "Generate again",
+  "summaryRegenerateConfirm": "Generate a new summary? The document will be sent to the AI again and the saved summary replaced.",
+  "summaryDelete": "Delete summary",
+  "summaryDeleteConfirm": "Delete this document's saved summary?",
+  "summaryCopy": "Copy",
+  "summaryCopied": "Summary copied",
+  "summaryGenerating": "Generating summary…",
+  "summaryGeneratingPart": "Generating summary… part {done} of {total}",
+  "@summaryGeneratingPart": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryCancel": "Cancel",
+  "summaryStale": "The document changed after this summary was generated.",
+  "summaryMeta": "{model} · {locale} · {date}",
+  "@summaryMeta": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      },
+      "locale": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "summaryAiOff": "Summary AI is off. Turn it on in settings to generate summaries.",
+  "summaryConfigureAi": "Configure AI",
+  "summaryDocumentChanged": "The document changed while generating, so the summary was not saved.",
+  "summaryErrorNotConfigured": "Configure the AI and allow sending to generate the summary.",
+  "summaryErrorEmptyDocument": "The document is empty; there is nothing to summarize.",
+  "summaryErrorAuthentication": "The API key was refused. Check the key in the AI settings.",
+  "summaryErrorQuota": "Gemini quota or request limit reached. Try again later.",
+  "summaryErrorNetwork": "Could not reach Gemini. Check the connection and try again.",
+  "summaryErrorProvider": "Gemini refused the request. Try again or check the configured model.",
+  "summaryErrorEmptyResult": "Gemini returned no summary. Nothing was saved.",
+  "aiSection": "Summary AI",
+  "aiSectionDescription": "Summarizes one document from its … menu. The summary is saved and syncs with the server; reopening the window sends nothing.",
+  "aiMode": "Mode",
+  "aiModeOff": "Off",
+  "aiModeGemini": "Gemini (cloud)",
+  "aiGeminiKey": "Gemini API key",
+  "aiGeminiModel": "Model",
+  "aiGeminiModelHint": "Default: the latest stable Flash-Lite when this version shipped.",
+  "aiGeminiConsent": "I allow sending the document's content to Google when generating a summary",
+  "aiGeminiConsentHint": "Only the chosen document is sent, and only when you tap generate. The key stays in this device's secure storage, outside sync.",
+  "aiSave": "Save",
+  "aiForget": "Delete this device's AI configuration",
+  "aiKeyRequired": "Enter the API key to use Gemini.",
+  "aiConsentRequired": "Allow sending to Google to use Gemini.",
+  "aiSaved": "AI configuration saved",
+  "aiModeLocal": "On this device (local)",
+  "aiLocalModel": "Local model",
+  "aiLocalHint": "The document never leaves the device. The model downloads once and can be deleted anytime. Smaller models are faster but summarize worse.",
+  "aiLocalInstalled": "Downloaded on this device",
+  "aiLocalNotInstalled": "Not downloaded yet",
+  "aiLocalDownload": "Download model",
+  "aiLocalDelete": "Delete downloaded model",
+  "aiLocalDownloading": "Downloading… {percent}%",
+  "@aiLocalDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "aiLocalDownloadFailed": "The download failed. Check the connection and try again."
 }

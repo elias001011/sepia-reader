@@ -680,5 +680,84 @@
   "remoteEngineHint": "Usa a conexão de rede e poupa o processamento de síntese no aparelho.",
   "remoteConfigure": "Configurar TTS remoto",
   "remoteEnableServer": "Habilitar TTS no servidor",
-  "remoteElevenLanguageHint": "O Multilingual v2 detecta o idioma pelo texto. Outros modelos recebem este idioma quando compatível."
+  "remoteElevenLanguageHint": "O Multilingual v2 detecta o idioma pelo texto. Outros modelos recebem este idioma quando compatível.",
+  "summaryAction": "Resumo",
+  "summaryTitle": "Resumo",
+  "summaryEmpty": "Este documento ainda não tem resumo.",
+  "summaryGenerate": "Gerar resumo",
+  "summaryRegenerate": "Gerar de novo",
+  "summaryRegenerateConfirm": "Gerar um novo resumo? O documento será enviado de novo para a IA e o resumo salvo será substituído.",
+  "summaryDelete": "Apagar resumo",
+  "summaryDeleteConfirm": "Apagar o resumo salvo deste documento?",
+  "summaryCopy": "Copiar",
+  "summaryCopied": "Resumo copiado",
+  "summaryGenerating": "Gerando resumo…",
+  "summaryGeneratingPart": "Gerando resumo… parte {done} de {total}",
+  "@summaryGeneratingPart": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryCancel": "Cancelar",
+  "summaryStale": "O documento mudou depois que este resumo foi gerado.",
+  "summaryMeta": "{model} · {locale} · {date}",
+  "@summaryMeta": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      },
+      "locale": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "summaryAiOff": "A IA de resumo está desligada. Ligue nas configurações para gerar resumos.",
+  "summaryConfigureAi": "Configurar IA",
+  "summaryDocumentChanged": "O documento mudou durante a geração, então o resumo não foi salvo.",
+  "summaryErrorNotConfigured": "Configure a IA e autorize o envio para gerar o resumo.",
+  "summaryErrorEmptyDocument": "O documento está vazio, não há o que resumir.",
+  "summaryErrorAuthentication": "A chave da API foi recusada. Confira a chave nas configurações da IA.",
+  "summaryErrorQuota": "Cota ou limite de solicitações do Gemini atingido. Tente novamente mais tarde.",
+  "summaryErrorNetwork": "Não foi possível falar com o Gemini. Confira a conexão e tente de novo.",
+  "summaryErrorProvider": "O Gemini recusou a solicitação. Tente novamente ou confira o modelo configurado.",
+  "summaryErrorEmptyResult": "O Gemini não devolveu um resumo. Nada foi salvo.",
+  "aiSection": "IA de resumo",
+  "aiSectionDescription": "Resume um documento pelo menu … do arquivo. O resumo fica salvo e sincroniza com o servidor; abrir a janela de novo não envia nada.",
+  "aiMode": "Modo",
+  "aiModeOff": "Desligada",
+  "aiModeGemini": "Gemini (nuvem)",
+  "aiGeminiKey": "Chave da API do Gemini",
+  "aiGeminiModel": "Modelo",
+  "aiGeminiModelHint": "Padrão: o Flash-Lite estável mais recente quando esta versão saiu.",
+  "aiGeminiConsent": "Autorizo enviar o conteúdo do documento ao Google ao gerar um resumo",
+  "aiGeminiConsentHint": "Só o documento escolhido é enviado, e só quando você toca em gerar. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.",
+  "aiSave": "Salvar",
+  "aiForget": "Apagar a configuração da IA deste aparelho",
+  "aiKeyRequired": "Informe a chave da API para usar o Gemini.",
+  "aiConsentRequired": "Autorize o envio ao Google para usar o Gemini.",
+  "aiSaved": "Configuração da IA salva",
+  "aiModeLocal": "Neste aparelho (local)",
+  "aiLocalModel": "Modelo local",
+  "aiLocalHint": "O documento não sai do aparelho. O modelo é baixado uma vez e pode ser apagado quando quiser. Modelos menores são mais rápidos, mas resumem pior.",
+  "aiLocalInstalled": "Baixado neste aparelho",
+  "aiLocalNotInstalled": "Ainda não baixado",
+  "aiLocalDownload": "Baixar modelo",
+  "aiLocalDelete": "Apagar modelo baixado",
+  "aiLocalDownloading": "Baixando… {percent}%",
+  "@aiLocalDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "aiLocalDownloadFailed": "O download falhou. Confira a conexão e tente de novo."
 }

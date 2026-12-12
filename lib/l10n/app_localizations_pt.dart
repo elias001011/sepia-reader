@@ -1392,4 +1392,175 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get remoteElevenLanguageHint =>
       'O Multilingual v2 detecta o idioma pelo texto. Outros modelos recebem este idioma quando compatível.';
+
+  @override
+  String get summaryAction => 'Resumo';
+
+  @override
+  String get summaryTitle => 'Resumo';
+
+  @override
+  String get summaryEmpty => 'Este documento ainda não tem resumo.';
+
+  @override
+  String get summaryGenerate => 'Gerar resumo';
+
+  @override
+  String get summaryRegenerate => 'Gerar de novo';
+
+  @override
+  String get summaryRegenerateConfirm =>
+      'Gerar um novo resumo? O documento será enviado de novo para a IA e o resumo salvo será substituído.';
+
+  @override
+  String get summaryDelete => 'Apagar resumo';
+
+  @override
+  String get summaryDeleteConfirm => 'Apagar o resumo salvo deste documento?';
+
+  @override
+  String get summaryCopy => 'Copiar';
+
+  @override
+  String get summaryCopied => 'Resumo copiado';
+
+  @override
+  String get summaryGenerating => 'Gerando resumo…';
+
+  @override
+  String summaryGeneratingPart(int done, int total) {
+    return 'Gerando resumo… parte $done de $total';
+  }
+
+  @override
+  String get summaryCancel => 'Cancelar';
+
+  @override
+  String get summaryStale =>
+      'O documento mudou depois que este resumo foi gerado.';
+
+  @override
+  String summaryMeta(String model, String locale, String date) {
+    return '$model · $locale · $date';
+  }
+
+  @override
+  String get summaryAiOff =>
+      'A IA de resumo está desligada. Ligue nas configurações para gerar resumos.';
+
+  @override
+  String get summaryConfigureAi => 'Configurar IA';
+
+  @override
+  String get summaryDocumentChanged =>
+      'O documento mudou durante a geração, então o resumo não foi salvo.';
+
+  @override
+  String get summaryErrorNotConfigured =>
+      'Configure a IA e autorize o envio para gerar o resumo.';
+
+  @override
+  String get summaryErrorEmptyDocument =>
+      'O documento está vazio, não há o que resumir.';
+
+  @override
+  String get summaryErrorAuthentication =>
+      'A chave da API foi recusada. Confira a chave nas configurações da IA.';
+
+  @override
+  String get summaryErrorQuota =>
+      'Cota ou limite de solicitações do Gemini atingido. Tente novamente mais tarde.';
+
+  @override
+  String get summaryErrorNetwork =>
+      'Não foi possível falar com o Gemini. Confira a conexão e tente de novo.';
+
+  @override
+  String get summaryErrorProvider =>
+      'O Gemini recusou a solicitação. Tente novamente ou confira o modelo configurado.';
+
+  @override
+  String get summaryErrorEmptyResult =>
+      'O Gemini não devolveu um resumo. Nada foi salvo.';
+
+  @override
+  String get aiSection => 'IA de resumo';
+
+  @override
+  String get aiSectionDescription =>
+      'Resume um documento pelo menu … do arquivo. O resumo fica salvo e sincroniza com o servidor; abrir a janela de novo não envia nada.';
+
+  @override
+  String get aiMode => 'Modo';
+
+  @override
+  String get aiModeOff => 'Desligada';
+
+  @override
+  String get aiModeGemini => 'Gemini (nuvem)';
+
+  @override
+  String get aiGeminiKey => 'Chave da API do Gemini';
+
+  @override
+  String get aiGeminiModel => 'Modelo';
+
+  @override
+  String get aiGeminiModelHint =>
+      'Padrão: o Flash-Lite estável mais recente quando esta versão saiu.';
+
+  @override
+  String get aiGeminiConsent =>
+      'Autorizo enviar o conteúdo do documento ao Google ao gerar um resumo';
+
+  @override
+  String get aiGeminiConsentHint =>
+      'Só o documento escolhido é enviado, e só quando você toca em gerar. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.';
+
+  @override
+  String get aiSave => 'Salvar';
+
+  @override
+  String get aiForget => 'Apagar a configuração da IA deste aparelho';
+
+  @override
+  String get aiKeyRequired => 'Informe a chave da API para usar o Gemini.';
+
+  @override
+  String get aiConsentRequired =>
+      'Autorize o envio ao Google para usar o Gemini.';
+
+  @override
+  String get aiSaved => 'Configuração da IA salva';
+
+  @override
+  String get aiModeLocal => 'Neste aparelho (local)';
+
+  @override
+  String get aiLocalModel => 'Modelo local';
+
+  @override
+  String get aiLocalHint =>
+      'O documento não sai do aparelho. O modelo é baixado uma vez e pode ser apagado quando quiser. Modelos menores são mais rápidos, mas resumem pior.';
+
+  @override
+  String get aiLocalInstalled => 'Baixado neste aparelho';
+
+  @override
+  String get aiLocalNotInstalled => 'Ainda não baixado';
+
+  @override
+  String get aiLocalDownload => 'Baixar modelo';
+
+  @override
+  String get aiLocalDelete => 'Apagar modelo baixado';
+
+  @override
+  String aiLocalDownloading(int percent) {
+    return 'Baixando… $percent%';
+  }
+
+  @override
+  String get aiLocalDownloadFailed =>
+      'O download falhou. Confira a conexão e tente de novo.';
 }

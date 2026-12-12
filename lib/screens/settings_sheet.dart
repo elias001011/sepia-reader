@@ -18,6 +18,7 @@ import '../widgets/sheet_scaffold.dart';
 import '../widgets/speech_controls.dart';
 import 'voice_downloads_sheet.dart';
 import 'cli_access_switch.dart';
+import 'ai_settings_sheet.dart';
 import 'remote_speech_sheet.dart';
 
 class SettingsSheet extends StatefulWidget {
@@ -445,6 +446,23 @@ class _SettingsSheetState extends State<SettingsSheet> {
           ],
 
           const Divider(height: 32),
+          _sectionTitle(context, context.l10n.aiSection),
+          const SizedBox(height: 8),
+          Text(
+            context.l10n.aiSectionDescription,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: _configureAi,
+              icon: const Icon(Icons.auto_awesome_rounded),
+              label: Text(context.l10n.summaryConfigureAi),
+            ),
+          ),
+
+          const Divider(height: 32),
           _sectionTitle(context, context.l10n.syncSection),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -651,6 +669,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
   bool get _neuralSupported => widget.controller.voiceDownloads.isSupported;
 
   bool get _usingRemote => _draft.ttsEngine == 'remote';
+
+  Future<void> _configureAi() async {
+    await showAppSheet<void>(
+      context: context,
+      enableDrag: false,
+      builder: (_) => AiSettingsSheet(store: widget.controller.aiSummaryConfig),
+    );
+  }
 
   Future<void> _configureRemote() async {
     await showAppSheet<bool>(

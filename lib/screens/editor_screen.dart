@@ -197,7 +197,6 @@ class _EditorScreenState extends State<EditorScreen>
     remoteStore: widget.controller.remoteSpeech,
   );
   String? _requestedReaderFont;
-  ({LibraryDocument document, DocumentSection section})? _speechPassage;
 
   /// Identifies which backend the player currently holds, so a settings
   /// change swaps it instead of silently reading in the old voice.
@@ -725,7 +724,6 @@ class _EditorScreenState extends State<EditorScreen>
       final voice = _effectiveVoice;
       await _ensureEngine(voice);
       if (!mounted || !identical(_readerSourceSnapshot, session)) return;
-      _speechPassage = (document: document, section: section);
       // One rebuild, to put the player bar's listener into the tree. Every
       // update after this comes through the listener instead.
       setState(() {});

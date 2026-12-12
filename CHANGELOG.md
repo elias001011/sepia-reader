@@ -1,6 +1,8 @@
 # Histórico
 
-## Não lançado
+## 2.8.0 — 2026-12-12
+
+- IA opcional de resumo: pelo menu `...` de um documento, gera um resumo no idioma do sistema operacional, com o Gemini (chave própria, desligada por padrão, autorização explícita) ou com um modelo local baixado no aparelho (Liquid LFM3-1.7B como principal, Qwen3.5-0.8B e Liquid LFM2.5-350M como opções leves; download sob demanda, com tamanho à vista e remoção nas configurações). O resumo fica salvo, sincroniza com o servidor e reabrir a janela não envia nada de novo; documento editado depois mostra aviso. Na Lite só o Gemini, sem dependência nova. O servidor ganha o endpoint `/api/summaries`; servidor antigo sem ele mantém os resumos só no aparelho, sem marcar a sincronização como parcial.
 
 - No modo leitura, o botão de ajustes da fala volta a abrir só velocidade e tom, como na 2.6.
 

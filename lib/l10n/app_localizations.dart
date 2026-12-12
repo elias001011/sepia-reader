@@ -2317,6 +2317,300 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Multilingual v2 detects the language from the text. Other models receive this language when supported.'**
   String get remoteElevenLanguageHint;
+
+  /// No description provided for @summaryAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary'**
+  String get summaryAction;
+
+  /// No description provided for @summaryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary'**
+  String get summaryTitle;
+
+  /// No description provided for @summaryEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'This document has no summary yet.'**
+  String get summaryEmpty;
+
+  /// No description provided for @summaryGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate summary'**
+  String get summaryGenerate;
+
+  /// No description provided for @summaryRegenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate again'**
+  String get summaryRegenerate;
+
+  /// No description provided for @summaryRegenerateConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a new summary? The document will be sent to the AI again and the saved summary replaced.'**
+  String get summaryRegenerateConfirm;
+
+  /// No description provided for @summaryDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete summary'**
+  String get summaryDelete;
+
+  /// No description provided for @summaryDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this document\'s saved summary?'**
+  String get summaryDeleteConfirm;
+
+  /// No description provided for @summaryCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get summaryCopy;
+
+  /// No description provided for @summaryCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary copied'**
+  String get summaryCopied;
+
+  /// No description provided for @summaryGenerating.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating summary…'**
+  String get summaryGenerating;
+
+  /// No description provided for @summaryGeneratingPart.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating summary… part {done} of {total}'**
+  String summaryGeneratingPart(int done, int total);
+
+  /// No description provided for @summaryCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get summaryCancel;
+
+  /// No description provided for @summaryStale.
+  ///
+  /// In en, this message translates to:
+  /// **'The document changed after this summary was generated.'**
+  String get summaryStale;
+
+  /// No description provided for @summaryMeta.
+  ///
+  /// In en, this message translates to:
+  /// **'{model} · {locale} · {date}'**
+  String summaryMeta(String model, String locale, String date);
+
+  /// No description provided for @summaryAiOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary AI is off. Turn it on in settings to generate summaries.'**
+  String get summaryAiOff;
+
+  /// No description provided for @summaryConfigureAi.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure AI'**
+  String get summaryConfigureAi;
+
+  /// No description provided for @summaryDocumentChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The document changed while generating, so the summary was not saved.'**
+  String get summaryDocumentChanged;
+
+  /// No description provided for @summaryErrorNotConfigured.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure the AI and allow sending to generate the summary.'**
+  String get summaryErrorNotConfigured;
+
+  /// No description provided for @summaryErrorEmptyDocument.
+  ///
+  /// In en, this message translates to:
+  /// **'The document is empty; there is nothing to summarize.'**
+  String get summaryErrorEmptyDocument;
+
+  /// No description provided for @summaryErrorAuthentication.
+  ///
+  /// In en, this message translates to:
+  /// **'The API key was refused. Check the key in the AI settings.'**
+  String get summaryErrorAuthentication;
+
+  /// No description provided for @summaryErrorQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini quota or request limit reached. Try again later.'**
+  String get summaryErrorQuota;
+
+  /// No description provided for @summaryErrorNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reach Gemini. Check the connection and try again.'**
+  String get summaryErrorNetwork;
+
+  /// No description provided for @summaryErrorProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini refused the request. Try again or check the configured model.'**
+  String get summaryErrorProvider;
+
+  /// No description provided for @summaryErrorEmptyResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini returned no summary. Nothing was saved.'**
+  String get summaryErrorEmptyResult;
+
+  /// No description provided for @aiSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary AI'**
+  String get aiSection;
+
+  /// No description provided for @aiSectionDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarizes one document from its … menu. The summary is saved and syncs with the server; reopening the window sends nothing.'**
+  String get aiSectionDescription;
+
+  /// No description provided for @aiMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode'**
+  String get aiMode;
+
+  /// No description provided for @aiModeOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get aiModeOff;
+
+  /// No description provided for @aiModeGemini.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini (cloud)'**
+  String get aiModeGemini;
+
+  /// No description provided for @aiGeminiKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini API key'**
+  String get aiGeminiKey;
+
+  /// No description provided for @aiGeminiModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get aiGeminiModel;
+
+  /// No description provided for @aiGeminiModelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Default: the latest stable Flash-Lite when this version shipped.'**
+  String get aiGeminiModelHint;
+
+  /// No description provided for @aiGeminiConsent.
+  ///
+  /// In en, this message translates to:
+  /// **'I allow sending the document\'s content to Google when generating a summary'**
+  String get aiGeminiConsent;
+
+  /// No description provided for @aiGeminiConsentHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the chosen document is sent, and only when you tap generate. The key stays in this device\'s secure storage, outside sync.'**
+  String get aiGeminiConsentHint;
+
+  /// No description provided for @aiSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get aiSave;
+
+  /// No description provided for @aiForget.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this device\'s AI configuration'**
+  String get aiForget;
+
+  /// No description provided for @aiKeyRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the API key to use Gemini.'**
+  String get aiKeyRequired;
+
+  /// No description provided for @aiConsentRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow sending to Google to use Gemini.'**
+  String get aiConsentRequired;
+
+  /// No description provided for @aiSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'AI configuration saved'**
+  String get aiSaved;
+
+  /// No description provided for @aiModeLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'On this device (local)'**
+  String get aiModeLocal;
+
+  /// No description provided for @aiLocalModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Local model'**
+  String get aiLocalModel;
+
+  /// No description provided for @aiLocalHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The document never leaves the device. The model downloads once and can be deleted anytime. Smaller models are faster but summarize worse.'**
+  String get aiLocalHint;
+
+  /// No description provided for @aiLocalInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded on this device'**
+  String get aiLocalInstalled;
+
+  /// No description provided for @aiLocalNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not downloaded yet'**
+  String get aiLocalNotInstalled;
+
+  /// No description provided for @aiLocalDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download model'**
+  String get aiLocalDownload;
+
+  /// No description provided for @aiLocalDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete downloaded model'**
+  String get aiLocalDelete;
+
+  /// No description provided for @aiLocalDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading… {percent}%'**
+  String aiLocalDownloading(int percent);
+
+  /// No description provided for @aiLocalDownloadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The download failed. Check the connection and try again.'**
+  String get aiLocalDownloadFailed;
 }
 
 class _AppLocalizationsDelegate

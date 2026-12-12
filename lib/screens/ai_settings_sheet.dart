@@ -1,0 +1,374 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../flavor.dart';
+import '../l10n/l10n.dart';
+import '../services/ai/ai_config.dart';
+import '../services/ai/gemini_summary_client.dart';
+import '../services/ai/local_model_catalog.dart';
+import '../services/ai/local_summary_engine.dart';
+import '../widgets/sheet_choices.dart';
+import '../widgets/sheet_scaffold.dart';
+
+/// AI summary configuration: off, on-device with a downloaded model, or
+/// Gemini with the user's own key.
+///
+/// Saved immediately on tap, like the remote speech sheet, because the
+/// configuration is device-only and does not belong to the settings draft
+/// that syncs. The Lite build shows the same sheet minus the local mode:
+/// Gemini over HTTPS adds no dependency, and Lite must not gain the local
+/// runtime's size.
+class AiSettingsSheet extends StatefulWidget {
+  const AiSettingsSheet({super.key, required this.store});
+  final AiSummaryConfigStore store;
+
+  @override
+  State<AiSettingsSheet> createState() => _AiSettingsSheetState();
+}
+
+class _AiSettingsSheetState extends State<AiSettingsSheet> {
+  final _keyController = TextEditingController();
+  final _modelController = TextEditingController();
+  AiSummaryMode _mode = AiSummaryMode.off;
+  String _localModelId = defaultLocalSummaryModelId;
+  final _localEngine = createLocalSummaryEngine();
+  bool? _localInstalled;
+  double? _downloadFraction;
+  SummaryCancelToken? _downloadCancel;
+  bool _consent = false;
+  bool _ready = false;
+  bool _showKey = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _keyController.dispose();
+    _modelController.dispose();
+    super.dispose();
+  }
+
+  bool get _localAvailable => !appIsLite && _localEngine.supported;
+
+  Future<void> _load() async {
+    AiSummaryConfig config;
+    try {
+      config = await widget.store.load();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _ready = true;
+        _error = context.l10n.remoteStorageError;
+      });
+      return;
+    }
+    if (!mounted) return;
+    _keyController.text = config.geminiApiKey;
+    _modelController.text = config.geminiModel;
+    setState(() {
+      _mode = config.mode == AiSummaryMode.local && !_localAvailable
+          ? AiSummaryMode.off
+          : config.mode;
+      _localModelId = config.localModelId;
+      _consent = config.geminiConsent;
+      _ready = true;
+    });
+    unawaited(_refreshLocalInstalled());
+  }
+
+  Future<void> _refreshLocalInstalled() async {
+    if (!_localAvailable) return;
+    final installed = await _localEngine.isInstalled(
+      localSummaryModelById(_localModelId),
+    );
+    if (mounted) setState(() => _localInstalled = installed);
+  }
+
+  Future<void> _downloadLocal() async {
+    final model = localSummaryModelById(_localModelId);
+    final cancel = SummaryCancelToken();
+    setState(() {
+      _downloadCancel = cancel;
+      _downloadFraction = 0;
+      _error = null;
+    });
+    try {
+      await _localEngine.download(
+        model,
+        cancelToken: cancel,
+        onProgress: (received, total) {
+          if (mounted && total > 0) {
+            setState(() => _downloadFraction = received / total);
+          }
+        },
+      );
+      if (mounted) setState(() => _localInstalled = true);
+    } on SummaryException catch (error) {
+      if (mounted && error.failure != SummaryFailure.cancelled) {
+        setState(() => _error = context.l10n.aiLocalDownloadFailed);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloadFraction = null;
+          _downloadCancel = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteLocal() async {
+    await _localEngine.delete(localSummaryModelById(_localModelId));
+    if (mounted) setState(() => _localInstalled = false);
+  }
+
+  Future<void> _save() async {
+    if (_mode == AiSummaryMode.gemini) {
+      if (_keyController.text.trim().isEmpty) {
+        setState(() => _error = context.l10n.aiKeyRequired);
+        return;
+      }
+      if (!_consent) {
+        setState(() => _error = context.l10n.aiConsentRequired);
+        return;
+      }
+    }
+    final model = _modelController.text.trim();
+    try {
+      await widget.store.save(
+        AiSummaryConfig(
+          mode: _mode,
+          geminiApiKey: _keyController.text.trim(),
+          geminiModel: model.isEmpty ? defaultGeminiSummaryModel : model,
+          geminiConsent: _consent,
+          localModelId: _localModelId,
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = context.l10n.remoteStorageError);
+      }
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(context.l10n.aiSaved)));
+    Navigator.pop(context);
+  }
+
+  Future<void> _forget() async {
+    await widget.store.clear();
+    if (!mounted) return;
+    _keyController.clear();
+    _modelController.text = defaultGeminiSummaryModel;
+    setState(() {
+      _mode = AiSummaryMode.off;
+      _consent = false;
+      _error = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SheetScaffold(
+      title: context.l10n.aiSection,
+      description: context.l10n.aiSectionDescription,
+      footer: SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: _ready ? _save : null,
+          icon: const Icon(Icons.check_rounded),
+          label: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(context.l10n.aiSave),
+          ),
+        ),
+      ),
+      children: [
+        if (!_ready)
+          const Center(child: CircularProgressIndicator())
+        else ...[
+          SheetChoiceField<AiSummaryMode>(
+            label: context.l10n.aiMode,
+            value: _mode,
+            choices: [
+              SheetChoice(
+                value: AiSummaryMode.off,
+                label: context.l10n.aiModeOff,
+                icon: Icons.block_rounded,
+              ),
+              if (_localAvailable)
+                SheetChoice(
+                  value: AiSummaryMode.local,
+                  label: context.l10n.aiModeLocal,
+                  icon: Icons.smartphone_rounded,
+                ),
+              SheetChoice(
+                value: AiSummaryMode.gemini,
+                label: context.l10n.aiModeGemini,
+                icon: Icons.cloud_outlined,
+              ),
+            ],
+            onChanged: (value) => setState(() {
+              _mode = value;
+              _error = null;
+            }),
+          ),
+          if (_mode == AiSummaryMode.local && _localAvailable) ...[
+            const SizedBox(height: 16),
+            SheetChoiceField<String>(
+              label: context.l10n.aiLocalModel,
+              value: _localModelId,
+              choices: [
+                for (final model in localSummaryModels)
+                  SheetChoice(
+                    value: model.id,
+                    label: '${model.label} · ${model.sizeLabel}',
+                    icon: Icons.memory_rounded,
+                  ),
+              ],
+              enabled: _downloadFraction == null,
+              onChanged: (value) {
+                setState(() {
+                  _localModelId = value;
+                  _localInstalled = null;
+                  _error = null;
+                });
+                unawaited(_refreshLocalInstalled());
+              },
+            ),
+            const SizedBox(height: 8),
+            Text(
+              context.l10n.aiLocalHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${localSummaryModelById(_localModelId).repo} · '
+              '${localSummaryModelById(_localModelId).license}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            if (_downloadFraction != null) ...[
+              LinearProgressIndicator(value: _downloadFraction),
+              const SizedBox(height: 8),
+              Text(
+                context.l10n.aiLocalDownloading(
+                  (_downloadFraction! * 100).round(),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => _downloadCancel?.cancel(),
+                  child: Text(context.l10n.summaryCancel),
+                ),
+              ),
+            ] else if (_localInstalled == true) ...[
+              Row(
+                children: [
+                  const Icon(Icons.check_circle_outline_rounded, size: 20),
+                  const SizedBox(width: 8),
+                  Text(context.l10n.aiLocalInstalled),
+                ],
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: _deleteLocal,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  label: Text(context.l10n.aiLocalDelete),
+                ),
+              ),
+            ] else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  onPressed: _localInstalled == null ? null : _downloadLocal,
+                  icon: const Icon(Icons.download_rounded),
+                  label: Text(
+                    '${context.l10n.aiLocalDownload} · '
+                    '${localSummaryModelById(_localModelId).sizeLabel}',
+                  ),
+                ),
+              ),
+          ],
+          if (_mode == AiSummaryMode.gemini) ...[
+            const SizedBox(height: 16),
+            TextField(
+              controller: _keyController,
+              obscureText: !_showKey,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: context.l10n.aiGeminiKey,
+                suffixIcon: IconButton(
+                  tooltip: _showKey
+                      ? context.l10n.remoteHideKey
+                      : context.l10n.remoteShowKey,
+                  icon: Icon(
+                    _showKey
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                  onPressed: () => setState(() => _showKey = !_showKey),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _modelController,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: context.l10n.aiGeminiModel,
+                helperText: context.l10n.aiGeminiModelHint,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.l10n.aiGeminiConsent),
+              subtitle: Text(context.l10n.aiGeminiConsentHint),
+              value: _consent,
+              onChanged: (value) => setState(() {
+                _consent = value;
+                _error = null;
+              }),
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text(
+            kIsWeb
+                ? context.l10n.remoteSessionOnly
+                : context.l10n.remoteSecureStorage,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _forget,
+              icon: const Icon(Icons.delete_outline_rounded),
+              label: Text(context.l10n.aiForget),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

@@ -137,6 +137,12 @@ class HeadlessServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), [])
 
+    def test_summaries_collection_syncs_like_the_others(self):
+        status, body = self._get("/api/summaries")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), [])
+        self.assertIn("/api/summaries", health_payload()["api"])
+
     def test_missing_web_file_is_a_plain_404(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self._get("/index.html")
