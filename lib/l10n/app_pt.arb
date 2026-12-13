@@ -730,7 +730,7 @@
   "summaryErrorProvider": "O Gemini recusou a solicitação. Tente novamente ou confira o modelo configurado.",
   "summaryErrorEmptyResult": "O Gemini não devolveu um resumo. Nada foi salvo.",
   "aiSection": "IA de resumo",
-  "aiSectionDescription": "Resume um documento pelo menu … do arquivo. O resumo fica salvo e sincroniza com o servidor; abrir a janela de novo não envia nada.",
+  "aiSectionDescription": "Resume um documento e responde perguntas sobre ele em um chat salvo. Resumo e conversa sincronizam com o servidor; abrir as janelas de novo não envia nada.",
   "aiMode": "Modo",
   "aiModeOff": "Desligada",
   "aiModeGemini": "Gemini (nuvem)",
@@ -759,5 +759,96 @@
       }
     }
   },
-  "aiLocalDownloadFailed": "O download falhou. Confira a conexão e tente de novo."
+  "aiLocalDownloadFailed": "O download falhou. Tocar em baixar de novo continua de onde parou.",
+  "aiButton": "IA",
+  "aiChatOpen": "Perguntar à IA",
+  "aiChatTitle": "Chat sobre o documento",
+  "aiChatEmpty": "Pergunte qualquer coisa sobre este documento. A conversa fica salva aqui e sincroniza com o servidor.",
+  "aiChatHint": "Sua pergunta…",
+  "aiChatSend": "Enviar",
+  "aiChatExcerpt": "Trecho referenciado",
+  "aiChatRemoveExcerpt": "Remover trecho",
+  "aiChatAttachExcerpt": "Referenciar um trecho",
+  "aiChatExcerptHint": "Cole ou digite o trecho…",
+  "aiChatAskAboutSelection": "Perguntar à IA",
+  "aiChatGenerating": "A IA está respondendo…",
+  "aiChatGeneratingPart": "A IA está respondendo… parte {done} de {total}",
+  "@aiChatGeneratingPart": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "aiChatGeneratingSummaries": "Gerando resumos faltantes… {done} de {total}",
+  "@aiChatGeneratingSummaries": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "aiChatCancel": "Cancelar",
+  "aiChatRetry": "Tentar de novo",
+  "aiChatDelete": "Apagar chat",
+  "aiChatDeleteConfirm": "Apagar a conversa salva deste documento, incluindo o contexto anexado?",
+  "aiChatNeedsContext": "Enviar contexto adicional",
+  "aiChatNeedsContextHint": "A IA não achou a resposta no material atual. Você pode anexar o resumo de outros documentos para ela entender o contexto.",
+  "aiChatContextTitle": "Contexto adicional",
+  "aiChatContextDescription": "Escolha documentos para anexar. O que vai para a IA é o resumo de cada um, nunca o texto inteiro. Se algum ainda não tiver resumo, ele é gerado antes e fica salvo como resumo normal daquele documento.",
+  "aiChatContextHasSummary": "Resumo salvo · será anexado",
+  "aiChatContextWillGenerate": "Sem resumo · será gerado e anexado",
+  "aiChatContextAlready": "Já anexado a este chat",
+  "aiChatContextAttach": "Anexar resumos",
+  "aiChatContextAttached": "Resumos anexados: {titles}",
+  "@aiChatContextAttached": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextOverBudget": "Não couberam no limite de contexto e ficaram de fora (nada foi cortado): {titles}",
+  "@aiChatContextOverBudget": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextNote": "Contexto anexado (resumos): {titles}",
+  "@aiChatContextNote": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatAttachedList": "Contexto anexado",
+  "aiChatAiOff": "A IA está desligada. Ligue nas configurações para perguntar sobre o documento.",
+  "aiChatErrorEmptyDocument": "O documento está vazio, não há sobre o que perguntar.",
+  "aiChatErrorGeneric": "Não foi possível obter a resposta. Tente de novo.",
+  "aiChatCancelled": "Geração cancelada.",
+  "aiChatContextUnavailable": "Não foi possível anexar porque o documento foi excluído ou alterado durante a geração do resumo: {titles}",
+  "@aiChatContextUnavailable": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextDropped": "Estes resumos anexados não couberam no contexto do provedor atual e ficaram fora desta resposta (continuam anexados ao chat): {titles}",
+  "@aiChatContextDropped": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  }
 }

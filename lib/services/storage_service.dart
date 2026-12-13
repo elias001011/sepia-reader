@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_settings.dart';
 import '../models/bookmark.dart';
+import '../models/document_ai_chat.dart';
 import '../models/document_summary.dart';
 import '../models/library_document.dart';
 import '../models/library_folder.dart';
@@ -63,6 +64,7 @@ class StorageService {
   static const _foldersKey = 'sepia.folders.v1';
   static const _bookmarksKey = 'sepia.bookmarks.v1';
   static const _summariesKey = 'sepia.summaries.v1';
+  static const _aiChatsKey = 'sepia.aiChats.v1';
   static const _syncConfigKey = 'sepia.syncconfig.v1';
   static const _lastSyncKey = 'sepia.lastsync.v1';
 
@@ -261,6 +263,11 @@ class StorageService {
   Future<List<DocumentSummary>> loadLocalSummaries() async {
     final prefs = await SharedPreferences.getInstance();
     return _decodeListRaw(prefs.getString(_summariesKey), _decodeSummaries);
+  }
+
+  Future<List<DocumentAiChat>> loadLocalAiChats() async {
+    final prefs = await SharedPreferences.getInstance();
+    return _decodeListRaw(prefs.getString(_aiChatsKey), _decodeAiChats);
   }
 
   Future<AppSettings> loadLocalSettings() async {
@@ -464,6 +471,15 @@ class StorageService {
     required List<T> Function(List<dynamic>) decode,
     required Map<String, dynamic> Function(T) encode,
     void Function(bool)? onSynced,
+
+    /// Collection-specific merge, for records whose copies combine
+    /// instead of one winning whole (AI chats union their messages).
+    List<T> Function(List<T> local, List<T> remote)? merge,
+
+    /// Content equality for change detection. The default compares
+    /// revisions only, which cannot see a union merge that kept the
+    /// newest revision but gained messages from the other copy.
+    bool Function(List<T> a, List<T> b)? same,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final remoteRaw = await _fetchJson(path);
@@ -482,14 +498,18 @@ class StorageService {
         local = [];
       }
       final merged = purgeExpiredTombstones(
-        remote == null ? local : mergeById(local, remote),
+        remote == null
+            ? local
+            : (merge?.call(local, remote) ?? mergeById(local, remote)),
       );
-      final localChanged = !sameRecordVersions(local, merged);
+      bool unchanged(List<T> a, List<T> b) =>
+          same?.call(a, b) ?? sameRecordVersions(a, b);
+      final localChanged = !unchanged(local, merged);
       final remoteChanged =
           remoteRaw is List &&
           (remote == null ||
               remote.length != remoteRaw.length ||
-              !sameRecordVersions(remote, merged));
+              !unchanged(remote, merged));
       var synced = remote != null && remote.length == remoteRaw.length;
       if (localChanged || remoteChanged) {
         final encoded = merged.map(encode).toList(growable: false);
@@ -723,7 +743,7 @@ class StorageService {
       encode: (summary) => summary.toJson(),
       onSynced: (ok) => synced = ok,
     );
-    if (!synced && await _serverLacksSummaries()) {
+    if (!synced && await _serverLacks('/api/summaries')) {
       // A server from before summaries existed has nothing to sync for
       // this collection; that is not a partial sync, the summaries simply
       // stay on this device until the server is updated.
@@ -733,10 +753,10 @@ class StorageService {
     return summaries;
   }
 
-  /// True only when `/healthz` answered and its API list has no summaries
+  /// True only when `/healthz` answered and its API list has no [path]
   /// endpoint. Unreachable or unparseable answers stay false, so a real
   /// outage still reports as partial.
-  Future<bool> _serverLacksSummaries() async {
+  Future<bool> _serverLacks(String path) async {
     final config = await loadSyncConfig();
     final uri = _resolve('/healthz', config);
     if (uri == null) return false;
@@ -750,7 +770,7 @@ class StorageService {
       final decoded = await decodeStoredJson(utf8.decode(response.bodyBytes));
       if (decoded is! Map) return false;
       final api = decoded['api'];
-      return api is List && !api.contains('/api/summaries');
+      return api is List && !api.contains(path);
     } catch (_) {
       return false;
     }
@@ -777,6 +797,63 @@ class StorageService {
       jsonEncode(json),
     );
     unawaited(_pushJson('/api/summaries', json));
+  }
+
+  /// Full-content equality of two chat collections, order aside: a
+  /// union merge can change a chat without moving its revision.
+  bool _sameAiChats(List<DocumentAiChat> a, List<DocumentAiChat> b) {
+    String encodeAll(List<DocumentAiChat> chats) {
+      final sorted = [...chats]..sort((x, y) => x.id.compareTo(y.id));
+      return jsonEncode([for (final chat in sorted) chat.toJson()]);
+    }
+
+    return encodeAll(a) == encodeAll(b);
+  }
+
+  Future<List<DocumentAiChat>> loadAiChats({
+    void Function(bool)? onSynced,
+  }) async {
+    var synced = false;
+    final chats = await _loadMerged(
+      key: _aiChatsKey,
+      path: '/api/ai-chats',
+      decode: _decodeAiChats,
+      encode: (chat) => chat.toJson(),
+      onSynced: (ok) => synced = ok,
+      merge: mergeAiChatCollections,
+      same: (a, b) => _sameAiChats(a, b),
+    );
+    if (!synced && await _serverLacks('/api/ai-chats')) {
+      // Same rule as summaries: an older server has no chat copy to
+      // sync, so the chats stay on this device without the sync
+      // reporting partial forever.
+      synced = true;
+    }
+    onSynced?.call(synced);
+    return chats;
+  }
+
+  List<DocumentAiChat> _decodeAiChats(List<dynamic> raw) => raw
+      .map((item) {
+        try {
+          return DocumentAiChat.fromJson(
+            Map<String, dynamic>.from(item as Map),
+          );
+        } catch (error) {
+          debugPrint('sepia: dropping unreadable AI chat: $error');
+          return null;
+        }
+      })
+      .whereType<DocumentAiChat>()
+      .toList();
+
+  Future<void> saveAiChats(List<DocumentAiChat> chats) async {
+    final json = chats.map((chat) => chat.toJson()).toList();
+    await (await SharedPreferences.getInstance()).setString(
+      _aiChatsKey,
+      jsonEncode(json),
+    );
+    unawaited(_pushJson('/api/ai-chats', json));
   }
 
   Future<void> saveDocuments(List<LibraryDocument> documents) async {
@@ -942,6 +1019,7 @@ class StorageService {
       List<LibraryFolder> folders,
       List<ReadingBookmark> bookmarks,
       List<DocumentSummary> summaries,
+      List<DocumentAiChat> aiChats,
       AppSettings settings,
       int syncedCollections,
     })
@@ -965,13 +1043,15 @@ class StorageService {
       loadFolders(onSynced: countSuccess),
       loadBookmarks(onSynced: countSuccess),
       loadSummaries(onSynced: countSuccess),
+      loadAiChats(onSynced: countSuccess),
       loadSettings(onSynced: countSuccess),
     ]);
     final documents = results[0] as List<LibraryDocument>;
     final folders = results[1] as List<LibraryFolder>;
     final bookmarks = results[2] as List<ReadingBookmark>;
     final summaries = results[3] as List<DocumentSummary>;
-    final settings = results[4] as AppSettings;
+    final aiChats = results[4] as List<DocumentAiChat>;
+    final settings = results[5] as AppSettings;
     if (generation != _connectionGeneration) syncedCollections = 0;
     if (syncedCollections == results.length) await _markSynced();
     return (
@@ -979,6 +1059,7 @@ class StorageService {
       folders: folders,
       bookmarks: bookmarks,
       summaries: summaries,
+      aiChats: aiChats,
       settings: settings,
       syncedCollections: syncedCollections,
     );
@@ -1005,10 +1086,11 @@ class StorageService {
           },
           body: await encodeStoredJson(body),
         ).timeout(_networkTimeout);
-        // An old server without the summaries endpoint has no summary
-        // copy to erase; its 404 there is success, not failure.
+        // An old server without the summaries/ai-chats endpoints has
+        // no copy there to erase; its 404 is success, not failure.
         return response.statusCode == 200 ||
-            (path == '/api/summaries' && response.statusCode == 404);
+            ((path == '/api/summaries' || path == '/api/ai-chats') &&
+                response.statusCode == 404);
       } catch (error) {
         debugPrint('sepia: clearing $path failed: $error');
         return false;
@@ -1020,6 +1102,7 @@ class StorageService {
       put('/api/folders', const []),
       put('/api/bookmarks', const []),
       put('/api/summaries', const []),
+      put('/api/ai-chats', const []),
       put('/api/settings', const <String, dynamic>{}),
     ]);
     return results.every((ok) => ok);

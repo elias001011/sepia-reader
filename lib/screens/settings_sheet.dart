@@ -680,7 +680,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
     await showAppSheet<void>(
       context: context,
       enableDrag: false,
-      builder: (_) => AiSettingsSheet(store: widget.controller.aiSummaryConfig),
+      builder: (_) => AiSettingsSheet(
+        store: widget.controller.aiSummaryConfig,
+        downloads: widget.controller.localModelDownloads,
+      ),
     );
   }
 

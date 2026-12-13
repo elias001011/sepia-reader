@@ -31,6 +31,8 @@ import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
 import 'bookmarks_sheet.dart';
 import 'chapter_navigation_sheet.dart';
+import 'document_ai_chat_sheet.dart';
+import 'document_summary_sheet.dart';
 import 'listen_sheet.dart';
 import 'reader_settings_sheet.dart';
 import 'speech_settings_sheet.dart';
@@ -852,6 +854,30 @@ class _EditorScreenState extends State<EditorScreen>
       SnackBar(
         content: Text(context.l10n.bookmarkAdded),
         duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  /// The AI button in reading mode: the summary window of the open
+  /// document (which itself offers the chat). If the AI is off, that
+  /// window already offers to configure it.
+  void _openAiSummary() {
+    showAppSheet<void>(
+      context: context,
+      builder: (_) => DocumentSummarySheet(
+        controller: widget.controller,
+        documentId: widget.documentId,
+      ),
+    );
+  }
+
+  void _askAiAboutSelection(String excerpt) {
+    showAppSheet<void>(
+      context: context,
+      builder: (_) => DocumentAiChatSheet(
+        controller: widget.controller,
+        documentId: widget.documentId,
+        initialExcerpt: excerpt,
       ),
     );
   }
@@ -1868,6 +1894,7 @@ class _EditorScreenState extends State<EditorScreen>
                   itemPositionsListener: _itemPositionsListener,
                   searchMatch: searching ? _activeMatch : null,
                   searchLineKey: searching ? _findLineKey : null,
+                  onAskAiAboutSelection: _askAiAboutSelection,
                   padding: EdgeInsets.fromLTRB(
                     compact ? 20 : 28,
                     safeTop + (compact ? 54 : 72),
@@ -2181,7 +2208,7 @@ class _EditorScreenState extends State<EditorScreen>
       ),
     ];
     final showListen = widget.controller.settings.ttsEnabled;
-    final actionCount = 3 + extras.length + (showListen ? 1 : 0);
+    final actionCount = 4 + extras.length + (showListen ? 1 : 0);
     // Budget stays above the drawn 36 px so a compact bar groups actions
     // before they overflow. The icons themselves stay at the 2.6 size.
     const buttonBudget = 40.0;
@@ -2194,6 +2221,12 @@ class _EditorScreenState extends State<EditorScreen>
         compact &&
         availableWidth < actionCount * buttonBudget + (actionCount - 2) * gap;
     final right = <Widget>[
+      _readerButton(
+        compact,
+        l10n.aiButton,
+        Icons.auto_awesome_rounded,
+        _openAiSummary,
+      ),
       if (showListen)
         _readerButton(
           compact,

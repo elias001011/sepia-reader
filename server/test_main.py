@@ -55,6 +55,51 @@ class MergeRecordsTest(unittest.TestCase):
             self.assertEqual(merged[0]['updatedAt'], '2026-10-17T15:05:00+00:00')
             self.assertEqual(merge_records([legacy], [current]), [legacy])
 
+    def test_ai_chat_copies_union_messages_and_tombstone_wins(self):
+        def chat(messages, attachments, updated, deleted=None):
+            record = {
+                "id": "doc-1",
+                "documentId": "doc-1",
+                "messages": messages,
+                "contextAttachments": attachments,
+                "createdAt": "2026-12-12T10:00:00Z",
+                "updatedAt": updated,
+            }
+            if deleted:
+                record["deletedAt"] = deleted
+            return record
+
+        def message(mid, minute):
+            return {
+                "id": mid,
+                "role": "user",
+                "text": mid,
+                "createdAt": f"2026-12-12T10:{minute:02d}:00Z",
+            }
+
+        phone = chat(
+            [message("a", 1), message("c", 3)],
+            [{"documentId": "x", "attachedAt": "2026-12-12T10:00:00Z"}],
+            "2026-12-12T10:03:00Z",
+        )
+        tablet = chat(
+            [message("a", 1), message("b", 2)],
+            [{"documentId": "y", "attachedAt": "2026-12-12T10:01:00Z"}],
+            "2026-12-12T10:02:00Z",
+        )
+        merged = merge_records([phone], [tablet])[0]
+        self.assertEqual([m["id"] for m in merged["messages"]], ["a", "b", "c"])
+        self.assertEqual(
+            [a["documentId"] for a in merged["contextAttachments"]], ["x", "y"]
+        )
+        tombstone = chat([], [], "2026-12-12T11:00:00Z", "2026-12-12T11:00:00Z")
+        self.assertIn("deletedAt", merge_records([merged], [tombstone])[0])
+        self.assertIn("deletedAt", merge_records([tombstone], [merged])[0])
+        recreated = chat([message("z", 30)], [], "2026-12-12T12:00:00Z")
+        revived = merge_records([tombstone], [recreated])[0]
+        self.assertNotIn("deletedAt", revived)
+        self.assertEqual([m["id"] for m in revived["messages"]], ["z"])
+
     def test_rejects_records_without_an_id(self):
         with self.assertRaisesRegex(ValueError, "string id"):
             merge_records([], [{"updatedAt": "2026-08-27T03:00:00"}])
@@ -142,6 +187,12 @@ class HeadlessServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), [])
         self.assertIn("/api/summaries", health_payload()["api"])
+
+    def test_ai_chats_collection_syncs_like_the_others(self):
+        status, body = self._get("/api/ai-chats")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), [])
+        self.assertIn("/api/ai-chats", health_payload()["api"])
 
     def test_missing_web_file_is_a_plain_404(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:

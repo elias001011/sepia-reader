@@ -26,7 +26,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 # Old clients omitted the timezone. Operators can explicitly select the
 # legacy client timezone; the host's local zone is the compatibility default.
 LEGACY_TIMEZONE = os.environ.get("SEPIA_LEGACY_TIMEZONE", "")
@@ -104,6 +104,7 @@ API_FILES = {
     "/api/settings": ("settings.json", {}),
     "/api/bookmarks": ("bookmarks.json", []),
     "/api/summaries": ("summaries.json", []),
+    "/api/ai-chats": ("ai-chats.json", []),
 }
 
 DATA_LOCK = threading.Lock()
@@ -203,8 +204,75 @@ def _incoming_wins(incoming, current):
     return incoming.get("deletedAt") is not None and current.get("deletedAt") is None
 
 
+def _merge_chat_records(current, incoming):
+    """Union two copies of one AI chat instead of last-writer-wins.
+
+    Two devices asking questions offline both keep their messages
+    (union by message id, oldest first) and their context attachments
+    (union by document). A tombstone at least as new as the live copy
+    wins whole, so deletion is never resurrected by merging; a live
+    copy strictly newer than the tombstone was recreated after the
+    deletion and wins as-is. Returns None when the records are not
+    chat-shaped, leaving the generic rule in charge.
+    """
+    if not isinstance(current.get("messages"), list) or not isinstance(
+        incoming.get("messages"), list
+    ):
+        return None
+    current_deleted = current.get("deletedAt") is not None
+    incoming_deleted = incoming.get("deletedAt") is not None
+    if current_deleted or incoming_deleted:
+        if current_deleted and incoming_deleted:
+            return incoming if _incoming_wins(incoming, current) else current
+        deleted, live = (current, incoming) if current_deleted else (incoming, current)
+        return live if _record_time(live) > _record_time(deleted) else deleted
+    messages = {}
+    for message in [*current["messages"], *incoming["messages"]]:
+        if isinstance(message, dict) and isinstance(message.get("id"), str):
+            messages.setdefault(message["id"], message)
+    attachments = {}
+    for attachment in [
+        *(current.get("contextAttachments") or []),
+        *(incoming.get("contextAttachments") or []),
+    ]:
+        if isinstance(attachment, dict) and isinstance(
+            attachment.get("documentId"), str
+        ):
+            previous = attachments.get(attachment["documentId"])
+            if previous is None or _record_time(
+                attachment, "attachedAt"
+            ) > _record_time(previous, "attachedAt"):
+                attachments[attachment["documentId"]] = attachment
+    newest = incoming if _record_time(incoming) >= _record_time(current) else current
+    merged = dict(newest)
+    merged["messages"] = sorted(
+        messages.values(),
+        key=lambda message: (_record_time(message, "createdAt"), message["id"]),
+    )
+    merged["contextAttachments"] = sorted(
+        attachments.values(),
+        key=lambda attachment: _record_time(attachment, "attachedAt"),
+    )
+    created = [
+        _record_time(record, "createdAt")
+        for record in (current, incoming)
+        if isinstance(record.get("createdAt"), str)
+    ]
+    if created:
+        oldest = current if _record_time(current, "createdAt") <= _record_time(
+            incoming, "createdAt"
+        ) else incoming
+        merged["createdAt"] = oldest["createdAt"]
+    return merged
+
+
 def merge_records(existing, incoming):
-    """Merge sync collections by id, keeping the newest record atomically."""
+    """Merge sync collections by id, keeping the newest record atomically.
+
+    AI chats are the exception: their copies union (see
+    _merge_chat_records) so offline questions from two devices both
+    survive, with deletion still winning.
+    """
     if not isinstance(existing, list) or not isinstance(incoming, list):
         raise ValueError("merge payload must be a list")
 
@@ -218,8 +286,12 @@ def merge_records(existing, incoming):
         if current is None:
             order.append(record_id)
             by_id[record_id] = record
-        elif _incoming_wins(record, current):
-            by_id[record_id] = record
+        else:
+            chat_merged = _merge_chat_records(current, record)
+            if chat_merged is not None:
+                by_id[record_id] = chat_merged
+            elif _incoming_wins(record, current):
+                by_id[record_id] = record
     return [by_id[record_id] for record_id in order]
 
 

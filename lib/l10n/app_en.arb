@@ -754,7 +754,7 @@
   "summaryErrorProvider": "Gemini refused the request. Try again or check the configured model.",
   "summaryErrorEmptyResult": "Gemini returned no summary. Nothing was saved.",
   "aiSection": "Summary AI",
-  "aiSectionDescription": "Summarizes one document from its … menu. The summary is saved and syncs with the server; reopening the window sends nothing.",
+  "aiSectionDescription": "Summarizes a document and answers questions about it in a saved chat. Summary and conversation sync with the server; reopening the windows sends nothing.",
   "aiMode": "Mode",
   "aiModeOff": "Off",
   "aiModeGemini": "Gemini (cloud)",
@@ -783,5 +783,96 @@
       }
     }
   },
-  "aiLocalDownloadFailed": "The download failed. Check the connection and try again."
+  "aiLocalDownloadFailed": "The download failed. Downloading again resumes where it stopped.",
+  "aiButton": "AI",
+  "aiChatOpen": "Ask the AI",
+  "aiChatTitle": "Chat about the document",
+  "aiChatEmpty": "Ask anything about this document. The conversation is saved here and syncs with the server.",
+  "aiChatHint": "Your question…",
+  "aiChatSend": "Send",
+  "aiChatExcerpt": "Referenced passage",
+  "aiChatRemoveExcerpt": "Remove passage",
+  "aiChatAttachExcerpt": "Reference a passage",
+  "aiChatExcerptHint": "Paste or type the passage…",
+  "aiChatAskAboutSelection": "Ask the AI",
+  "aiChatGenerating": "The AI is answering…",
+  "aiChatGeneratingPart": "The AI is answering… part {done} of {total}",
+  "@aiChatGeneratingPart": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "aiChatGeneratingSummaries": "Generating missing summaries… {done} of {total}",
+  "@aiChatGeneratingSummaries": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "aiChatCancel": "Cancel",
+  "aiChatRetry": "Try again",
+  "aiChatDelete": "Delete chat",
+  "aiChatDeleteConfirm": "Delete this document's saved conversation, including attached context?",
+  "aiChatNeedsContext": "Send additional context",
+  "aiChatNeedsContextHint": "The AI could not find the answer in the current material. You can attach summaries of other documents so it understands the context.",
+  "aiChatContextTitle": "Additional context",
+  "aiChatContextDescription": "Choose documents to attach. What goes to the AI is each one's summary, never the full text. If one has no summary yet, it is generated first and saved as that document's normal summary.",
+  "aiChatContextHasSummary": "Saved summary · will be attached",
+  "aiChatContextWillGenerate": "No summary · will be generated and attached",
+  "aiChatContextAlready": "Already attached to this chat",
+  "aiChatContextAttach": "Attach summaries",
+  "aiChatContextAttached": "Summaries attached: {titles}",
+  "@aiChatContextAttached": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextOverBudget": "Did not fit the context limit and was left out (nothing was cut): {titles}",
+  "@aiChatContextOverBudget": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextNote": "Attached context (summaries): {titles}",
+  "@aiChatContextNote": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatAttachedList": "Attached context",
+  "aiChatAiOff": "AI is off. Turn it on in settings to ask about the document.",
+  "aiChatErrorEmptyDocument": "The document is empty; there is nothing to ask about.",
+  "aiChatErrorGeneric": "Could not get an answer. Try again.",
+  "aiChatCancelled": "Generation cancelled.",
+  "aiChatContextUnavailable": "Could not attach because the document was deleted or changed while its summary was being generated: {titles}",
+  "@aiChatContextUnavailable": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "aiChatContextDropped": "These attached summaries did not fit the current provider context and were left out of this answer (they stay attached to the chat): {titles}",
+  "@aiChatContextDropped": {
+    "placeholders": {
+      "titles": {
+        "type": "String"
+      }
+    }
+  }
 }

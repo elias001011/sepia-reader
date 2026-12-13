@@ -328,6 +328,7 @@ class DocumentView extends StatelessWidget {
     this.asSource = false,
     this.searchMatch,
     this.searchLineKey,
+    this.onAskAiAboutSelection,
   });
   final LibraryDocument document;
   final AppSettings settings;
@@ -340,6 +341,9 @@ class DocumentView extends StatelessWidget {
   final bool asSource;
   final DocumentMatch? searchMatch;
   final GlobalKey? searchLineKey;
+
+  /// "Ask the AI" about a selected passage, in reading mode.
+  final void Function(String excerpt)? onAskAiAboutSelection;
 
   /// Whether [document] is shown by the prose reader rather than the code
   /// viewer. Source and code files use the app's theme, not the reader's paper.
@@ -363,6 +367,7 @@ class DocumentView extends StatelessWidget {
         padding: padding,
         searchMatch: searchMatch,
         searchLineKey: searchLineKey,
+        onAskAiAboutSelection: onAskAiAboutSelection,
       );
     }
     final scheme = Theme.of(context).colorScheme;
@@ -550,6 +555,7 @@ class DocumentView extends StatelessWidget {
       color: readerBackground,
       child: ReaderSelection(
         source: document.content,
+        onAskAi: onAskAiAboutSelection,
         builder: (selecting) => Padding(
           padding: EdgeInsets.only(left: padding.left, right: padding.right),
           child: Center(
@@ -776,6 +782,7 @@ class CodeViewer extends StatelessWidget {
     this.padding = const EdgeInsets.symmetric(horizontal: 28, vertical: 44),
     this.searchMatch,
     this.searchLineKey,
+    this.onAskAiAboutSelection,
   });
 
   final LibraryDocument document;
@@ -784,6 +791,7 @@ class CodeViewer extends StatelessWidget {
   final EdgeInsets padding;
   final DocumentMatch? searchMatch;
   final GlobalKey? searchLineKey;
+  final void Function(String excerpt)? onAskAiAboutSelection;
 
   @override
   Widget build(BuildContext context) {
@@ -800,6 +808,7 @@ class CodeViewer extends StatelessWidget {
       color: scheme.surface,
       child: ReaderSelection(
         source: document.content,
+        onAskAi: onAskAiAboutSelection,
         builder: (selecting) => ScrollablePositionedList.builder(
           itemScrollController: itemScrollController,
           itemPositionsListener: itemPositionsListener,

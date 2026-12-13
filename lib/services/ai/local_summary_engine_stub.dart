@@ -23,6 +23,14 @@ class _UnsupportedLocalSummaryEngine implements LocalSummaryEngine {
   Future<void> delete(LocalSummaryModel model) async {}
 
   @override
+  Future<List<String>> generateTexts({
+    required LocalSummaryModel model,
+    required List<String> prompts,
+    SummaryCancelToken? cancelToken,
+    void Function(int done, int total)? onProgress,
+  }) async => throw const SummaryException(SummaryFailure.notConfigured);
+
+  @override
   Future<String> summarize(
     LibraryDocument document, {
     required LocalSummaryModel model,

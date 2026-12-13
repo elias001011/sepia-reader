@@ -6,9 +6,8 @@ import 'package:flutter/material.dart';
 import '../flavor.dart';
 import '../l10n/l10n.dart';
 import '../services/ai/ai_config.dart';
-import '../services/ai/gemini_summary_client.dart';
 import '../services/ai/local_model_catalog.dart';
-import '../services/ai/local_summary_engine.dart';
+import '../services/ai/local_model_download_manager.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
 
@@ -21,8 +20,16 @@ import '../widgets/sheet_scaffold.dart';
 /// Gemini over HTTPS adds no dependency, and Lite must not gain the local
 /// runtime's size.
 class AiSettingsSheet extends StatefulWidget {
-  const AiSettingsSheet({super.key, required this.store});
+  const AiSettingsSheet({
+    super.key,
+    required this.store,
+    required this.downloads,
+  });
   final AiSummaryConfigStore store;
+
+  /// Lives in the app controller, above this sheet: closing the sheet
+  /// leaves a model download running in the background, like the voices.
+  final LocalModelDownloadManager downloads;
 
   @override
   State<AiSettingsSheet> createState() => _AiSettingsSheetState();
@@ -33,10 +40,6 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   final _modelController = TextEditingController();
   AiSummaryMode _mode = AiSummaryMode.off;
   String _localModelId = defaultLocalSummaryModelId;
-  final _localEngine = createLocalSummaryEngine();
-  bool? _localInstalled;
-  double? _downloadFraction;
-  SummaryCancelToken? _downloadCancel;
   bool _consent = false;
   bool _ready = false;
   bool _showKey = false;
@@ -55,7 +58,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     super.dispose();
   }
 
-  bool get _localAvailable => !appIsLite && _localEngine.supported;
+  bool get _localAvailable => !appIsLite && widget.downloads.isSupported;
 
   Future<void> _load() async {
     AiSummaryConfig config;
@@ -80,53 +83,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
       _consent = config.geminiConsent;
       _ready = true;
     });
-    unawaited(_refreshLocalInstalled());
-  }
-
-  Future<void> _refreshLocalInstalled() async {
-    if (!_localAvailable) return;
-    final installed = await _localEngine.isInstalled(
-      localSummaryModelById(_localModelId),
-    );
-    if (mounted) setState(() => _localInstalled = installed);
-  }
-
-  Future<void> _downloadLocal() async {
-    final model = localSummaryModelById(_localModelId);
-    final cancel = SummaryCancelToken();
-    setState(() {
-      _downloadCancel = cancel;
-      _downloadFraction = 0;
-      _error = null;
-    });
-    try {
-      await _localEngine.download(
-        model,
-        cancelToken: cancel,
-        onProgress: (received, total) {
-          if (mounted && total > 0) {
-            setState(() => _downloadFraction = received / total);
-          }
-        },
-      );
-      if (mounted) setState(() => _localInstalled = true);
-    } on SummaryException catch (error) {
-      if (mounted && error.failure != SummaryFailure.cancelled) {
-        setState(() => _error = context.l10n.aiLocalDownloadFailed);
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _downloadFraction = null;
-          _downloadCancel = null;
-        });
-      }
-    }
-  }
-
-  Future<void> _deleteLocal() async {
-    await _localEngine.delete(localSummaryModelById(_localModelId));
-    if (mounted) setState(() => _localInstalled = false);
+    unawaited(widget.downloads.refreshInstalled());
   }
 
   Future<void> _save() async {
@@ -234,15 +191,10 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                     icon: Icons.memory_rounded,
                   ),
               ],
-              enabled: _downloadFraction == null,
-              onChanged: (value) {
-                setState(() {
-                  _localModelId = value;
-                  _localInstalled = null;
-                  _error = null;
-                });
-                unawaited(_refreshLocalInstalled());
-              },
+              onChanged: (value) => setState(() {
+                _localModelId = value;
+                _error = null;
+              }),
             ),
             const SizedBox(height: 8),
             Text(
@@ -256,49 +208,86 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            if (_downloadFraction != null) ...[
-              LinearProgressIndicator(value: _downloadFraction),
-              const SizedBox(height: 8),
-              Text(
-                context.l10n.aiLocalDownloading(
-                  (_downloadFraction! * 100).round(),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => _downloadCancel?.cancel(),
-                  child: Text(context.l10n.summaryCancel),
-                ),
-              ),
-            ] else if (_localInstalled == true) ...[
-              Row(
-                children: [
-                  const Icon(Icons.check_circle_outline_rounded, size: 20),
-                  const SizedBox(width: 8),
-                  Text(context.l10n.aiLocalInstalled),
-                ],
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: _deleteLocal,
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  label: Text(context.l10n.aiLocalDelete),
-                ),
-              ),
-            ] else
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.tonalIcon(
-                  onPressed: _localInstalled == null ? null : _downloadLocal,
-                  icon: const Icon(Icons.download_rounded),
-                  label: Text(
-                    '${context.l10n.aiLocalDownload} · '
-                    '${localSummaryModelById(_localModelId).sizeLabel}',
-                  ),
-                ),
-              ),
+            // The download lives in the controller, not in this sheet:
+            // closing the sheet leaves it running, and reopening shows
+            // the same progress, exactly like the voice downloads.
+            ListenableBuilder(
+              listenable: widget.downloads,
+              builder: (context, _) {
+                final model = localSummaryModelById(_localModelId);
+                final job = widget.downloads.jobFor(model);
+                if (job != null &&
+                    job.state != LocalModelDownloadState.failed) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      LinearProgressIndicator(
+                        value: job.state == LocalModelDownloadState.queued
+                            ? null
+                            : job.fraction,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        context.l10n.aiLocalDownloading(
+                          (job.fraction * 100).round(),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => widget.downloads.cancel(model),
+                        child: Text(context.l10n.summaryCancel),
+                      ),
+                    ],
+                  );
+                }
+                if (widget.downloads.isInstalled(model)) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(context.l10n.aiLocalInstalled),
+                        ],
+                      ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            unawaited(widget.downloads.remove(model)),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: Text(context.l10n.aiLocalDelete),
+                      ),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (job?.state == LocalModelDownloadState.failed) ...[
+                      Text(
+                        context.l10n.aiLocalDownloadFailed,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    FilledButton.tonalIcon(
+                      onPressed: widget.downloads.hasLoadedInstalled
+                          ? () => widget.downloads.enqueue(model)
+                          : null,
+                      icon: const Icon(Icons.download_rounded),
+                      label: Text(
+                        '${context.l10n.aiLocalDownload} · '
+                        '${model.sizeLabel}',
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
           ],
           if (_mode == AiSummaryMode.gemini) ...[
             const SizedBox(height: 16),

@@ -11,9 +11,11 @@ import '../services/ai/ai_config.dart';
 import '../services/ai/gemini_summary_client.dart';
 import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_summary_engine.dart';
+import '../services/ai/summary_generation_manager.dart';
 import '../state/app_controller.dart';
 import '../widgets/sheet_scaffold.dart';
 import 'ai_settings_sheet.dart';
+import 'document_ai_chat_sheet.dart';
 
 /// The summary window for one document.
 ///
@@ -57,11 +59,7 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
         (config.mode == AiSummaryMode.local && _localInstalled);
   }
 
-  bool _generating = false;
-  int _progressDone = 0;
-  int _progressTotal = 1;
   String? _error;
-  SummaryCancelToken? _cancelToken;
 
   @override
   void initState() {
@@ -69,11 +67,8 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
     unawaited(_loadConfig());
   }
 
-  @override
-  void dispose() {
-    _cancelToken?.cancel();
-    super.dispose();
-  }
+  // No dispose cancelling generation: it runs in the background above
+  // this window and only the cancel button stops it.
 
   Future<void> _loadConfig() async {
     AiSummaryConfig config;
@@ -119,7 +114,10 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
     await showAppSheet<void>(
       context: context,
       enableDrag: false,
-      builder: (_) => AiSettingsSheet(store: widget.controller.aiSummaryConfig),
+      builder: (_) => AiSettingsSheet(
+        store: widget.controller.aiSummaryConfig,
+        downloads: widget.controller.localModelDownloads,
+      ),
     );
     await _loadConfig();
   }
@@ -129,7 +127,10 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
     required bool again,
   }) async {
     final config = _config;
-    if (config == null || _generating) return;
+    if (config == null ||
+        widget.controller.summaryGeneration.isRunning(document.id)) {
+      return;
+    }
     if (again) {
       final confirmed = await showSheetConfirm(
         context: context,
@@ -139,75 +140,19 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
       );
       if (!confirmed || !mounted) return;
     }
-    final token = SummaryCancelToken();
-    setState(() {
-      _generating = true;
-      _error = null;
-      _progressDone = 0;
-      _progressTotal = 1;
-      _cancelToken = token;
-    });
+    setState(() => _error = null);
+    widget.controller.summaryGeneration.dismiss(document.id);
     // The operating system's language, not the app's override and not the
-    // document's language.
-    final localeTag = WidgetsBinding.instance.platformDispatcher.locale
-        .toLanguageTag();
-    void progress(int done, int total) {
-      if (mounted) {
-        setState(() {
-          _progressDone = done;
-          _progressTotal = total;
-        });
-      }
-    }
-
-    try {
-      final String text;
-      final String provider;
-      final String model;
-      if (config.mode == AiSummaryMode.local) {
-        final localModel = localSummaryModelById(config.localModelId);
-        text = await _localEngine.summarize(
-          document,
-          model: localModel,
-          localeTag: localeTag,
-          cancelToken: token,
-          onProgress: progress,
-        );
-        provider = 'local';
-        model = localModel.label;
-      } else {
-        final client = widget.client ?? GeminiSummaryClient();
-        text = await client.summarize(
-          document,
-          config: config,
-          localeTag: localeTag,
-          cancelToken: token,
-          onProgress: progress,
-        );
-        provider = 'gemini';
-        model = config.geminiModel.trim();
-      }
-      final saved = await widget.controller.saveDocumentSummary(
-        document: document,
-        text: text,
-        locale: localeTag,
-        provider: provider,
-        model: model,
-      );
-      if (!mounted) return;
-      setState(() {
-        _generating = false;
-        if (!saved) _error = context.l10n.summaryDocumentChanged;
-      });
-    } on SummaryException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _generating = false;
-        _error = error.failure == SummaryFailure.cancelled
-            ? null
-            : _failureText(error.failure);
-      });
-    }
+    // document's language. Generation runs above this window: closing it
+    // leaves the job running, only Cancel stops it.
+    widget.controller.startSummaryGeneration(
+      document: document,
+      config: config,
+      localeTag: WidgetsBinding.instance.platformDispatcher.locale
+          .toLanguageTag(),
+      client: widget.client,
+      localEngine: widget.localEngine,
+    );
   }
 
   String _failureText(SummaryFailure failure) => switch (failure) {
@@ -244,9 +189,27 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge([
+        widget.controller,
+        widget.controller.summaryGeneration,
+      ]),
       builder: (context, _) {
         final document = widget.controller.documentById(widget.documentId);
+        final job = widget.controller.summaryGeneration.jobFor(
+          widget.documentId,
+        );
+        final generating = job?.state == SummaryGenerationState.running;
+        final jobError =
+            job == null ||
+                generating ||
+                job.state == SummaryGenerationState.cancelled
+            ? null
+            : job.documentChanged
+            ? context.l10n.summaryDocumentChanged
+            : job.failure == null
+            ? null
+            : _failureText(job.failure!);
+        final shownError = _error ?? jobError;
         final summary = widget.controller.summaryForDocument(widget.documentId);
         final config = _config;
         return SheetScaffold(
@@ -255,20 +218,39 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
               ? null
               : '${document.title}.${document.extension}',
           children: [
+            if (document != null) ...[
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  onPressed: () => showAppSheet<void>(
+                    context: context,
+                    builder: (_) => DocumentAiChatSheet(
+                      controller: widget.controller,
+                      documentId: widget.documentId,
+                      client: widget.client,
+                      localEngine: widget.localEngine,
+                    ),
+                  ),
+                  icon: const Icon(Icons.chat_bubble_outline_rounded),
+                  label: Text(context.l10n.aiChatOpen),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             if (document == null)
               Text(context.l10n.summaryEmpty)
-            else if (_generating) ...[
+            else if (generating) ...[
               const SizedBox(height: 8),
               const Center(child: CircularProgressIndicator()),
               const SizedBox(height: 16),
               Center(
                 child: Text(
-                  _progressTotal > 1
+                  job!.progressTotal > 1
                       ? context.l10n.summaryGeneratingPart(
-                          _progressDone + 1 > _progressTotal
-                              ? _progressTotal
-                              : _progressDone + 1,
-                          _progressTotal,
+                          job.progressDone + 1 > job.progressTotal
+                              ? job.progressTotal
+                              : job.progressDone + 1,
+                          job.progressTotal,
                         )
                       : context.l10n.summaryGenerating,
                 ),
@@ -276,7 +258,9 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
               const SizedBox(height: 16),
               Center(
                 child: OutlinedButton(
-                  onPressed: () => _cancelToken?.cancel(),
+                  onPressed: () => widget.controller.summaryGeneration.cancel(
+                    widget.documentId,
+                  ),
                   child: Text(context.l10n.summaryCancel),
                 ),
               ),
@@ -311,10 +295,10 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
                 ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              if (_error != null) ...[
+              if (shownError != null) ...[
                 const SizedBox(height: 12),
                 Text(
-                  _error!,
+                  shownError,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
@@ -377,10 +361,10 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
                   icon: const Icon(Icons.auto_awesome_rounded),
                   label: Text(context.l10n.summaryGenerate),
                 ),
-              if (_error != null) ...[
+              if (shownError != null) ...[
                 const SizedBox(height: 12),
                 Text(
-                  _error!,
+                  shownError,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],

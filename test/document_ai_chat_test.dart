@@ -1,0 +1,636 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sepia_reader/models/document_ai_chat.dart';
+import 'package:sepia_reader/models/library_document.dart';
+import 'package:sepia_reader/models/syncable.dart';
+import 'package:sepia_reader/services/ai/ai_config.dart';
+import 'package:sepia_reader/services/ai/document_chat.dart';
+import 'package:sepia_reader/services/ai/gemini_summary_client.dart';
+import 'package:sepia_reader/state/app_controller.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/offline_updates.dart';
+
+LibraryDocument doc(String id, String title, String content) => LibraryDocument(
+  id: id,
+  title: title,
+  content: content,
+  extension: 'md',
+  createdAt: DateTime.utc(2026, 12, 12),
+  updatedAt: DateTime.utc(2026, 12, 12),
+);
+
+const geminiConfig = AiSummaryConfig(
+  mode: AiSummaryMode.gemini,
+  geminiApiKey: 'chave-de-teste',
+  geminiConsent: true,
+);
+
+/// Fake Gemini: [answer] decides the reply from the prompt it received.
+GeminiSummaryClient fakeGemini(String Function(String prompt) answer) {
+  return GeminiSummaryClient(
+    client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final contents = body['contents'] as List;
+      final parts = (contents.first as Map)['parts'] as List;
+      final prompt = (parts.first as Map)['text'] as String;
+      return http.Response(
+        jsonEncode({
+          'candidates': [
+            {
+              'finishReason': 'STOP',
+              'content': {
+                'parts': [
+                  {'text': answer(prompt)},
+                ],
+              },
+            },
+          ],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }),
+  );
+}
+
+Future<void> waitChatIdle(AppController controller, String documentId) async {
+  for (var i = 0; i < 200; i++) {
+    if (!controller.aiChatGeneration.isRunning(documentId)) return;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+  fail('chat generation never finished');
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  group('modelo do chat', () {
+    test('serializa mensagens, trecho, contexto e tombstone sem corpo', () {
+      final now = DateTime.utc(2026, 12, 12, 23);
+      final chat = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: [
+          AiChatMessage(
+            id: 'm1',
+            role: AiChatRole.user,
+            text: 'Quem é ela?',
+            excerpt: 'Ela entrou na sala.',
+            createdAt: now,
+          ),
+          AiChatMessage(
+            id: 'm2',
+            role: AiChatRole.assistant,
+            text: 'Não sei.',
+            needsContext: true,
+            provider: 'gemini',
+            model: 'gemini-3.5-flash-lite',
+            createdAt: now,
+          ),
+          AiChatMessage(
+            id: 'm3',
+            role: AiChatRole.context,
+            text: 'Livro 1',
+            contextTitles: const ['Livro 1'],
+            createdAt: now,
+          ),
+        ],
+        contextAttachments: [
+          AiChatContextAttachment(
+            documentId: 'doc-0',
+            title: 'Livro 1',
+            summaryText: 'Resumo do livro 1.',
+            attachedAt: now,
+          ),
+        ],
+        createdAt: now,
+        updatedAt: now,
+      );
+      final restored = DocumentAiChat.fromJson(
+        jsonDecode(jsonEncode(chat.toJson())) as Map<String, dynamic>,
+      );
+      expect(restored.id, 'doc-1');
+      expect(restored.messages, hasLength(3));
+      expect(restored.messages.first.excerpt, 'Ela entrou na sala.');
+      expect(restored.messages[1].needsContext, isTrue);
+      expect(
+        restored.contextAttachments.single.summaryText,
+        contains('Resumo'),
+      );
+      expect(restored.lastUserMessage?.text, 'Quem é ela?');
+
+      final tombstone = chat.copyWith(updatedAt: now, deletedAt: now);
+      final tombstoneJson = tombstone.toJson();
+      expect(tombstoneJson['messages'], isEmpty);
+      expect(tombstoneJson['contextAttachments'], isEmpty);
+      expect(jsonEncode(tombstoneJson), isNot(contains('Quem é ela')));
+    });
+  });
+
+  group('marcador de contexto adicional', () {
+    test('detecta e remove o marcador da resposta salva', () {
+      final parsed = parseAiChatAnswer(
+        'Não sei, isso não está no documento.\n[[NEEDS_CONTEXT]]',
+      );
+      expect(parsed.needsContext, isTrue);
+      expect(parsed.text, 'Não sei, isso não está no documento.');
+      expect(parsed.text, isNot(contains('NEEDS_CONTEXT')));
+    });
+
+    test('resposta normal não pede contexto', () {
+      final parsed = parseAiChatAnswer('Ela é a irmã do narrador.');
+      expect(parsed.needsContext, isFalse);
+      expect(parsed.text, 'Ela é a irmã do narrador.');
+    });
+  });
+
+  group('orçamento de contexto adicional', () {
+    test('anexa só resumos, respeita o limite e avisa o que ficou fora', () {
+      final now = DateTime.utc(2026, 12, 12);
+      final plan = planAiChatContext(
+        chosen: [
+          doc('a', 'Livro A', 'texto inteiro A'),
+          doc('b', 'Livro B', 'texto inteiro B'),
+          doc('c', 'Livro C', 'texto inteiro C'),
+          doc('d', 'Livro D', 'texto inteiro D'),
+        ],
+        summaryTextByDocumentId: {
+          'a': 'x' * 60,
+          'b': 'y' * 60,
+          // c has no summary: never falls back to the full text.
+        },
+        alreadyAttachedIds: {'d'},
+        alreadyAttachedChars: 0,
+        budgetChars: 100,
+        now: now,
+      );
+      expect(plan.attachments.map((a) => a.title), ['Livro A']);
+      expect(plan.attachments.single.summaryText, 'x' * 60);
+      expect(plan.overBudgetTitles, ['Livro B', 'Livro C']);
+      expect(plan.alreadyAttachedTitles, ['Livro D']);
+    });
+
+    test('prompt instrui não inventar e a pedir contexto com o marcador', () {
+      final prompt = aiChatPrompt(
+        title: 'Livro 2',
+        localeTag: 'pt-BR',
+        mainContext: 'Conteúdo do livro 2.',
+        mainIsSummary: false,
+        attachments: [
+          AiChatContextAttachment(
+            documentId: 'doc-1',
+            title: 'Livro 1',
+            summaryText: 'Resumo do livro 1.',
+            attachedAt: DateTime.utc(2026, 12, 12),
+          ),
+        ],
+        history: const [],
+        question: 'Quem é ela?',
+        excerpt: 'Ela entrou na sala.',
+      );
+      expect(prompt, contains('do not know'));
+      expect(prompt, contains(aiChatNeedsContextMarker));
+      expect(prompt, contains('Resumo do livro 1.'));
+      expect(prompt, contains('Ela entrou na sala.'));
+      expect(prompt, contains('pt-BR'));
+    });
+  });
+
+  group('pergunta sobre documento grande', () {
+    test('usa o resumo salvo quando o texto inteiro não cabe', () async {
+      final prompts = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc('big', 'Grande', 'x' * 50000),
+        summaryText: 'O resumo guardado.',
+        attachments: const [],
+        history: const [],
+        question: 'Do que trata?',
+        localeTag: 'pt-BR',
+        budgetChars: 14000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return 'Resposta.';
+        },
+      );
+      expect(answer, 'Resposta.');
+      expect(prompts.single, contains('O resumo guardado.'));
+      expect(prompts.single.length, lessThan(14000));
+    });
+
+    test('sem resumo, extrai das partes sem prompt gigante', () async {
+      final prompts = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc('big', 'Grande', 'palavra ' * 8000),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: 'Quem aparece?',
+        localeTag: 'pt-BR',
+        budgetChars: 14000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return prompt.contains('extract only') ? 'Ana aparece.' : 'Ana.';
+        },
+      );
+      expect(answer, 'Ana.');
+      expect(prompts.length, greaterThan(2));
+      for (final prompt in prompts) {
+        expect(prompt.length, lessThan(16000));
+      }
+    });
+  });
+
+  group('chat salvo no controlador', () {
+    test(
+      'pergunta, não-sei com marcador, anexa gerando resumo e re-pergunta',
+      () async {
+        final controller = AppController(updateChecker: offlineUpdateChecker());
+        await controller.initialize();
+        final book1 = await controller.createDocument(
+          title: 'Livro 1',
+          content: 'Ana nasceu em Lisboa e partiu para o mar.',
+        );
+        final book2 = await controller.createDocument(
+          title: 'Livro 2',
+          content: 'Ela voltou anos depois, sem dizer o nome.',
+        );
+        var asks = 0;
+        final client = fakeGemini((prompt) {
+          if (prompt.contains('Summarize')) {
+            return 'Ana nasceu em Lisboa e partiu para o mar.';
+          }
+          asks++;
+          if (prompt.contains('Summary of another document')) {
+            return 'Ela é a Ana, do livro anterior.';
+          }
+          return 'Não sei, isso não está neste documento.\n'
+              '[[NEEDS_CONTEXT]]';
+        });
+
+        await controller.startAiChatQuestion(
+          document: book2,
+          config: geminiConfig,
+          localeTag: 'pt-BR',
+          question: 'Quem é ela?',
+          excerpt: 'Ela voltou anos depois',
+          client: client,
+        );
+        await waitChatIdle(controller, book2.id);
+
+        var chat = controller.aiChatForDocument(book2.id)!;
+        expect(chat.messages, hasLength(2));
+        expect(chat.messages.first.excerpt, 'Ela voltou anos depois');
+        expect(chat.messages.last.needsContext, isTrue);
+        expect(chat.messages.last.text, isNot(contains('NEEDS_CONTEXT')));
+        expect(controller.summaryForDocument(book1.id), isNull);
+
+        final plan = await controller.attachAiChatContext(
+          document: book2,
+          config: geminiConfig,
+          localeTag: 'pt-BR',
+          chosen: [book1],
+          client: client,
+        );
+        expect(plan?.attachments.single.title, 'Livro 1');
+        // The missing summary was generated and saved as book 1's own.
+        expect(
+          controller.summaryForDocument(book1.id)?.text,
+          contains('Ana nasceu'),
+        );
+        chat = controller.aiChatForDocument(book2.id)!;
+        expect(chat.contextAttachments.single.title, 'Livro 1');
+        expect(
+          chat.messages.where((m) => m.role == AiChatRole.context),
+          hasLength(1),
+        );
+        // The last question was re-asked automatically, not duplicated.
+        expect(
+          chat.messages.where((m) => m.role == AiChatRole.user),
+          hasLength(1),
+        );
+        expect(chat.messages.last.text, contains('Ana'));
+        expect(asks, 2);
+
+        // Saved chat survives a fresh controller over the same storage.
+        final reopened = AppController(updateChecker: offlineUpdateChecker());
+        await reopened.initialize();
+        final restored = reopened.aiChatForDocument(book2.id)!;
+        expect(restored.messages, hasLength(chat.messages.length));
+        expect(restored.contextAttachments.single.title, 'Livro 1');
+        reopened.dispose();
+
+        // Deleting the chat tombstones it; deleting the document too.
+        await controller.deleteDocumentAiChat(book2.id);
+        expect(controller.aiChatForDocument(book2.id), isNull);
+        controller.dispose();
+      },
+    );
+
+    test('excluir o documento apaga o chat junto', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Livro',
+        content: 'Texto.',
+      );
+      await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Do que trata?',
+        client: fakeGemini((_) => 'De um texto.'),
+      );
+      await waitChatIdle(controller, document.id);
+      expect(controller.aiChatForDocument(document.id), isNotNull);
+      await controller.deleteDocument(document.id);
+      expect(controller.aiChatForDocument(document.id), isNull);
+      controller.dispose();
+    });
+  });
+
+  group('correções da revisão', () {
+    test('marcador no meio do texto não vira pedido de contexto', () {
+      final parsed = parseAiChatAnswer(
+        'O marcador [[NEEDS_CONTEXT]] é só um exemplo aqui.\n'
+        'E a resposta continua depois dele.',
+      );
+      expect(parsed.needsContext, isFalse);
+      expect(parsed.text, contains('[[NEEDS_CONTEXT]]'));
+      final trailing = parseAiChatAnswer('Não sei.\n[[NEEDS_CONTEXT]]   ');
+      expect(trailing.needsContext, isTrue);
+      expect(trailing.text, 'Não sei.');
+    });
+
+    test('anexos orçados no Gemini não estouram o orçamento local', () async {
+      final prompts = <String>[];
+      final dropped = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc('main', 'Principal', 'Texto principal.'),
+        summaryText: null,
+        attachments: [
+          for (var i = 0; i < 5; i++)
+            AiChatContextAttachment(
+              documentId: 'doc-$i',
+              title: 'Livro $i',
+              summaryText: 'resumo $i ' * 800,
+              attachedAt: DateTime.utc(2026, 12, 12),
+            ),
+        ],
+        history: const [],
+        question: 'Quem é ela?',
+        localeTag: 'pt-BR',
+        budgetChars: 10000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return 'Resposta.';
+        },
+        onAttachmentsDropped: dropped.addAll,
+      );
+      expect(answer, 'Resposta.');
+      expect(prompts.single.length, lessThanOrEqualTo(10000));
+      expect(dropped, isNotEmpty);
+    });
+
+    test('resumo principal gigante não vai inteiro pro prompt', () async {
+      final prompts = <String>[];
+      await answerDocumentQuestion(
+        document: doc('big', 'Grande', 'palavra ' * 8000),
+        summaryText: 'resumo enorme ' * 4000,
+        attachments: const [],
+        history: const [],
+        question: 'Do que trata?',
+        localeTag: 'pt-BR',
+        budgetChars: 10000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return prompt.contains('extract only') ? 'Ana aparece.' : 'Ana.';
+        },
+      );
+      for (final prompt in prompts) {
+        expect(prompt.length, lessThanOrEqualTo(10000));
+      }
+      expect(prompts.last, isNot(contains('resumo enorme resumo enorme')));
+    });
+
+    test(
+      'trecho gigante e histórico com trecho gigante cabem no orçamento',
+      () async {
+        final prompts = <String>[];
+        await answerDocumentQuestion(
+          document: doc('main', 'Principal', 'Texto principal.'),
+          summaryText: null,
+          attachments: const [],
+          history: [
+            AiChatMessage(
+              id: 'm1',
+              role: AiChatRole.user,
+              text: 'Pergunta anterior?',
+              excerpt: 'trecho ' * 5000,
+              createdAt: DateTime.utc(2026, 12, 12),
+            ),
+            AiChatMessage(
+              id: 'm2',
+              role: AiChatRole.assistant,
+              text: 'Resposta anterior.',
+              createdAt: DateTime.utc(2026, 12, 12),
+            ),
+          ],
+          question: 'E agora?',
+          excerpt: 'passagem ' * 5000,
+          localeTag: 'pt-BR',
+          budgetChars: 10000,
+          generate: (prompt) async {
+            prompts.add(prompt);
+            return 'Resposta.';
+          },
+        );
+        expect(prompts.single.length, lessThanOrEqualTo(10000));
+      },
+    );
+
+    test('merge une mensagens dos dois aparelhos e tombstone vence', () {
+      AiChatMessage message(String id, int minute) => AiChatMessage(
+        id: id,
+        role: AiChatRole.user,
+        text: 'msg $id',
+        createdAt: DateTime.utc(2026, 12, 12, 10, minute),
+      );
+      AiChatContextAttachment attachment(String id) => AiChatContextAttachment(
+        documentId: id,
+        title: id,
+        summaryText: 'resumo $id',
+        attachedAt: DateTime.utc(2026, 12, 12, 10),
+      );
+      final phone = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: [message('a', 1), message('c', 3)],
+        contextAttachments: [attachment('x')],
+        createdAt: DateTime.utc(2026, 12, 12, 10),
+        updatedAt: DateTime.utc(2026, 12, 12, 10, 3),
+      );
+      final tablet = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: [message('a', 1), message('b', 2)],
+        contextAttachments: [attachment('y')],
+        createdAt: DateTime.utc(2026, 12, 12, 10),
+        updatedAt: DateTime.utc(2026, 12, 12, 10, 2),
+      );
+      final merged = mergeDocumentAiChats(phone, tablet);
+      expect(merged.messages.map((m) => m.id), ['a', 'b', 'c']);
+      expect(
+        merged.contextAttachments.map((a) => a.documentId),
+        containsAll(['x', 'y']),
+      );
+      final tombstone = phone.copyWith(
+        updatedAt: DateTime.utc(2026, 12, 12, 11),
+        deletedAt: DateTime.utc(2026, 12, 12, 11),
+      );
+      expect(mergeDocumentAiChats(merged, tombstone).isDeleted, isTrue);
+      expect(mergeDocumentAiChats(tombstone, merged).isDeleted, isTrue);
+      // Recreated after the deletion: the newer live chat wins.
+      final recreated = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: [message('z', 30)],
+        contextAttachments: const [],
+        createdAt: DateTime.utc(2026, 12, 12, 12),
+        updatedAt: DateTime.utc(2026, 12, 12, 12),
+      );
+      final revived = mergeDocumentAiChats(tombstone, recreated);
+      expect(revived.isDeleted, isFalse);
+      expect(revived.messages.single.id, 'z');
+    });
+
+    test('apagar o chat e perguntar de novo recria a conversa', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Livro',
+        content: 'Ana voltou anos depois.',
+      );
+      final client = fakeGemini((_) => 'Ela é a Ana.');
+      await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela?',
+        client: client,
+      );
+      await waitChatIdle(controller, document.id);
+      expect(controller.aiChatForDocument(document.id)?.messages, hasLength(2));
+
+      await controller.deleteDocumentAiChat(document.id);
+      expect(controller.aiChatForDocument(document.id), isNull);
+
+      await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem voltou?',
+        client: client,
+      );
+      await waitChatIdle(controller, document.id);
+      final chat = controller.aiChatForDocument(document.id)!;
+      // Fresh conversation: only the new question and its answer.
+      expect(chat.messages, hasLength(2));
+      expect(chat.messages.first.text, 'Quem voltou?');
+      expect(chat.contextAttachments, isEmpty);
+      controller.dispose();
+    });
+
+    test('dois envios rápidos não duplicam a pergunta', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Livro',
+        content: 'Ana voltou.',
+      );
+      final client = fakeGemini((_) => 'Ela é a Ana.');
+      final first = controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela?',
+        client: client,
+      );
+      final second = controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela?',
+        client: client,
+      );
+      await Future.wait([first, second]);
+      await waitChatIdle(controller, document.id);
+      final chat = controller.aiChatForDocument(document.id)!;
+      expect(
+        chat.messages.where((m) => m.role == AiChatRole.user),
+        hasLength(1),
+      );
+      controller.dispose();
+    });
+
+    test('resumo desatualizado é regenerado antes de anexar', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final book1 = await controller.createDocument(
+        title: 'Livro 1',
+        content: 'Ana nasceu em Lisboa.',
+      );
+      final book2 = await controller.createDocument(
+        title: 'Livro 2',
+        content: 'Ela voltou anos depois.',
+      );
+      await controller.saveDocumentSummary(
+        document: book1,
+        text: 'Resumo velho, de outra versão.',
+        locale: 'pt-BR',
+        provider: 'gemini',
+        model: 'modelo',
+      );
+      await controller.updateDocument(
+        book1.copyWith(content: 'Ana nasceu no Porto e partiu para o mar.'),
+      );
+      final editedBook1 = controller.documentById(book1.id)!;
+      expect(
+        controller.summaryForDocument(book1.id)!.isStaleFor(editedBook1),
+        isTrue,
+      );
+      final client = fakeGemini(
+        (prompt) => prompt.contains('Summarize')
+            ? 'Ana nasceu no Porto e partiu para o mar.'
+            : 'Ela é a Ana.',
+      );
+      final plan = await controller.attachAiChatContext(
+        document: book2,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        chosen: [editedBook1],
+        client: client,
+      );
+      expect(plan?.attachments.single.summaryText, contains('Porto'));
+      expect(controller.summaryForDocument(book1.id)?.text, contains('Porto'));
+      controller.dispose();
+    });
+
+    test('documento indisponível não cai na mensagem de orçamento', () {
+      final plan = planAiChatContext(
+        chosen: [doc('a', 'Livro A', 'texto')],
+        summaryTextByDocumentId: const {},
+        alreadyAttachedIds: const {},
+        alreadyAttachedChars: 0,
+        budgetChars: 100,
+        now: DateTime.utc(2026, 12, 12),
+        unavailableIds: {'a'},
+      );
+      expect(plan.unavailableTitles, ['Livro A']);
+      expect(plan.overBudgetTitles, isEmpty);
+    });
+  });
+}
