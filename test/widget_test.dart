@@ -120,6 +120,48 @@ void main() {
     expect(tester.widget<AnimatedOpacity>(controls).opacity, 1);
   });
 
+  testWidgets(
+    'marcadores ficam visíveis no compacto e a barra não some com a folha aberta',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      _useLocale('pt_BR', autoHideReaderControls: true);
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+
+      await tester.pumpWidget(SepiaApp(controller: controller));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Bem-vindo ao Sépia.md'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bem-vindo ao Sépia.md'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IconButton && widget.tooltip == 'Modo leitura',
+        ),
+      );
+      await tester.pump();
+
+      Finder button(String tooltip) => find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == tooltip,
+      );
+      // Bookmarks never fold into the overflow sheet.
+      expect(button('Marcar esta posição'), findsOneWidget);
+      expect(button('Marcadores'), findsOneWidget);
+      expect(button('Ajustes'), findsOneWidget); // the overflow button
+
+      await tester.tap(button('Ajustes'));
+      await tester.pumpAndSettle();
+      // Well past the 4s auto-hide: with the sheet open the bar stays.
+      await tester.pump(const Duration(seconds: 6));
+      final controls = find.byKey(const ValueKey('reader-controls'));
+      expect(tester.widget<AnimatedOpacity>(controls).opacity, 1);
+    },
+  );
+
   testWidgets('exibe a interface e o documento inicial em inglês', (
     tester,
   ) async {
