@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,9 @@ import 'package:sepia_reader/models/syncable.dart';
 import 'package:sepia_reader/services/ai/ai_config.dart';
 import 'package:sepia_reader/services/ai/gemini_summary_client.dart';
 import 'package:sepia_reader/services/ai/local_model_catalog.dart';
+import 'package:sepia_reader/services/ai/local_model_download_manager.dart';
+import 'package:sepia_reader/services/ai/local_summary_types.dart';
+import 'package:sepia_reader/services/ai/summary_generation_manager.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -45,6 +49,8 @@ String geminiBody(String text) => jsonEncode({
 });
 
 void main() {
+  _downloadManagerTests();
+  _generationManagerTests();
   setUp(() => SharedPreferences.setMockInitialValues({}));
   group('DocumentSummary', () {
     test('tombstone não carrega o texto do resumo', () {
@@ -358,8 +364,10 @@ void main() {
         expect(model.downloadUri.host, 'huggingface.co');
         expect(model.downloadUri.path, endsWith(model.file));
       }
-      expect(localSummaryModelById('desconhecido').id,
-          defaultLocalSummaryModelId);
+      expect(
+        localSummaryModelById('desconhecido').id,
+        defaultLocalSummaryModelId,
+      );
     });
 
     test('modo local e modelo sobrevivem ao JSON da configuração', () {
@@ -377,7 +385,10 @@ void main() {
       final doc = LibraryDocument(
         id: 'doc',
         title: 'Longo',
-        content: List.filled(60, 'Parágrafo de teste com algum texto.').join('\n\n'),
+        content: List.filled(
+          60,
+          'Parágrafo de teste com algum texto.',
+        ).join('\n\n'),
         extension: 'md',
         createdAt: DateTime.utc(2026),
         updatedAt: DateTime.utc(2026),
@@ -399,6 +410,123 @@ void main() {
       expect(text, startsWith('Resumo parcial'));
       expect(calls, greaterThan(4));
       expect(largestPrompt, lessThan(1600));
+    });
+  });
+}
+
+class _FakeLocalEngine implements LocalSummaryEngine {
+  final installed = <String>{};
+  final gate = Completer<void>();
+  bool blockDownloads = false;
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<bool> isInstalled(LocalSummaryModel model) async =>
+      installed.contains(model.id);
+
+  @override
+  Future<void> download(
+    LocalSummaryModel model, {
+    SummaryCancelToken? cancelToken,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    onProgress?.call(50, 100);
+    if (blockDownloads) await gate.future;
+    cancelToken?.throwIfCancelled();
+    installed.add(model.id);
+  }
+
+  @override
+  Future<void> delete(LocalSummaryModel model) async =>
+      installed.remove(model.id);
+
+  @override
+  Future<String> summarize(
+    LibraryDocument document, {
+    required LocalSummaryModel model,
+    required String localeTag,
+    SummaryCancelToken? cancelToken,
+    void Function(int done, int total)? onProgress,
+  }) async => 'ok';
+
+  @override
+  Future<List<String>> generateTexts({
+    required LocalSummaryModel model,
+    required List<String> prompts,
+    SummaryCancelToken? cancelToken,
+    void Function(int done, int total)? onProgress,
+  }) async => [for (final _ in prompts) 'ok'];
+}
+
+void _downloadManagerTests() {
+  group('download do modelo local em segundo plano', () {
+    test('job sobrevive sem a janela e conclui instalado', () async {
+      final engine = _FakeLocalEngine()..blockDownloads = true;
+      final manager = LocalModelDownloadManager(engine: engine);
+      final model = localSummaryModels.first;
+      await manager.refreshInstalled();
+      manager.enqueue(model);
+      manager.enqueue(model); // segunda vez é no-op
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.jobFor(model)?.state, LocalModelDownloadState.running);
+      expect(manager.jobFor(model)?.fraction, 0.5);
+      engine.gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.jobFor(model), isNull);
+      expect(manager.isInstalled(model), isTrue);
+      manager.dispose();
+    });
+
+    test('cancelar remove o job sem instalar', () async {
+      final engine = _FakeLocalEngine()..blockDownloads = true;
+      final manager = LocalModelDownloadManager(engine: engine);
+      final model = localSummaryModels.first;
+      manager.enqueue(model);
+      await Future<void>.delayed(Duration.zero);
+      manager.cancel(model);
+      engine.gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.jobFor(model), isNull);
+      expect(manager.isInstalled(model), isFalse);
+      manager.dispose();
+    });
+  });
+}
+
+void _generationManagerTests() {
+  group('geração de resumo em segundo plano', () {
+    test('job roda sem a janela, reporta progresso e some ao salvar', () async {
+      final manager = SummaryGenerationManager();
+      final gate = Completer<bool>();
+      manager.start('doc-1', (token, onProgress, _) {
+        onProgress(1, 3);
+        return gate.future;
+      });
+      manager.start('doc-1', (token, onProgress, _) async => true);
+      expect(manager.isRunning('doc-1'), isTrue);
+      expect(manager.jobFor('doc-1')?.progressDone, 1);
+      gate.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.jobFor('doc-1'), isNull);
+      manager.dispose();
+    });
+
+    test('só o cancelar para: job cancelado fica pra oferecer retry', () async {
+      final manager = SummaryGenerationManager();
+      final gate = Completer<void>();
+      manager.start('doc-1', (token, onProgress, _) async {
+        await gate.future;
+        token.throwIfCancelled();
+        return true;
+      });
+      manager.cancel('doc-1');
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(manager.jobFor('doc-1')?.state, SummaryGenerationState.cancelled);
+      expect(manager.isRunning('doc-1'), isFalse);
+      manager.dispose();
     });
   });
 }

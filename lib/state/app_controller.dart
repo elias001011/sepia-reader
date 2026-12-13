@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/app_settings.dart';
 import '../models/bookmark.dart';
+import '../models/document_ai_chat.dart';
 import '../models/document_summary.dart';
 import '../models/folder_import.dart';
 import '../models/library_document.dart';
@@ -15,6 +16,12 @@ import '../services/bundled_reader_fonts.dart';
 import '../services/document_kind.dart';
 import '../services/custom_fonts.dart';
 import '../services/ai/ai_config.dart';
+import '../services/ai/document_chat.dart';
+import '../services/ai/gemini_summary_client.dart';
+import '../services/ai/local_model_catalog.dart';
+import '../services/ai/local_model_download_manager.dart';
+import '../services/ai/local_summary_engine.dart';
+import '../services/ai/summary_generation_manager.dart';
 import '../services/storage_service.dart';
 import '../services/tts/voice_download_manager.dart';
 import '../services/tts/remote_speech_config.dart';
@@ -49,11 +56,39 @@ class AppController extends ChangeNotifier {
   final VoiceDownloadManager voiceDownloads = VoiceDownloadManager();
   final RemoteSpeechStore remoteSpeech = RemoteSpeechStore();
   final AiSummaryConfigStore aiSummaryConfig = AiSummaryConfigStore();
+
+  /// Local summary-model downloads, above any screen like the voices:
+  /// closing the settings sheet leaves a 1.1 GB download running.
+  final LocalModelDownloadManager localModelDownloads =
+      LocalModelDownloadManager();
+
+  /// Summary generation also lives above its window: closing the window
+  /// leaves it running; only its cancel button stops it.
+  final SummaryGenerationManager summaryGeneration = SummaryGenerationManager();
+
+  /// Chat answers run above the chat window the same way: closing it
+  /// leaves the answer generating; only its cancel button stops it.
+  final SummaryGenerationManager aiChatGeneration = SummaryGenerationManager();
   final Uuid _uuid = const Uuid();
   final List<LibraryDocument> _documents = [];
   final List<LibraryFolder> _folders = [];
   final List<ReadingBookmark> _bookmarks = [];
   final List<DocumentSummary> _summaries = [];
+  final List<DocumentAiChat> _aiChats = [];
+
+  /// Attached summaries left out of the latest answer because they did
+  /// not fit the current provider's budget, per document. In-memory
+  /// only: it explains one answer, it is not part of the saved chat.
+  final Map<String, List<String>> _aiChatDroppedContext = {};
+
+  /// Documents with a chat question/attach between the running check
+  /// and the job actually starting. Without this reservation, two
+  /// rapid sends both pass the check while the first question is being
+  /// saved and the question lands twice.
+  final Set<String> _aiChatStarting = {};
+
+  List<String> aiChatDroppedContextTitles(String documentId) =>
+      _aiChatDroppedContext[documentId] ?? const [];
   AppSettings _settings = const AppSettings();
   bool _firstLibraryIntro = false;
   Future<SyncRunResult>? _syncInFlight;
@@ -115,6 +150,15 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  /// The saved AI chat for [documentId], or null when none exists (or it
+  /// was deleted). Reading it never calls the AI.
+  DocumentAiChat? aiChatForDocument(String documentId) {
+    for (final chat in _aiChats) {
+      if (chat.documentId == documentId && !chat.isDeleted) return chat;
+    }
+    return null;
+  }
+
   bool _libraryUnreadable = false;
 
   /// True once, right after a start where the saved library could not be read
@@ -138,6 +182,7 @@ class AppController extends ChangeNotifier {
     _libraryUnreadable = _storage.documentsUnreadable;
     _bookmarks.addAll(await _storage.loadLocalBookmarks());
     _summaries.addAll(await _storage.loadLocalSummaries());
+    _aiChats.addAll(await _storage.loadLocalAiChats());
     _firstLibraryIntro = await _storage.claimFirstLibraryIntro();
     _observeMutationTimes();
     // "Empty" means no *live* documents: a library whose documents were all
@@ -260,9 +305,11 @@ class AppController extends ChangeNotifier {
       hadBookmarks = true;
     }
     final hadSummary = _tombstoneSummaries({id}, now);
+    final hadChat = _tombstoneAiChats({id}, now);
     await _persistDocuments();
     if (hadBookmarks) await _persistBookmarks();
     if (hadSummary) await _persistSummaries();
+    if (hadChat) await _persistAiChats();
     notifyListeners();
   }
 
@@ -416,11 +463,13 @@ class AppController extends ChangeNotifier {
       }
     }
     _tombstoneSummaries(doomedDocuments, now);
+    _tombstoneAiChats(doomedDocuments, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
       _persistSummaries(),
+      _persistAiChats(),
     ]);
     notifyListeners();
   }
@@ -503,11 +552,13 @@ class AppController extends ChangeNotifier {
       }
     }
     _tombstoneSummaries(documentIds, now);
+    _tombstoneAiChats(documentIds, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
       _persistSummaries(),
+      _persistAiChats(),
     ]);
     notifyListeners();
   }
@@ -670,6 +721,52 @@ class AppController extends ChangeNotifier {
   /// Stores a freshly generated summary. Returns false without saving when
   /// the document was deleted or edited while generation ran, so a summary
   /// is never attached to a version it did not read.
+  /// Starts generating [document]'s summary in the background. Safe to
+  /// call while one is already running for the same document: the
+  /// running job wins and no second AI call is made.
+  void startSummaryGeneration({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) {
+    summaryGeneration.start(document.id, (token, onProgress, _) async {
+      final String text;
+      final String provider;
+      final String model;
+      if (config.mode == AiSummaryMode.local) {
+        final localModel = localSummaryModelById(config.localModelId);
+        text = await (localEngine ?? createLocalSummaryEngine()).summarize(
+          document,
+          model: localModel,
+          localeTag: localeTag,
+          cancelToken: token,
+          onProgress: onProgress,
+        );
+        provider = 'local';
+        model = localModel.label;
+      } else {
+        text = await (client ?? GeminiSummaryClient()).summarize(
+          document,
+          config: config,
+          localeTag: localeTag,
+          cancelToken: token,
+          onProgress: onProgress,
+        );
+        provider = 'gemini';
+        model = config.geminiModel.trim();
+      }
+      return saveDocumentSummary(
+        document: document,
+        text: text,
+        locale: localeTag,
+        provider: provider,
+        model: model,
+      );
+    });
+  }
+
   Future<bool> saveDocumentSummary({
     required LibraryDocument document,
     required String text,
@@ -726,6 +823,448 @@ class AppController extends ChangeNotifier {
       changed = true;
     }
     return changed;
+  }
+
+  bool _tombstoneAiChats(Set<String> documentIds, DateTime now) {
+    var changed = false;
+    for (var i = 0; i < _aiChats.length; i++) {
+      final chat = _aiChats[i];
+      if (!documentIds.contains(chat.documentId) || chat.isDeleted) continue;
+      _aiChats[i] = chat.copyWith(updatedAt: now, deletedAt: now);
+      changed = true;
+    }
+    return changed;
+  }
+
+  Future<void> deleteDocumentAiChat(String documentId) async {
+    if (!_tombstoneAiChats({documentId}, _nextMutationTime())) return;
+    await _persistAiChats();
+    notifyListeners();
+  }
+
+  /// Appends [message] to the document's chat, creating it if needed.
+  /// Returns false when the document was deleted meanwhile.
+  ///
+  /// A deleted chat is replaced by a fresh empty one — like
+  /// [saveDocumentSummary] replaces a deleted summary — when the user
+  /// asks again ([reviveDeleted], for the user's own question).
+  /// Background answers pass false: an answer landing after the user
+  /// deleted the chat must not resurrect the conversation.
+  Future<bool> _appendAiChatMessage(
+    String documentId,
+    AiChatMessage message, {
+    bool reviveDeleted = false,
+  }) async {
+    if (documentById(documentId) == null) return false;
+    final now = _nextMutationTime();
+    final index = _aiChats.indexWhere((chat) => chat.documentId == documentId);
+    if (index == -1 || _aiChats[index].isDeleted) {
+      if (index != -1 && !reviveDeleted) return false;
+      final fresh = DocumentAiChat(
+        documentId: documentId,
+        messages: [message],
+        contextAttachments: const [],
+        createdAt: now,
+        updatedAt: now,
+      );
+      if (index == -1) {
+        _aiChats.add(fresh);
+      } else {
+        _aiChats[index] = fresh;
+      }
+    } else {
+      final chat = _aiChats[index];
+      _aiChats[index] = chat.copyWith(
+        messages: [...chat.messages, message],
+        updatedAt: now,
+      );
+    }
+    await _persistAiChats();
+    notifyListeners();
+    return true;
+  }
+
+  /// Generate callbacks for the configured provider. The batch path
+  /// keeps a local model loaded across an extraction round instead of
+  /// reloading it per document part.
+  ({
+    Future<String> Function(String) generate,
+    Future<List<String>> Function(List<String>) generateBatch,
+  })
+  _aiGenerators({
+    required AiSummaryConfig config,
+    required SummaryCancelToken token,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) {
+    if (config.mode == AiSummaryMode.local) {
+      final engine = localEngine ?? createLocalSummaryEngine();
+      final model = localSummaryModelById(config.localModelId);
+      Future<List<String>> batch(List<String> prompts) => engine.generateTexts(
+        model: model,
+        prompts: prompts,
+        cancelToken: token,
+      );
+      return (
+        generate: (prompt) async => (await batch([prompt])).single,
+        generateBatch: batch,
+      );
+    }
+    final gemini = client ?? GeminiSummaryClient();
+    Future<String> generate(String prompt) =>
+        gemini.generateText(config, prompt, cancelToken: token);
+    return (
+      generate: generate,
+      generateBatch: (prompts) async => [
+        for (final prompt in prompts) await generate(prompt),
+      ],
+    );
+  }
+
+  ({String provider, String model, int budgetChars}) _aiChatProvider(
+    AiSummaryConfig config,
+  ) => config.mode == AiSummaryMode.local
+      ? (
+          provider: 'local',
+          model: localSummaryModelById(config.localModelId).label,
+          budgetChars: aiChatBudgetChars(
+            local: true,
+            localChunkChars: localSummaryModelById(config.localModelId)
+                .chunkChars,
+          ),
+        )
+      : (
+          provider: 'gemini',
+          model: config.geminiModel.trim(),
+          budgetChars: aiChatBudgetChars(local: false),
+        );
+
+  /// Asks [question] about [document] in its saved chat. The question is
+  /// saved immediately; the answer generates in the background above the
+  /// chat window and is appended when ready. Safe to call while an
+  /// answer is already running: the running job wins.
+  ///
+  /// With [retryLastQuestion], no new user message is appended — the
+  /// last saved question is answered again (after a failure/cancel, or
+  /// after attaching more context).
+  Future<void> startAiChatQuestion({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required String question,
+    String? excerpt,
+    bool retryLastQuestion = false,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) async {
+    if (aiChatGeneration.isRunning(document.id) ||
+        !_aiChatStarting.add(document.id)) {
+      return;
+    }
+    try {
+      await _startAiChatQuestion(
+        document: document,
+        config: config,
+        localeTag: localeTag,
+        question: question,
+        excerpt: excerpt,
+        retryLastQuestion: retryLastQuestion,
+        client: client,
+        localEngine: localEngine,
+      );
+    } finally {
+      _aiChatStarting.remove(document.id);
+    }
+  }
+
+  Future<void> _startAiChatQuestion({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required String question,
+    String? excerpt,
+    bool retryLastQuestion = false,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) async {
+    _aiChatDroppedContext.remove(document.id);
+    final chatBefore = aiChatForDocument(document.id);
+    final history = chatBefore?.messages ?? const <AiChatMessage>[];
+    final attachments =
+        chatBefore?.contextAttachments ?? const <AiChatContextAttachment>[];
+    if (!retryLastQuestion) {
+      final saved = await _appendAiChatMessage(
+        document.id,
+        AiChatMessage(
+          id: _uuid.v4(),
+          role: AiChatRole.user,
+          text: question.trim(),
+          excerpt: (excerpt?.trim().isEmpty ?? true) ? null : excerpt!.trim(),
+          createdAt: _nextMutationTime(),
+        ),
+        reviveDeleted: true,
+      );
+      if (!saved) return;
+    }
+    aiChatGeneration.dismiss(document.id);
+    final provider = _aiChatProvider(config);
+    aiChatGeneration.start(document.id, (token, onProgress, onPhase) async {
+      onPhase(null);
+      final generators = _aiGenerators(
+        config: config,
+        token: token,
+        client: client,
+        localEngine: localEngine,
+      );
+      final raw = await answerDocumentQuestion(
+        document: document,
+        summaryText: summaryForDocument(document.id)?.text,
+        attachments: attachments,
+        history: history,
+        question: question,
+        excerpt: excerpt,
+        localeTag: localeTag,
+        budgetChars: provider.budgetChars,
+        generate: generators.generate,
+        generateBatch: generators.generateBatch,
+        onProgress: onProgress,
+        onAttachmentsDropped: (titles) =>
+            _aiChatDroppedContext[document.id] = titles,
+      );
+      final parsed = parseAiChatAnswer(raw);
+      if (parsed.text.isEmpty) {
+        throw const SummaryException(SummaryFailure.emptyResult);
+      }
+      return _appendAiChatMessage(
+        document.id,
+        AiChatMessage(
+          id: _uuid.v4(),
+          role: AiChatRole.assistant,
+          text: parsed.text,
+          needsContext: parsed.needsContext,
+          provider: provider.provider,
+          model: provider.model,
+          createdAt: _nextMutationTime(),
+        ),
+      );
+    });
+  }
+
+  /// Attaches [chosen] documents to the chat as additional context —
+  /// always their summaries, never the full text, because questions
+  /// about the main document already spend most of the budget.
+  /// Documents without a saved summary get one generated first (and
+  /// saved as their normal summary), sequentially, with the job's
+  /// progress showing how many are left. Summaries that would overflow
+  /// the attachment budget are left out and reported in the returned
+  /// plan, never truncated. Afterwards the last question is re-asked
+  /// automatically with the new context.
+  ///
+  /// Returns null when a chat answer is already running.
+  Future<AiChatContextPlan?> attachAiChatContext({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required List<LibraryDocument> chosen,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) async {
+    if (aiChatGeneration.isRunning(document.id) ||
+        !_aiChatStarting.add(document.id)) {
+      return null;
+    }
+    try {
+      return await _attachAiChatContext(
+        document: document,
+        config: config,
+        localeTag: localeTag,
+        chosen: chosen,
+        client: client,
+        localEngine: localEngine,
+      );
+    } finally {
+      _aiChatStarting.remove(document.id);
+    }
+  }
+
+  Future<AiChatContextPlan?> _attachAiChatContext({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required List<LibraryDocument> chosen,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) async {
+    _aiChatDroppedContext.remove(document.id);
+    final provider = _aiChatProvider(config);
+    AiChatContextPlan? plan;
+    aiChatGeneration.dismiss(document.id);
+    aiChatGeneration.start(document.id, (token, onProgress, onPhase) async {
+      // Generate the missing summaries first, one at a time: parallel
+      // local generations would fight over memory, and sequential keeps
+      // the progress honest.
+      // Missing or stale summaries are (re)generated first: attaching
+      // a summary of an older version of the document would quietly
+      // answer from text that no longer exists.
+      final missing = [
+        for (final candidate in chosen)
+          if (summaryForDocument(candidate.id) == null ||
+              summaryForDocument(candidate.id)!.isStaleFor(candidate))
+            candidate,
+      ];
+      final unavailableIds = <String>{};
+      if (missing.isNotEmpty) {
+        onPhase('summaries');
+        for (var i = 0; i < missing.length; i++) {
+          token.throwIfCancelled();
+          onProgress(i, missing.length);
+          final candidate = missing[i];
+          final String text;
+          if (config.mode == AiSummaryMode.local) {
+            final model = localSummaryModelById(config.localModelId);
+            text = await (localEngine ?? createLocalSummaryEngine()).summarize(
+              candidate,
+              model: model,
+              localeTag: localeTag,
+              cancelToken: token,
+            );
+          } else {
+            text = await (client ?? GeminiSummaryClient()).summarize(
+              candidate,
+              config: config,
+              localeTag: localeTag,
+              cancelToken: token,
+            );
+          }
+          final savedSummary = await saveDocumentSummary(
+            document: candidate,
+            text: text,
+            locale: localeTag,
+            provider: provider.provider,
+            model: provider.model,
+          );
+          if (!savedSummary) {
+            // Deleted or edited while its summary generated: reported
+            // as unavailable, not as a context-budget problem.
+            unavailableIds.add(candidate.id);
+          }
+          onProgress(i + 1, missing.length);
+        }
+      }
+      onPhase(null);
+      final chat = aiChatForDocument(document.id);
+      plan = planAiChatContext(
+        chosen: chosen,
+        summaryTextByDocumentId: {
+          for (final candidate in chosen)
+            if (summaryForDocument(candidate.id) case final summary?)
+              candidate.id: summary.text,
+        },
+        alreadyAttachedIds: {
+          for (final attachment
+              in chat?.contextAttachments ?? const <AiChatContextAttachment>[])
+            attachment.documentId,
+        },
+        alreadyAttachedChars: chat?.attachedContextChars ?? 0,
+        budgetChars: aiChatAttachmentBudgetChars(provider.budgetChars),
+        now: _nextMutationTime(),
+        unavailableIds: unavailableIds,
+      );
+      if (plan!.attachments.isEmpty) return true;
+      if (documentById(document.id) == null) return false;
+      final now = _nextMutationTime();
+      final index = _aiChats.indexWhere(
+        (entry) => entry.documentId == document.id,
+      );
+      final titles = [for (final a in plan!.attachments) a.title];
+      final note = AiChatMessage(
+        id: _uuid.v4(),
+        role: AiChatRole.context,
+        text: titles.join(', '),
+        contextTitles: titles,
+        createdAt: now,
+      );
+      if (index == -1 || _aiChats[index].isDeleted) {
+        // Attaching is a user action: a deleted chat starts over empty
+        // with the new context, like asking a fresh question does.
+        final fresh = DocumentAiChat(
+          documentId: document.id,
+          messages: [note],
+          contextAttachments: plan!.attachments,
+          createdAt: now,
+          updatedAt: now,
+        );
+        if (index == -1) {
+          _aiChats.add(fresh);
+        } else {
+          _aiChats[index] = fresh;
+        }
+      } else {
+        final existing = _aiChats[index];
+        _aiChats[index] = existing.copyWith(
+          messages: [...existing.messages, note],
+          contextAttachments: [
+            ...existing.contextAttachments,
+            ...plan!.attachments,
+          ],
+          updatedAt: now,
+        );
+      }
+      await _persistAiChats();
+      notifyListeners();
+      // Re-ask the last question with the new context, in the same job
+      // so closing the window keeps the whole flow running.
+      final lastQuestion = aiChatForDocument(document.id)?.lastUserMessage;
+      if (lastQuestion == null) return true;
+      final updatedChat = aiChatForDocument(document.id)!;
+      final generators = _aiGenerators(
+        config: config,
+        token: token,
+        client: client,
+        localEngine: localEngine,
+      );
+      final raw = await answerDocumentQuestion(
+        document: document,
+        summaryText: summaryForDocument(document.id)?.text,
+        attachments: updatedChat.contextAttachments,
+        history: updatedChat.messages
+            .where((message) => message.id != lastQuestion.id)
+            .toList(growable: false),
+        question: lastQuestion.text,
+        excerpt: lastQuestion.excerpt,
+        localeTag: localeTag,
+        budgetChars: provider.budgetChars,
+        generate: generators.generate,
+        generateBatch: generators.generateBatch,
+        onProgress: onProgress,
+        onAttachmentsDropped: (titles) =>
+            _aiChatDroppedContext[document.id] = titles,
+      );
+      final parsed = parseAiChatAnswer(raw);
+      if (parsed.text.isEmpty) {
+        throw const SummaryException(SummaryFailure.emptyResult);
+      }
+      return _appendAiChatMessage(
+        document.id,
+        AiChatMessage(
+          id: _uuid.v4(),
+          role: AiChatRole.assistant,
+          text: parsed.text,
+          needsContext: parsed.needsContext,
+          provider: provider.provider,
+          model: provider.model,
+          createdAt: _nextMutationTime(),
+        ),
+      );
+    });
+    // The plan is known once the job reaches the attach step; wait for
+    // the job to settle so the caller can report over-budget titles.
+    // The job itself keeps running above the window either way — this
+    // only waits, it does not own the work.
+    while (aiChatGeneration.isRunning(document.id)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return plan;
   }
 
   Future<ReadingVoice?> loadReadingVoice(String id) =>
@@ -852,9 +1391,22 @@ class AppController extends ChangeNotifier {
     _bookmarks
       ..clear()
       ..addAll(mergedBookmarks);
+    final mergedAiChats = purgeExpiredTombstones(
+      mergeAiChatCollections(_aiChats, result.aiChats).map((chat) {
+        // Same orphan rule as summaries: a chat whose document is gone
+        // must not keep the conversation alive on the server.
+        if (!chat.isDeleted && !liveDocumentIds.contains(chat.documentId)) {
+          return chat.copyWith(updatedAt: now, deletedAt: now);
+        }
+        return chat;
+      }).toList(),
+    );
     _summaries
       ..clear()
       ..addAll(mergedSummaries);
+    _aiChats
+      ..clear()
+      ..addAll(mergedAiChats);
     _settings = mergedSettings;
     _visibleDocuments = null;
     _visibleFolders = null;
@@ -875,6 +1427,12 @@ class AppController extends ChangeNotifier {
     if (!sameRecordVersions(mergedSummaries, result.summaries)) {
       await _storage.saveSummaries(mergedSummaries);
     }
+    // Content comparison, not just revisions: a union merge can gain
+    // messages from this device without moving the chat's revision,
+    // and that union still has to reach disk and the server.
+    if (!_sameAiChatContent(mergedAiChats, result.aiChats)) {
+      await _storage.saveAiChats(mergedAiChats);
+    }
     if (jsonEncode(mergedSettings.toJson()) !=
         jsonEncode(result.settings.toJson())) {
       await _storage.saveSettings(mergedSettings);
@@ -882,7 +1440,7 @@ class AppController extends ChangeNotifier {
     if (!BundledReaderFonts.lazy) await loadReaderFont();
     notifyListeners();
     return switch (result.syncedCollections) {
-      5 => SyncRunResult.done,
+      6 => SyncRunResult.done,
       0 => SyncRunResult.failed,
       _ => SyncRunResult.partial,
     };
@@ -891,6 +1449,9 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     voiceDownloads.dispose();
+    localModelDownloads.dispose();
+    summaryGeneration.dispose();
+    aiChatGeneration.dispose();
     super.dispose();
   }
 
@@ -918,6 +1479,7 @@ class AppController extends ChangeNotifier {
       ..._folders,
       ..._bookmarks,
       ..._summaries,
+      ..._aiChats,
     ]) {
       if (_mutationClock == null || record.updatedAt.isAfter(_mutationClock!)) {
         _mutationClock = record.updatedAt.toUtc();
@@ -948,6 +1510,17 @@ class AppController extends ChangeNotifier {
   Future<void> _persistBookmarks() => _storage.saveBookmarks(_bookmarks);
 
   Future<void> _persistSummaries() => _storage.saveSummaries(_summaries);
+
+  Future<void> _persistAiChats() => _storage.saveAiChats(_aiChats);
+
+  bool _sameAiChatContent(List<DocumentAiChat> a, List<DocumentAiChat> b) {
+    String encodeAll(List<DocumentAiChat> chats) {
+      final sorted = [...chats]..sort((x, y) => x.id.compareTo(y.id));
+      return jsonEncode([for (final chat in sorted) chat.toJson()]);
+    }
+
+    return encodeAll(a) == encodeAll(b);
+  }
 
   Future<void> _persistLibrary() async {
     await Future.wait([_persistDocuments(), _persistFolders()]);

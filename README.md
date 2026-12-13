@@ -27,7 +27,7 @@ Leitor, biblioteca e editor de Markdown feito em Flutter. O Sépia foi pensado p
   - **Supertonic 3 INT8** (~145 MB) — vozes M1, M2, F1 e F2 em um pacote local menor;
   - **Piper** (~80 MB) — alternativa neural menor, com qualidade de pronúncia variável;
   - **Kokoro** (~400 MB) — mais natural, para quem tem espaço e memória sobrando;
-- **resumo por IA (opcional)** — pelo menu `...` de um documento, resume no idioma do sistema operacional, com o Gemini usando sua própria chave ou com um modelo local baixado no aparelho (Liquid LFM3-1.7B, Qwen3.5-0.8B ou Liquid LFM2.5-350M); nasce desligado, o Gemini pede autorização explícita e o resumo fica salvo e sincronizado, sem reenviar o arquivo ao reabrir. Na Lite só o Gemini, sem dependência nova;
+- **resumo e chat por IA (opcional)** — pelo menu `...` de um documento ou pelo botão de IA no modo leitura, resume no idioma do sistema operacional, com o Gemini usando sua própria chave ou com um modelo local baixado no aparelho (Liquid LFM3-1.7B, Qwen3.5-0.8B ou Liquid LFM2.5-350M); nasce desligado, o Gemini pede autorização explícita e o resumo fica salvo e sincronizado, sem reenviar o arquivo ao reabrir. Da tela de resumo abre um mini chat salvo por documento para perguntar sobre o texto — inclusive referenciando um trecho marcado na leitura. A IA é instruída a admitir quando não sabe; nesse caso ela pode pedir contexto adicional, e você anexa o **resumo** de outros documentos (nunca o texto inteiro; resumo faltante é gerado antes e fica salvo). Na Lite só o Gemini, sem dependência nova;
 - **voz por API ou servidor** — Azure Speech, ElevenLabs ou Supertonic 3 e tiny-voca no seu servidor Sépia, também na Lite; chave própria, autorização explícita e prévia antes de aplicar. Veja [TTS remoto](docs/TTS-REMOTO.md);
 - o painel de voz do leitor permite prévia e ajustes por documento, com opção de seguir as configurações globais;
 - as vozes neurais locais rodam offline no próprio aparelho via sherpa-onnx: nenhum texto sai do dispositivo, sem API e sem chave;
@@ -86,6 +86,8 @@ Cada Release traz **duas** builds Android do mesmo app:
 | Editor, marcadores, navegação por capítulos | sim | sim |
 | Resumo por IA (Gemini, chave própria) | sim | sim, sem dependência nova |
 | Resumo por IA local (modelo baixado) | sim | não |
+| Chat por IA sobre o documento (Gemini) | sim | sim, sem dependência nova |
+| Chat por IA local (modelo baixado) | sim | não |
 | Sincronização com servidor próprio | sim | sim |
 | Aviso de nova versão | aponta para os APKs `sepia-*` | aponta para os APKs `sepia-lite-*` |
 | `applicationId` | `dev.elias.sepia_reader` | `dev.elias.sepia_reader.lite` (as duas convivem no mesmo aparelho) |
@@ -95,6 +97,14 @@ Em resumo: o Lite é o Sépia inteiro — mesma UI, mesmas fontes offline, mesmo
 sync — **sem a pilha de voz neural on-device**, que responde por quase toda a
 diferença de tamanho. Use o Lite se não precisa dos modelos neurais no aparelho e quer o
 APK menor.
+
+## Roadmap
+
+- **IA para ajudar a escrever e revisar** — usar o mesmo provedor configurado
+  (Gemini com chave própria ou modelo local) para sugerir revisão, continuação
+  e ajustes de texto no editor, sempre com o autor aprovando o que entra no
+  documento. Por enquanto o foco é resumo e perguntas sobre documentos; sem
+  data prometida.
 
 ## Branches
 

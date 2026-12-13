@@ -1,5 +1,12 @@
 # Histórico
 
+## 2.9.0 — 2026-12-13
+
+- Botão **IA** no modo leitura, abrindo a tela de resumo do documento aberto. Da tela de resumo, um **chat salvo por documento** para perguntar sobre o documento à IA configurada (Gemini ou modelo local); a conversa fica salva, sincroniza com o servidor (novo endpoint `/api/ai-chats`; servidor antigo mantém o chat só no aparelho) e pode ser apagada. Marcando um trecho na leitura, o menu da seleção ganha **Perguntar à IA**, que abre o chat com o trecho anexado à pergunta.
+- A IA do chat responde só com base no documento e no contexto anexado; quando não sabe, ela avisa e a resposta ganha o botão de **contexto adicional**: dá para anexar os resumos de outros documentos (gerando antes os que faltarem ou estiverem desatualizados) para ela entender a história progressivamente. O contexto adicional é sempre o resumo, nunca o documento inteiro.
+- Download do modelo local e geração de resumo/resposta agora rodam em segundo plano, como os modelos de voz: fechar a janela não cancela, só o botão de cancelar. O download do modelo retoma de onde parou se for interrompido.
+- Correções da revisão desta versão: chat apagado pode ser recriado; o prompt do chat respeita o orçamento de contexto do provedor atual ao trocar entre Gemini e modelo local; mensagens do chat conversadas em dois aparelhos se unem na sincronização em vez de uma conversa descartar a outra.
+
 ## 2.8.0 — 2026-12-12
 
 - IA opcional de resumo: pelo menu `...` de um documento, gera um resumo no idioma do sistema operacional, com o Gemini (chave própria, desligada por padrão, autorização explícita) ou com um modelo local baixado no aparelho (Liquid LFM3-1.7B como principal, Qwen3.5-0.8B e Liquid LFM2.5-350M como opções leves; download sob demanda, com tamanho à vista e remoção nas configurações). O resumo fica salvo, sincroniza com o servidor e reabrir a janela não envia nada de novo; documento editado depois mostra aviso. Na Lite só o Gemini, sem dependência nova. O servidor ganha o endpoint `/api/summaries`; servidor antigo sem ele mantém os resumos só no aparelho, sem marcar a sincronização como parcial.

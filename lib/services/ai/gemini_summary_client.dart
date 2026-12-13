@@ -210,6 +210,19 @@ class GeminiSummaryClient {
     );
   }
 
+  /// One prompt in, one answer out — the chat's path, sharing the same
+  /// key handling, timeout and error mapping as summaries.
+  Future<String> generateText(
+    AiSummaryConfig config,
+    String prompt, {
+    SummaryCancelToken? cancelToken,
+  }) async {
+    if (!config.geminiReady) {
+      throw const SummaryException(SummaryFailure.notConfigured);
+    }
+    return _generate(config, prompt, cancelToken);
+  }
+
   Future<String> _generate(
     AiSummaryConfig config,
     String prompt,

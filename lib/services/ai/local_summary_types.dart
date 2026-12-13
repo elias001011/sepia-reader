@@ -21,6 +21,16 @@ abstract interface class LocalSummaryEngine {
 
   Future<void> delete(LocalSummaryModel model);
 
+  /// Runs [prompts] sequentially on one loaded model — the chat may
+  /// need an extraction pass plus a final answer, and reloading a 1 GB
+  /// model between them would dominate the wait.
+  Future<List<String>> generateTexts({
+    required LocalSummaryModel model,
+    required List<String> prompts,
+    SummaryCancelToken? cancelToken,
+    void Function(int done, int total)? onProgress,
+  });
+
   Future<String> summarize(
     LibraryDocument document, {
     required LocalSummaryModel model,

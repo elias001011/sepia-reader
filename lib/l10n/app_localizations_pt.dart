@@ -1488,7 +1488,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiSectionDescription =>
-      'Resume um documento pelo menu … do arquivo. O resumo fica salvo e sincroniza com o servidor; abrir a janela de novo não envia nada.';
+      'Resume um documento e responde perguntas sobre ele em um chat salvo. Resumo e conversa sincronizam com o servidor; abrir as janelas de novo não envia nada.';
 
   @override
   String get aiMode => 'Modo';
@@ -1562,5 +1562,134 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiLocalDownloadFailed =>
-      'O download falhou. Confira a conexão e tente de novo.';
+      'O download falhou. Tocar em baixar de novo continua de onde parou.';
+
+  @override
+  String get aiButton => 'IA';
+
+  @override
+  String get aiChatOpen => 'Perguntar à IA';
+
+  @override
+  String get aiChatTitle => 'Chat sobre o documento';
+
+  @override
+  String get aiChatEmpty =>
+      'Pergunte qualquer coisa sobre este documento. A conversa fica salva aqui e sincroniza com o servidor.';
+
+  @override
+  String get aiChatHint => 'Sua pergunta…';
+
+  @override
+  String get aiChatSend => 'Enviar';
+
+  @override
+  String get aiChatExcerpt => 'Trecho referenciado';
+
+  @override
+  String get aiChatRemoveExcerpt => 'Remover trecho';
+
+  @override
+  String get aiChatAttachExcerpt => 'Referenciar um trecho';
+
+  @override
+  String get aiChatExcerptHint => 'Cole ou digite o trecho…';
+
+  @override
+  String get aiChatAskAboutSelection => 'Perguntar à IA';
+
+  @override
+  String get aiChatGenerating => 'A IA está respondendo…';
+
+  @override
+  String aiChatGeneratingPart(int done, int total) {
+    return 'A IA está respondendo… parte $done de $total';
+  }
+
+  @override
+  String aiChatGeneratingSummaries(int done, int total) {
+    return 'Gerando resumos faltantes… $done de $total';
+  }
+
+  @override
+  String get aiChatCancel => 'Cancelar';
+
+  @override
+  String get aiChatRetry => 'Tentar de novo';
+
+  @override
+  String get aiChatDelete => 'Apagar chat';
+
+  @override
+  String get aiChatDeleteConfirm =>
+      'Apagar a conversa salva deste documento, incluindo o contexto anexado?';
+
+  @override
+  String get aiChatNeedsContext => 'Enviar contexto adicional';
+
+  @override
+  String get aiChatNeedsContextHint =>
+      'A IA não achou a resposta no material atual. Você pode anexar o resumo de outros documentos para ela entender o contexto.';
+
+  @override
+  String get aiChatContextTitle => 'Contexto adicional';
+
+  @override
+  String get aiChatContextDescription =>
+      'Escolha documentos para anexar. O que vai para a IA é o resumo de cada um, nunca o texto inteiro. Se algum ainda não tiver resumo, ele é gerado antes e fica salvo como resumo normal daquele documento.';
+
+  @override
+  String get aiChatContextHasSummary => 'Resumo salvo · será anexado';
+
+  @override
+  String get aiChatContextWillGenerate => 'Sem resumo · será gerado e anexado';
+
+  @override
+  String get aiChatContextAlready => 'Já anexado a este chat';
+
+  @override
+  String get aiChatContextAttach => 'Anexar resumos';
+
+  @override
+  String aiChatContextAttached(String titles) {
+    return 'Resumos anexados: $titles';
+  }
+
+  @override
+  String aiChatContextOverBudget(String titles) {
+    return 'Não couberam no limite de contexto e ficaram de fora (nada foi cortado): $titles';
+  }
+
+  @override
+  String aiChatContextNote(String titles) {
+    return 'Contexto anexado (resumos): $titles';
+  }
+
+  @override
+  String get aiChatAttachedList => 'Contexto anexado';
+
+  @override
+  String get aiChatAiOff =>
+      'A IA está desligada. Ligue nas configurações para perguntar sobre o documento.';
+
+  @override
+  String get aiChatErrorEmptyDocument =>
+      'O documento está vazio, não há sobre o que perguntar.';
+
+  @override
+  String get aiChatErrorGeneric =>
+      'Não foi possível obter a resposta. Tente de novo.';
+
+  @override
+  String get aiChatCancelled => 'Geração cancelada.';
+
+  @override
+  String aiChatContextUnavailable(String titles) {
+    return 'Não foi possível anexar porque o documento foi excluído ou alterado durante a geração do resumo: $titles';
+  }
+
+  @override
+  String aiChatContextDropped(String titles) {
+    return 'Estes resumos anexados não couberam no contexto do provedor atual e ficaram fora desta resposta (continuam anexados ao chat): $titles';
+  }
 }

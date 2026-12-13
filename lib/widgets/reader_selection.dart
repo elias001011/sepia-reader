@@ -12,9 +12,14 @@ class ReaderSelection extends StatefulWidget {
     super.key,
     required this.source,
     required this.builder,
+    this.onAskAi,
   });
   final String source;
   final Widget Function(ValueListenable<bool> selecting) builder;
+
+  /// Ask the AI about the selected passage. Null hides the menu item
+  /// (editor preview, for example, is not reading mode).
+  final void Function(String excerpt)? onAskAi;
 
   @override
   State<ReaderSelection> createState() => _ReaderSelectionState();
@@ -22,6 +27,7 @@ class ReaderSelection extends StatefulWidget {
 
 class _ReaderSelectionState extends State<ReaderSelection> {
   final _selecting = ValueNotifier(false);
+  String _selectedText = '';
 
   @override
   void dispose() {
@@ -32,6 +38,7 @@ class _ReaderSelectionState extends State<ReaderSelection> {
   @override
   Widget build(BuildContext context) => SelectionArea(
     onSelectionChanged: (selection) {
+      _selectedText = selection?.plainText ?? '';
       final active = selection != null && selection.plainText.isNotEmpty;
       if (_selecting.value != active) _selecting.value = active;
     },
@@ -54,6 +61,16 @@ class _ReaderSelectionState extends State<ReaderSelection> {
                         },
                       )
                     : item,
+            if (widget.onAskAi != null)
+              ContextMenuButtonItem(
+                label: context.l10n.aiChatAskAboutSelection,
+                onPressed: () {
+                  final excerpt = _selectedText.trim();
+                  state.hideToolbar();
+                  state.clearSelection();
+                  if (excerpt.isNotEmpty) widget.onAskAi!(excerpt);
+                },
+              ),
             ContextMenuButtonItem(
               label: context.l10n.copyDocument,
               onPressed: () async {

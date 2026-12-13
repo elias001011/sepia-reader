@@ -1,0 +1,268 @@
+import 'document_summary.dart';
+import 'syncable.dart';
+
+enum AiChatRole { user, assistant, context }
+
+/// One message in a document's saved AI chat.
+///
+/// `context` messages are not spoken by anyone: they record that the user
+/// attached extra documents (as their summaries) at that point, so the
+/// saved conversation explains why later answers know more.
+class AiChatMessage {
+  const AiChatMessage({
+    required this.id,
+    required this.role,
+    required this.text,
+    required this.createdAt,
+    this.excerpt,
+    this.needsContext = false,
+    this.provider,
+    this.model,
+    this.contextTitles = const [],
+  });
+
+  final String id;
+  final AiChatRole role;
+  final String text;
+
+  /// Passage of the document the user pointed at when asking, saved with
+  /// the question so the reference survives reopening the chat.
+  final String? excerpt;
+
+  /// The assistant said it could not answer from the available context
+  /// and asked for more. The structured marker it used is stripped before
+  /// saving; this flag is what turns into the "send more context" button.
+  final bool needsContext;
+
+  /// Who produced an assistant message: `gemini` or `local`, plus the
+  /// model label at the time.
+  final String? provider;
+  final String? model;
+
+  /// Titles attached by a `context` message.
+  final List<String> contextTitles;
+
+  final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'role': role.name,
+    'text': text,
+    if (excerpt != null) 'excerpt': excerpt,
+    if (needsContext) 'needsContext': true,
+    if (provider != null) 'provider': provider,
+    if (model != null) 'model': model,
+    if (contextTitles.isNotEmpty) 'contextTitles': contextTitles,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+  };
+
+  factory AiChatMessage.fromJson(Map<String, dynamic> json) => AiChatMessage(
+    id: json['id'] as String? ?? '',
+    role: AiChatRole.values.firstWhere(
+      (role) => role.name == json['role'],
+      orElse: () => AiChatRole.user,
+    ),
+    text: json['text'] as String? ?? '',
+    excerpt: json['excerpt'] as String?,
+    needsContext: json['needsContext'] == true,
+    provider: json['provider'] as String?,
+    model: json['model'] as String?,
+    contextTitles: [
+      for (final title in (json['contextTitles'] as List? ?? const []))
+        if (title is String) title,
+    ],
+    createdAt:
+        DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+  );
+}
+
+/// Extra context attached to a chat: always another document's saved
+/// summary, never its full text — questions about the main document
+/// already spend most of the context budget. The summary text is
+/// snapshotted so the chat keeps working (and syncing) even if that
+/// document is later edited or deleted.
+class AiChatContextAttachment {
+  const AiChatContextAttachment({
+    required this.documentId,
+    required this.title,
+    required this.summaryText,
+    required this.attachedAt,
+  });
+
+  final String documentId;
+  final String title;
+  final String summaryText;
+  final DateTime attachedAt;
+
+  Map<String, dynamic> toJson() => {
+    'documentId': documentId,
+    'title': title,
+    'summaryText': summaryText,
+    'attachedAt': attachedAt.toUtc().toIso8601String(),
+  };
+
+  factory AiChatContextAttachment.fromJson(Map<String, dynamic> json) =>
+      AiChatContextAttachment(
+        documentId: json['documentId'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        summaryText: json['summaryText'] as String? ?? '',
+        attachedAt:
+            DateTime.tryParse(json['attachedAt'] as String? ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+}
+
+/// The saved AI chat of one document.
+///
+/// Like [DocumentSummary], it syncs as its own collection keyed by the
+/// document id, so chatting never outranks a content edit made on
+/// another device, and deleting the document tombstones the chat too.
+class DocumentAiChat implements SyncableRecord {
+  const DocumentAiChat({
+    required this.documentId,
+    required this.messages,
+    required this.contextAttachments,
+    required this.createdAt,
+    required this.updatedAt,
+    this.deletedAt,
+  });
+
+  @override
+  String get id => documentId;
+  final String documentId;
+  final List<AiChatMessage> messages;
+  final List<AiChatContextAttachment> contextAttachments;
+  final DateTime createdAt;
+  @override
+  final DateTime updatedAt;
+  @override
+  final DateTime? deletedAt;
+
+  /// Total characters of attached summaries, for the context budget.
+  int get attachedContextChars => contextAttachments.fold(
+    0,
+    (total, attachment) => total + attachment.summaryText.length,
+  );
+
+  AiChatMessage? get lastUserMessage {
+    for (final message in messages.reversed) {
+      if (message.role == AiChatRole.user) return message;
+    }
+    return null;
+  }
+
+  DocumentAiChat copyWith({
+    List<AiChatMessage>? messages,
+    List<AiChatContextAttachment>? contextAttachments,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+  }) => DocumentAiChat(
+    documentId: documentId,
+    messages: messages ?? this.messages,
+    contextAttachments: contextAttachments ?? this.contextAttachments,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    deletedAt: deletedAt ?? this.deletedAt,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'documentId': documentId,
+    // A tombstone never carries the conversation, like documents.
+    'messages': isDeleted
+        ? const []
+        : [for (final message in messages) message.toJson()],
+    'contextAttachments': isDeleted
+        ? const []
+        : [for (final attachment in contextAttachments) attachment.toJson()],
+    'createdAt': createdAt.toUtc().toIso8601String(),
+    'updatedAt': updatedAt.toUtc().toIso8601String(),
+    if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
+  };
+
+  factory DocumentAiChat.fromJson(Map<String, dynamic> json) {
+    final createdAt = DateTime.parse(json['createdAt'] as String);
+    return DocumentAiChat(
+      documentId: json['documentId'] as String? ?? json['id'] as String,
+      messages: [
+        for (final raw in (json['messages'] as List? ?? const []))
+          if (raw is Map)
+            AiChatMessage.fromJson(Map<String, dynamic>.from(raw)),
+      ],
+      contextAttachments: [
+        for (final raw in (json['contextAttachments'] as List? ?? const []))
+          if (raw is Map)
+            AiChatContextAttachment.fromJson(Map<String, dynamic>.from(raw)),
+      ],
+      createdAt: createdAt,
+      updatedAt: switch (json['updatedAt']) {
+        final String value => DateTime.tryParse(value) ?? createdAt,
+        _ => createdAt,
+      },
+      deletedAt: switch (json['deletedAt']) {
+        final String value => DateTime.tryParse(value),
+        _ => null,
+      },
+    );
+  }
+}
+
+/// Merges two copies of the same document's chat.
+///
+/// Unlike the other collections, a chat is not last-writer-wins: two
+/// devices asking questions offline both keep their messages, unioned
+/// by message id and ordered by creation time, and context attachments
+/// union by document. Deletion still wins — a tombstone at least as
+/// new as the live copy replaces it whole, so merging never resurrects
+/// a deleted conversation. A live copy strictly newer than the
+/// tombstone is a chat recreated after deletion and wins as-is.
+DocumentAiChat mergeDocumentAiChats(DocumentAiChat a, DocumentAiChat b) {
+  if (a.isDeleted || b.isDeleted) {
+    if (a.isDeleted && b.isDeleted) {
+      return a.updatedAt.isAfter(b.updatedAt) ? a : b;
+    }
+    final deleted = a.isDeleted ? a : b;
+    final live = a.isDeleted ? b : a;
+    return live.updatedAt.isAfter(deleted.updatedAt) ? live : deleted;
+  }
+  final messagesById = <String, AiChatMessage>{};
+  for (final message in [...a.messages, ...b.messages]) {
+    messagesById.putIfAbsent(message.id, () => message);
+  }
+  final messages = messagesById.values.toList()
+    ..sort((x, y) {
+      final byTime = x.createdAt.compareTo(y.createdAt);
+      return byTime != 0 ? byTime : x.id.compareTo(y.id);
+    });
+  final attachmentsById = <String, AiChatContextAttachment>{};
+  for (final attachment in [...a.contextAttachments, ...b.contextAttachments]) {
+    final current = attachmentsById[attachment.documentId];
+    if (current == null || attachment.attachedAt.isAfter(current.attachedAt)) {
+      attachmentsById[attachment.documentId] = attachment;
+    }
+  }
+  return DocumentAiChat(
+    documentId: a.documentId,
+    messages: messages,
+    contextAttachments: attachmentsById.values.toList()
+      ..sort((x, y) => x.attachedAt.compareTo(y.attachedAt)),
+    createdAt: a.createdAt.isBefore(b.createdAt) ? a.createdAt : b.createdAt,
+    updatedAt: a.updatedAt.isAfter(b.updatedAt) ? a.updatedAt : b.updatedAt,
+  );
+}
+
+/// Merges two copies of the whole chat collection, chat by chat.
+List<DocumentAiChat> mergeAiChatCollections(
+  Iterable<DocumentAiChat> local,
+  Iterable<DocumentAiChat> remote,
+) {
+  final byId = <String, DocumentAiChat>{};
+  for (final chat in [...local, ...remote]) {
+    final current = byId[chat.id];
+    byId[chat.id] = current == null
+        ? chat
+        : mergeDocumentAiChats(current, chat);
+  }
+  return byId.values.toList(growable: false);
+}

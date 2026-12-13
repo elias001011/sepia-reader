@@ -419,7 +419,7 @@ void main() {
     expect(controller.documents, isNotEmpty);
 
     await controller.syncAfterLaunch();
-    expect(gets, 5, reason: 'o sync começa somente depois da abertura');
+    expect(gets, 6, reason: 'o sync começa somente depois da abertura');
     expect(requests, greaterThanOrEqualTo(gets));
   });
 
@@ -627,7 +627,7 @@ void main() {
 
       final result = await storage.forcePull();
 
-      expect(result.syncedCollections, 4);
+      expect(result.syncedCollections, 5);
       expect(result.settings.seedColor, const Color(0xFF112233));
     });
   });

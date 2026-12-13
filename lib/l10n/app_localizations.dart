@@ -2477,7 +2477,7 @@ abstract class AppLocalizations {
   /// No description provided for @aiSectionDescription.
   ///
   /// In en, this message translates to:
-  /// **'Summarizes one document from its … menu. The summary is saved and syncs with the server; reopening the window sends nothing.'**
+  /// **'Summarizes a document and answers questions about it in a saved chat. Summary and conversation sync with the server; reopening the windows sends nothing.'**
   String get aiSectionDescription;
 
   /// No description provided for @aiMode.
@@ -2609,8 +2609,224 @@ abstract class AppLocalizations {
   /// No description provided for @aiLocalDownloadFailed.
   ///
   /// In en, this message translates to:
-  /// **'The download failed. Check the connection and try again.'**
+  /// **'The download failed. Downloading again resumes where it stopped.'**
   String get aiLocalDownloadFailed;
+
+  /// No description provided for @aiButton.
+  ///
+  /// In en, this message translates to:
+  /// **'AI'**
+  String get aiButton;
+
+  /// No description provided for @aiChatOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the AI'**
+  String get aiChatOpen;
+
+  /// No description provided for @aiChatTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat about the document'**
+  String get aiChatTitle;
+
+  /// No description provided for @aiChatEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask anything about this document. The conversation is saved here and syncs with the server.'**
+  String get aiChatEmpty;
+
+  /// No description provided for @aiChatHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Your question…'**
+  String get aiChatHint;
+
+  /// No description provided for @aiChatSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get aiChatSend;
+
+  /// No description provided for @aiChatExcerpt.
+  ///
+  /// In en, this message translates to:
+  /// **'Referenced passage'**
+  String get aiChatExcerpt;
+
+  /// No description provided for @aiChatRemoveExcerpt.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove passage'**
+  String get aiChatRemoveExcerpt;
+
+  /// No description provided for @aiChatAttachExcerpt.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference a passage'**
+  String get aiChatAttachExcerpt;
+
+  /// No description provided for @aiChatExcerptHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste or type the passage…'**
+  String get aiChatExcerptHint;
+
+  /// No description provided for @aiChatAskAboutSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the AI'**
+  String get aiChatAskAboutSelection;
+
+  /// No description provided for @aiChatGenerating.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI is answering…'**
+  String get aiChatGenerating;
+
+  /// No description provided for @aiChatGeneratingPart.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI is answering… part {done} of {total}'**
+  String aiChatGeneratingPart(int done, int total);
+
+  /// No description provided for @aiChatGeneratingSummaries.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating missing summaries… {done} of {total}'**
+  String aiChatGeneratingSummaries(int done, int total);
+
+  /// No description provided for @aiChatCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get aiChatCancel;
+
+  /// No description provided for @aiChatRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get aiChatRetry;
+
+  /// No description provided for @aiChatDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete chat'**
+  String get aiChatDelete;
+
+  /// No description provided for @aiChatDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this document\'s saved conversation, including attached context?'**
+  String get aiChatDeleteConfirm;
+
+  /// No description provided for @aiChatNeedsContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Send additional context'**
+  String get aiChatNeedsContext;
+
+  /// No description provided for @aiChatNeedsContextHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI could not find the answer in the current material. You can attach summaries of other documents so it understands the context.'**
+  String get aiChatNeedsContextHint;
+
+  /// No description provided for @aiChatContextTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional context'**
+  String get aiChatContextTitle;
+
+  /// No description provided for @aiChatContextDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose documents to attach. What goes to the AI is each one\'s summary, never the full text. If one has no summary yet, it is generated first and saved as that document\'s normal summary.'**
+  String get aiChatContextDescription;
+
+  /// No description provided for @aiChatContextHasSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved summary · will be attached'**
+  String get aiChatContextHasSummary;
+
+  /// No description provided for @aiChatContextWillGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'No summary · will be generated and attached'**
+  String get aiChatContextWillGenerate;
+
+  /// No description provided for @aiChatContextAlready.
+  ///
+  /// In en, this message translates to:
+  /// **'Already attached to this chat'**
+  String get aiChatContextAlready;
+
+  /// No description provided for @aiChatContextAttach.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach summaries'**
+  String get aiChatContextAttach;
+
+  /// No description provided for @aiChatContextAttached.
+  ///
+  /// In en, this message translates to:
+  /// **'Summaries attached: {titles}'**
+  String aiChatContextAttached(String titles);
+
+  /// No description provided for @aiChatContextOverBudget.
+  ///
+  /// In en, this message translates to:
+  /// **'Did not fit the context limit and was left out (nothing was cut): {titles}'**
+  String aiChatContextOverBudget(String titles);
+
+  /// No description provided for @aiChatContextNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Attached context (summaries): {titles}'**
+  String aiChatContextNote(String titles);
+
+  /// No description provided for @aiChatAttachedList.
+  ///
+  /// In en, this message translates to:
+  /// **'Attached context'**
+  String get aiChatAttachedList;
+
+  /// No description provided for @aiChatAiOff.
+  ///
+  /// In en, this message translates to:
+  /// **'AI is off. Turn it on in settings to ask about the document.'**
+  String get aiChatAiOff;
+
+  /// No description provided for @aiChatErrorEmptyDocument.
+  ///
+  /// In en, this message translates to:
+  /// **'The document is empty; there is nothing to ask about.'**
+  String get aiChatErrorEmptyDocument;
+
+  /// No description provided for @aiChatErrorGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not get an answer. Try again.'**
+  String get aiChatErrorGeneric;
+
+  /// No description provided for @aiChatCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Generation cancelled.'**
+  String get aiChatCancelled;
+
+  /// No description provided for @aiChatContextUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not attach because the document was deleted or changed while its summary was being generated: {titles}'**
+  String aiChatContextUnavailable(String titles);
+
+  /// No description provided for @aiChatContextDropped.
+  ///
+  /// In en, this message translates to:
+  /// **'These attached summaries did not fit the current provider context and were left out of this answer (they stay attached to the chat): {titles}'**
+  String aiChatContextDropped(String titles);
 }
 
 class _AppLocalizationsDelegate
