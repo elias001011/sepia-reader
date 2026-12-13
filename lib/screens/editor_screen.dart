@@ -2192,23 +2192,16 @@ class _EditorScreenState extends State<EditorScreen>
         icon: Icons.table_rows_rounded,
       ),
       SheetChoice(
-        value: _addBookmarkHere,
-        label: l10n.addBookmark,
-        icon: Icons.bookmark_add_rounded,
-      ),
-      SheetChoice(
-        value: _openBookmarksSheet,
-        label: l10n.bookmarks,
-        icon: Icons.bookmark_rounded,
-      ),
-      SheetChoice(
         value: _openReaderSettings,
         label: l10n.adjustments,
         icon: Icons.text_fields_rounded,
       ),
     ];
     final showListen = widget.controller.settings.ttsEnabled;
-    final actionCount = 4 + extras.length + (showListen ? 1 : 0);
+    // Back, find, AI, add bookmark, bookmarks and exit always stay
+    // visible; only the extras fold into the overflow sheet. Bookmarks
+    // are the most-used reader actions, so they never hide.
+    final actionCount = 6 + extras.length + (showListen ? 1 : 0);
     // Budget stays above the drawn 36 px so a compact bar groups actions
     // before they overflow. The icons themselves stay at the 2.6 size.
     const buttonBudget = 40.0;
@@ -2234,6 +2227,18 @@ class _EditorScreenState extends State<EditorScreen>
           Icons.headphones_rounded,
           _openListenSheet,
         ),
+      _readerButton(
+        compact,
+        l10n.addBookmark,
+        Icons.bookmark_add_rounded,
+        _addBookmarkHere,
+      ),
+      _readerButton(
+        compact,
+        l10n.bookmarks,
+        Icons.bookmark_rounded,
+        _openBookmarksSheet,
+      ),
       if (overflow)
         _readerButton(
           compact,
@@ -2410,9 +2415,15 @@ class _EditorScreenState extends State<EditorScreen>
     _lastAutoHide = widget.controller.settings.autoHideReaderControls;
     if (_lastAutoHide != true || _findTarget == _FindTarget.reader) return;
     _readerControlsTimer = Timer(delay, () {
-      if (mounted && _readingMode && _readerControls.value) {
-        _readerControls.value = false;
+      if (!mounted || !_readingMode || !_readerControls.value) return;
+      // A sheet open above the reader (the overflow menu, bookmarks,
+      // settings...) holds the bar: hiding it behind the sheet looks
+      // broken. Check again shortly instead.
+      if (ModalRoute.of(context)?.isCurrent == false) {
+        _scheduleReaderControlsHide(delay: const Duration(seconds: 1));
+        return;
       }
+      _readerControls.value = false;
     });
   }
 
