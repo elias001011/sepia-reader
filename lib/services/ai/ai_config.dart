@@ -16,6 +16,18 @@ const defaultGeminiSummaryModel = 'gemini-3.5-flash-lite';
 /// Liquid LFM3-1.7B, the main on-device option.
 const defaultLocalSummaryModelId = 'lfm3-1.7b-q4km';
 
+/// Version of the Gemini consent text the user agreed to.
+///
+/// Version 1 covered only sending a document to Google to summarize it.
+/// Version 2 also covers the document chat: the document (or its saved
+/// summary), summaries of other documents the user attaches as extra
+/// context, the conversation history, a referenced passage and the
+/// question itself — including the automatic re-ask after attaching
+/// context. Consent given to an older text does not carry over to a
+/// wider scope: a saved version below this one loads fine, but Gemini
+/// stays not-ready until the user accepts the current text in settings.
+const currentGeminiConsentVersion = 2;
+
 /// Device-only AI configuration. Never included in AppSettings, exports or
 /// sync, following the RemoteSpeechStore pattern: the API key belongs to
 /// this device, not to the shared library.
@@ -24,7 +36,7 @@ class AiSummaryConfig {
     this.mode = AiSummaryMode.off,
     this.geminiApiKey = '',
     this.geminiModel = defaultGeminiSummaryModel,
-    this.geminiConsent = false,
+    this.geminiConsentVersion = 0,
     this.localModelId = defaultLocalSummaryModelId,
   });
 
@@ -32,9 +44,19 @@ class AiSummaryConfig {
   final String geminiApiKey;
   final String geminiModel;
 
-  /// Explicit agreement that a document's content is sent to Google when a
-  /// summary is generated. No consent, no request — even with a key saved.
-  final bool geminiConsent;
+  /// Which consent text the user accepted; 0 means never. See
+  /// [currentGeminiConsentVersion]: an older version is an honest record
+  /// of what was agreed then, not permission for today's wider scope.
+  final int geminiConsentVersion;
+
+  /// Explicit agreement to the current consent text. No current consent,
+  /// no request — even with a key saved and an older consent on record.
+  bool get geminiConsent => geminiConsentVersion >= currentGeminiConsentVersion;
+
+  /// The user consented to an older, narrower text and must accept the
+  /// current one before Gemini works again.
+  bool get geminiConsentNeedsRenewal =>
+      geminiConsentVersion > 0 && !geminiConsent;
 
   /// Chosen on-device model, by catalog id.
   final String localModelId;
@@ -49,12 +71,21 @@ class AiSummaryConfig {
     String? geminiApiKey,
     String? geminiModel,
     bool? geminiConsent,
+    int? geminiConsentVersion,
     String? localModelId,
   }) => AiSummaryConfig(
     mode: mode ?? this.mode,
     geminiApiKey: geminiApiKey ?? this.geminiApiKey,
     geminiModel: geminiModel ?? this.geminiModel,
-    geminiConsent: geminiConsent ?? this.geminiConsent,
+    // Granting consent always means the current text; revoking clears
+    // the record entirely rather than leaving a stale version behind.
+    geminiConsentVersion:
+        geminiConsentVersion ??
+        (geminiConsent == null
+            ? this.geminiConsentVersion
+            : geminiConsent
+            ? currentGeminiConsentVersion
+            : 0),
     localModelId: localModelId ?? this.localModelId,
   );
 
@@ -62,7 +93,11 @@ class AiSummaryConfig {
     'mode': mode.name,
     'geminiApiKey': geminiApiKey,
     'geminiModel': geminiModel,
+    // The bool stays for older builds reading this config: it only ever
+    // says true for consent to the current text, so a downgrade cannot
+    // resurrect an old consent as if it covered the chat.
     'geminiConsent': geminiConsent,
+    'geminiConsentVersion': geminiConsentVersion,
     'localModelId': localModelId,
   };
 
@@ -76,7 +111,14 @@ class AiSummaryConfig {
         geminiModel: (json['geminiModel'] as String?)?.trim().isNotEmpty == true
             ? json['geminiModel'] as String
             : defaultGeminiSummaryModel,
-        geminiConsent: json['geminiConsent'] == true,
+        // A config saved before consent was versioned only has the
+        // bool: that was version 1 (summary only), never the current
+        // text, so it loads as a renewal pending instead of silently
+        // widening what the user agreed to.
+        geminiConsentVersion: switch (json['geminiConsentVersion']) {
+          final int version => version,
+          _ => json['geminiConsent'] == true ? 1 : 0,
+        },
         localModelId:
             (json['localModelId'] as String?)?.trim().isNotEmpty == true
             ? json['localModelId'] as String

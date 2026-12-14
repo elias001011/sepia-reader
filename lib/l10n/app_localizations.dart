@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -2519,14 +2516,20 @@ abstract class AppLocalizations {
   /// No description provided for @aiGeminiConsent.
   ///
   /// In en, this message translates to:
-  /// **'I allow sending the document\'s content to Google when generating a summary'**
+  /// **'I allow sending content to Google (Gemini) to generate summaries and answer in the document chat'**
   String get aiGeminiConsent;
 
   /// No description provided for @aiGeminiConsentHint.
   ///
   /// In en, this message translates to:
-  /// **'Only the chosen document is sent, and only when you tap generate. The key stays in this device\'s secure storage, outside sync.'**
+  /// **'Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. Nothing is sent just by opening these windows. The key stays in this device\'s secure storage, outside sync.'**
   String get aiGeminiConsentHint;
+
+  /// No description provided for @aiGeminiConsentRenewal.
+  ///
+  /// In en, this message translates to:
+  /// **'You agreed to an earlier version of this text, which covered summaries only. For Gemini to work again — summary and chat — read the new text above and agree again.'**
+  String get aiGeminiConsentRenewal;
 
   /// No description provided for @aiSave.
   ///
@@ -2827,6 +2830,102 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'These attached summaries did not fit the current provider context and were left out of this answer (they stay attached to the chat): {titles}'**
   String aiChatContextDropped(String titles);
+
+  /// No description provided for @serverUpdateChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking the server…'**
+  String get serverUpdateChecking;
+
+  /// No description provided for @serverUpdateCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Server on version {version}, the latest.'**
+  String serverUpdateCurrent(String version);
+
+  /// No description provided for @serverUpdateAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Server on version {version}. {latest} is available.'**
+  String serverUpdateAvailable(String version, String latest);
+
+  /// No description provided for @serverUpdateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Update server'**
+  String get serverUpdateButton;
+
+  /// No description provided for @serverUpdateOldServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Server on version {version}. It predates the remote updater: it needs one last manual update before it can update itself from the app.'**
+  String serverUpdateOldServer(String version);
+
+  /// No description provided for @serverUpdateNeedsToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote updates need the access token configured on the server (SEPIA_TOKEN) and filled in above.'**
+  String get serverUpdateNeedsToken;
+
+  /// No description provided for @serverUpdateConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update the server?'**
+  String get serverUpdateConfirmTitle;
+
+  /// No description provided for @serverUpdateConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The server will download version {latest} from the official release, verify its checksum, back up the current version and restart. Your library is not touched. If the new version does not come up, it rolls back on its own.'**
+  String serverUpdateConfirmBody(String latest);
+
+  /// No description provided for @serverUpdateWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating the server… it downloads, verifies and restarts.'**
+  String get serverUpdateWorking;
+
+  /// No description provided for @serverUpdateRestarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Server restarting; checking the new version answers…'**
+  String get serverUpdateRestarting;
+
+  /// No description provided for @serverUpdateDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Server updated to version {version}.'**
+  String serverUpdateDone(String version);
+
+  /// No description provided for @serverUpdateUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reach the server to learn its version.'**
+  String get serverUpdateUnreachable;
+
+  /// No description provided for @serverUpdateUnauthorized.
+  ///
+  /// In en, this message translates to:
+  /// **'The server refused: check the access token. With no token configured on it, remote updates stay blocked.'**
+  String get serverUpdateUnauthorized;
+
+  /// No description provided for @serverUpdateRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'The server refused the update: {error}'**
+  String serverUpdateRejected(String error);
+
+  /// No description provided for @serverUpdateTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The new version did not answer in time. The server may have rolled back to the previous version on its own; check the version above in a moment.'**
+  String get serverUpdateTimeout;
+
+  /// No description provided for @serverUpdateLatestFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Server on version {version}. Could not check the latest version.'**
+  String serverUpdateLatestFailed(String version);
 }
 
 class _AppLocalizationsDelegate

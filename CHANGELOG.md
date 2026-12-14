@@ -1,5 +1,12 @@
 # Histórico
 
+## 2.10.0 — 2026-12-14
+
+- **Atualização remota do servidor**: nas configurações de sincronização, o aplicativo mostra a versão do servidor conectado e, havendo versão mais nova, oferece o botão **Atualizar servidor**. O servidor baixa a release oficial do GitHub, confere o SHA-256, guarda backup da versão atual, troca o script (e o pacote web, se servido junto), reinicia sozinho e volta para a versão anterior se a nova não responder saudável. Por segurança, a atualização exige o `SEPIA_TOKEN` configurado no servidor e informado no aplicativo — sem token, ela fica desligada. Servidores anteriores a esta versão precisam de uma última atualização manual para ganhar o atualizador.
+- No modo leitura, criar marcador e ver marcadores ficam sempre visíveis na barra, mesmo em tela compacta; o restante continua no menu de transbordo. E a barra não some mais enquanto uma folha (menu, marcadores, ajustes, IA) está aberta sobre o leitor.
+- O consentimento de envio ao Gemini foi reescrito para cobrir o chat da 2.9 e precisa ser aceito de novo: o texto antigo só falava do resumo.
+- Correções de uma re-revisão completa desde a 2.8: excluir documento cancela a geração de resumo/chat em andamento e nada revive conversa apagada; o chat não responde mais de resumo desatualizado em silêncio; mensagens apagadas não voltam pelo merge entre aparelhos; o modelo local nunca carrega duas vezes ao mesmo tempo; download do modelo com timeout, cancelamento confiável e retomada que não emenda arquivo mudado; e robustez do atualizador (lock sem roubo, watchdog que não reverte atualização mais nova nem mata processo não confirmado).
+
 ## 2.9.0 — 2026-12-13
 
 - Botão **IA** no modo leitura, abrindo a tela de resumo do documento aberto. Da tela de resumo, um **chat salvo por documento** para perguntar sobre o documento à IA configurada (Gemini ou modelo local); a conversa fica salva, sincroniza com o servidor (novo endpoint `/api/ai-chats`; servidor antigo mantém o chat só no aparelho) e pode ser apagada. Marcando um trecho na leitura, o menu da seleção ganha **Perguntar à IA**, que abre o chat com o trecho anexado à pergunta.

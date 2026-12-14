@@ -2179,7 +2179,26 @@ class _EditorScreenState extends State<EditorScreen>
     required double availableWidth,
   }) {
     final l10n = context.l10n;
+    final showListen = widget.controller.settings.ttsEnabled;
+    // Below 320 px of screen (availableWidth is the screen minus the
+    // 20 px of side padding) even the folded bar overflows with TTS
+    // on: eight 36 px buttons plus gaps need 300 px. The least-used
+    // actions — AI and listen — fold into the overflow sheet there;
+    // back, find, both bookmark actions and exit always stay visible.
+    final foldSecondary = compact && availableWidth < 300;
     final extras = <SheetChoice<VoidCallback>>[
+      if (foldSecondary)
+        SheetChoice(
+          value: _openAiSummary,
+          label: l10n.aiButton,
+          icon: Icons.auto_awesome_rounded,
+        ),
+      if (foldSecondary && showListen)
+        SheetChoice(
+          value: _openListenSheet,
+          label: l10n.ttsListen,
+          icon: Icons.headphones_rounded,
+        ),
       if (documentKindOf(_stored!.extension) == DocumentKind.markup)
         SheetChoice(
           value: _toggleMarkupSource,
@@ -2197,11 +2216,12 @@ class _EditorScreenState extends State<EditorScreen>
         icon: Icons.text_fields_rounded,
       ),
     ];
-    final showListen = widget.controller.settings.ttsEnabled;
-    // Back, find, AI, add bookmark, bookmarks and exit always stay
+    // Back, find, add bookmark, bookmarks and exit always stay
     // visible; only the extras fold into the overflow sheet. Bookmarks
     // are the most-used reader actions, so they never hide.
-    final actionCount = 6 + extras.length + (showListen ? 1 : 0);
+    final actionCount = foldSecondary
+        ? 6
+        : 6 + extras.length + (showListen ? 1 : 0);
     // Budget stays above the drawn 36 px so a compact bar groups actions
     // before they overflow. The icons themselves stay at the 2.6 size.
     const buttonBudget = 40.0;
@@ -2211,68 +2231,41 @@ class _EditorScreenState extends State<EditorScreen>
         ? 2.0
         : 5.0;
     final overflow =
-        compact &&
-        availableWidth < actionCount * buttonBudget + (actionCount - 2) * gap;
+        foldSecondary ||
+        (compact &&
+            availableWidth <
+                actionCount * buttonBudget + (actionCount - 2) * gap);
+    // Narrower still (split-screen slivers), shrink the buttons a
+    // step rather than letting the Row overflow.
+    final buttonSize = compact && availableWidth < 260 ? 32.0 : null;
+    Widget button(String tooltip, IconData icon, VoidCallback onPressed) =>
+        _readerButton(compact, tooltip, icon, onPressed, size: buttonSize);
     final right = <Widget>[
-      _readerButton(
-        compact,
-        l10n.aiButton,
-        Icons.auto_awesome_rounded,
-        _openAiSummary,
-      ),
-      if (showListen)
-        _readerButton(
-          compact,
-          l10n.ttsListen,
-          Icons.headphones_rounded,
-          _openListenSheet,
-        ),
-      _readerButton(
-        compact,
-        l10n.addBookmark,
-        Icons.bookmark_add_rounded,
-        _addBookmarkHere,
-      ),
-      _readerButton(
-        compact,
-        l10n.bookmarks,
-        Icons.bookmark_rounded,
-        _openBookmarksSheet,
-      ),
+      if (!foldSecondary)
+        button(l10n.aiButton, Icons.auto_awesome_rounded, _openAiSummary),
+      if (!foldSecondary && showListen)
+        button(l10n.ttsListen, Icons.headphones_rounded, _openListenSheet),
+      button(l10n.addBookmark, Icons.bookmark_add_rounded, _addBookmarkHere),
+      button(l10n.bookmarks, Icons.bookmark_rounded, _openBookmarksSheet),
       if (overflow)
-        _readerButton(
-          compact,
-          l10n.adjustments,
-          Icons.more_horiz_rounded,
-          () async {
-            final action = await showSheetChoices<VoidCallback>(
-              context: context,
-              title: l10n.adjustments,
-              choices: extras,
-            );
-            if (mounted) action?.call();
-          },
-        )
+        button(l10n.adjustments, Icons.more_horiz_rounded, () async {
+          final action = await showSheetChoices<VoidCallback>(
+            context: context,
+            title: l10n.adjustments,
+            choices: extras,
+          );
+          if (mounted) action?.call();
+        })
       else
         for (final action in extras)
-          _readerButton(compact, action.label, action.icon!, action.value),
-      _readerButton(
-        compact,
-        l10n.exitReadingMode,
-        Icons.edit_rounded,
-        _exitReadingMode,
-      ),
+          button(action.label, action.icon!, action.value),
+      button(l10n.exitReadingMode, Icons.edit_rounded, _exitReadingMode),
     ];
     return Row(
       children: [
-        _readerButton(
-          compact,
-          l10n.backToLibrary,
-          Icons.arrow_back_rounded,
-          _close,
-        ),
+        button(l10n.backToLibrary, Icons.arrow_back_rounded, _close),
         SizedBox(width: gap),
-        _readerButton(compact, _findTooltip, Icons.search_rounded, _toggleFind),
+        button(_findTooltip, Icons.search_rounded, _toggleFind),
         const Spacer(),
         for (var i = 0; i < right.length; i++) ...[
           if (i > 0) SizedBox(width: gap),
@@ -2286,8 +2279,9 @@ class _EditorScreenState extends State<EditorScreen>
     bool compact,
     String tooltip,
     IconData icon,
-    VoidCallback onPressed,
-  ) => Material(
+    VoidCallback onPressed, {
+    double? size,
+  }) => Material(
     color: Colors.black.withValues(alpha: .32),
     shape: const CircleBorder(),
     child: IconButton(
@@ -2295,14 +2289,14 @@ class _EditorScreenState extends State<EditorScreen>
       onPressed: onPressed,
       color: Colors.white,
       constraints: BoxConstraints.tightFor(
-        width: compact ? 36 : 48,
-        height: compact ? 36 : 48,
+        width: size ?? (compact ? 36 : 48),
+        height: size ?? (compact ? 36 : 48),
       ),
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        fixedSize: Size.square(compact ? 36 : 48),
+        fixedSize: Size.square(size ?? (compact ? 36 : 48)),
       ),
       iconSize: compact ? 18 : 24,
       icon: Icon(icon),

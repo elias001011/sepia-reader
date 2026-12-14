@@ -33,7 +33,7 @@ LibraryDocument document({String title = 'Livro', String content = 'Texto.'}) {
 const readyConfig = AiSummaryConfig(
   mode: AiSummaryMode.gemini,
   geminiApiKey: 'test-key',
-  geminiConsent: true,
+  geminiConsentVersion: currentGeminiConsentVersion,
 );
 
 String geminiBody(String text) => jsonEncode({
@@ -120,6 +120,67 @@ void main() {
         readyConfig.copyWith(mode: AiSummaryMode.off).geminiReady,
         isFalse,
       );
+    });
+
+    test('consentimento antigo (só resumo) não vale pro escopo novo', () {
+      // Config saved before consent was versioned: the bool alone.
+      final migrated = AiSummaryConfig.fromJson({
+        'mode': 'gemini',
+        'geminiApiKey': 'test-key',
+        'geminiModel': defaultGeminiSummaryModel,
+        'geminiConsent': true,
+        'localModelId': defaultLocalSummaryModelId,
+      });
+      // Honest migration: mode and key survive, Gemini does not.
+      expect(migrated.mode, AiSummaryMode.gemini);
+      expect(migrated.geminiApiKey, 'test-key');
+      expect(migrated.geminiConsentVersion, 1);
+      expect(migrated.geminiConsent, isFalse);
+      expect(migrated.geminiConsentNeedsRenewal, isTrue);
+      expect(migrated.geminiReady, isFalse);
+      // Re-saving the migrated config must not resurrect the old bool.
+      final resaved = migrated.toJson();
+      expect(resaved['geminiConsent'], isFalse);
+      expect(AiSummaryConfig.fromJson(resaved).geminiReady, isFalse);
+      // Accepting the current text is what makes it ready again, and
+      // that survives the round-trip.
+      final renewed = migrated.copyWith(geminiConsent: true);
+      expect(renewed.geminiConsentVersion, currentGeminiConsentVersion);
+      expect(renewed.geminiConsentNeedsRenewal, isFalse);
+      expect(renewed.geminiReady, isTrue);
+      expect(AiSummaryConfig.fromJson(renewed.toJson()).geminiReady, isTrue);
+      // Revoking clears the record instead of leaving a stale version.
+      expect(renewed.copyWith(geminiConsent: false).geminiConsentVersion, 0);
+    });
+
+    test('com consentimento antigo nenhuma requisição sai', () async {
+      var calls = 0;
+      final client = GeminiSummaryClient(
+        client: MockClient((request) async {
+          calls++;
+          return http.Response(geminiBody('x'), 200);
+        }),
+      );
+      final oldConsent = AiSummaryConfig.fromJson({
+        'mode': 'gemini',
+        'geminiApiKey': 'test-key',
+        'geminiConsent': true,
+      });
+      await expectLater(
+        client.summarize(document(), config: oldConsent, localeTag: 'pt-BR'),
+        throwsA(
+          isA<SummaryException>().having(
+            (e) => e.failure,
+            'failure',
+            SummaryFailure.notConfigured,
+          ),
+        ),
+      );
+      await expectLater(
+        client.generateText(oldConsent, 'Quem é ela?'),
+        throwsA(isA<SummaryException>()),
+      );
+      expect(calls, 0);
     });
   });
 

@@ -129,6 +129,29 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('abaixo de 320px com TTS a barra não estoura e mantém '
+      'os marcadores', (tester) async {
+    await openReader(
+      tester,
+      ttsEnabled: true,
+      content: '# Capítulo um\n\nTexto.\n\n## Capítulo dois\n\nMais texto.',
+    );
+    tester.view.physicalSize = const Size(300, 700);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Both bookmark actions stay visible; AI and listen fold away.
+    expect(find.byTooltip('Marcar esta posição'), findsOneWidget);
+    expect(find.byTooltip('Marcadores'), findsOneWidget);
+    expect(find.byTooltip('Ouvir'), findsNothing);
+    expect(find.byTooltip('IA'), findsNothing);
+    // They are one tap away in the overflow sheet, not gone.
+    await tester.tap(find.byTooltip('Ajustes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ouvir'), findsOneWidget);
+    expect(find.text('IA'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('html abre em prévia e alterna para o código', (tester) async {
     tester.view.physicalSize = const Size(900, 1100);
     tester.view.devicePixelRatio = 1;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -57,7 +58,7 @@ void main() {
       const AiSummaryConfig(
         mode: AiSummaryMode.gemini,
         geminiApiKey: 'chave-de-teste',
-        geminiConsent: true,
+        geminiConsentVersion: currentGeminiConsentVersion,
       ),
     );
     final document = await controller.createDocument(
@@ -128,6 +129,124 @@ void main() {
     // The passage picked in reading mode is attached and removable.
     expect(find.text('Trecho marcado na leitura'), findsOneWidget);
     expect(find.byTooltip('Remover trecho'), findsOneWidget);
+    controller.dispose();
+  });
+
+  testWidgets('botão de contexto adicional desabilita durante a geração', (
+    tester,
+  ) async {
+    final controller = AppController(updateChecker: offlineUpdateChecker());
+    await controller.initialize();
+    await controller.aiSummaryConfig.save(
+      const AiSummaryConfig(
+        mode: AiSummaryMode.gemini,
+        geminiApiKey: 'chave-de-teste',
+        geminiConsentVersion: currentGeminiConsentVersion,
+      ),
+    );
+    final document = await controller.createDocument(
+      title: 'Livro 2',
+      content: 'Ela voltou anos depois.',
+    );
+    GeminiSummaryClient clientAnswering(String text) => GeminiSummaryClient(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {'text': text},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    await controller.startAiChatQuestion(
+      document: document,
+      config: await controller.aiSummaryConfig.load(),
+      localeTag: 'pt-BR',
+      question: 'Quem é ela?',
+      client: clientAnswering('Não sei.\n[[NEEDS_CONTEXT]]'),
+    );
+    for (
+      var i = 0;
+      i < 100 && controller.aiChatGeneration.isRunning(document.id);
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(
+      controller.aiChatForDocument(document.id)?.messages.last.needsContext,
+      isTrue,
+    );
+
+    // A second answer generating: the context button must be disabled,
+    // not a tap that silently does nothing after the picker.
+    final release = Completer<void>();
+    final blocking = GeminiSummaryClient(
+      client: MockClient((_) async {
+        await release.future;
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {'text': 'Ela é a Ana.'},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    await controller.startAiChatQuestion(
+      document: document,
+      config: await controller.aiSummaryConfig.load(),
+      localeTag: 'pt-BR',
+      question: 'Tem certeza?',
+      client: blocking,
+    );
+    expect(controller.aiChatGeneration.isRunning(document.id), isTrue);
+
+    await tester.pumpWidget(
+      app(
+        DocumentAiChatSheet(
+          controller: controller,
+          documentId: document.id,
+          client: blocking,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final button = tester.widget<FilledButton>(
+      find.ancestor(
+        of: find.text('Enviar contexto adicional'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    expect(button.onPressed, isNull);
+
+    release.complete();
+    for (
+      var i = 0;
+      i < 100 && controller.aiChatGeneration.isRunning(document.id);
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
     controller.dispose();
   });
 }

@@ -132,7 +132,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
       _notice = null;
     });
     try {
-      await widget.controller.startAiChatQuestion(
+      final accepted = await widget.controller.startAiChatQuestion(
         document: document,
         config: config,
         localeTag: _localeTag,
@@ -142,6 +142,9 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
         localEngine: widget.localEngine,
       );
       if (!mounted) return;
+      // Refused start (already generating, document gone): keep the
+      // typed question and the excerpt instead of eating them.
+      if (!accepted) return;
       setState(() => _excerpt = null);
       if (_questionController.text.trim() == question) {
         _questionController.clear();
@@ -332,7 +335,12 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                 Text(l10n.aiChatEmpty)
               else
                 for (final message in chat.messages)
-                  _messageBubble(context, document, message),
+                  _messageBubble(
+                    context,
+                    document,
+                    message,
+                    generating: generating,
+                  ),
               if (generating) ...[
                 const SizedBox(height: 12),
                 Row(
@@ -516,8 +524,9 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   Widget _messageBubble(
     BuildContext context,
     LibraryDocument document,
-    AiChatMessage message,
-  ) {
+    AiChatMessage message, {
+    required bool generating,
+  }) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     if (message.role == AiChatRole.context) {
@@ -585,7 +594,12 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
               ),
               const SizedBox(height: 8),
               FilledButton.tonalIcon(
-                onPressed: _aiReady ? () => _attachContext(document) : null,
+                // Attaching while an answer generates would be refused
+                // by the controller; say so by disabling, not by
+                // silently doing nothing after the picker.
+                onPressed: _aiReady && !generating
+                    ? () => _attachContext(document)
+                    : null,
                 icon: const Icon(Icons.attach_file_rounded, size: 18),
                 label: Text(l10n.aiChatNeedsContext),
               ),

@@ -737,8 +737,9 @@
   "aiGeminiKey": "Chave da API do Gemini",
   "aiGeminiModel": "Modelo",
   "aiGeminiModelHint": "Padrão: o Flash-Lite estável mais recente quando esta versão saiu.",
-  "aiGeminiConsent": "Autorizo enviar o conteúdo do documento ao Google ao gerar um resumo",
-  "aiGeminiConsentHint": "Só o documento escolhido é enviado, e só quando você toca em gerar. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.",
+  "aiGeminiConsent": "Autorizo enviar conteúdo ao Google (Gemini) para gerar resumos e responder no chat do documento",
+  "aiGeminiConsentHint": "Ao gerar um resumo, o documento escolhido é enviado. No chat, cada pergunta envia o documento (ou o resumo salvo dele), os resumos de outros documentos que você anexou como contexto adicional, o histórico da conversa, o trecho referenciado, se houver, e a sua pergunta — inclusive quando a pergunta é refeita automaticamente depois de anexar contexto. Nada é enviado só por abrir as janelas. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.",
+  "aiGeminiConsentRenewal": "Você autorizou uma versão anterior deste texto, que cobria só o resumo. Para o Gemini voltar a funcionar — no resumo e no chat —, leia o texto novo acima e autorize de novo.",
   "aiSave": "Salvar",
   "aiForget": "Apagar a configuração da IA deste aparelho",
   "aiKeyRequired": "Informe a chave da API para usar o Gemini.",
@@ -847,6 +848,74 @@
   "@aiChatContextDropped": {
     "placeholders": {
       "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateChecking": "Consultando o servidor…",
+  "serverUpdateCurrent": "Servidor na versão {version}, a mais recente.",
+  "@serverUpdateCurrent": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateAvailable": "Servidor na versão {version}. A {latest} está disponível.",
+  "@serverUpdateAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateButton": "Atualizar servidor",
+  "serverUpdateOldServer": "Servidor na versão {version}. Ele é anterior ao atualizador remoto: precisa de uma última atualização manual para passar a se atualizar pelo aplicativo.",
+  "@serverUpdateOldServer": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateNeedsToken": "Para atualizar remotamente, o servidor precisa do token de acesso configurado (SEPIA_TOKEN) e informado acima.",
+  "serverUpdateConfirmTitle": "Atualizar o servidor?",
+  "serverUpdateConfirmBody": "O servidor vai baixar a versão {latest} da release oficial, conferir o checksum, guardar backup da versão atual e reiniciar. A biblioteca não é tocada. Se a versão nova não subir, ele volta sozinho para a atual.",
+  "@serverUpdateConfirmBody": {
+    "placeholders": {
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateWorking": "Atualizando o servidor… ele baixa, confere e reinicia.",
+  "serverUpdateRestarting": "Servidor reiniciando; conferindo se a versão nova responde…",
+  "serverUpdateDone": "Servidor atualizado para a versão {version}.",
+  "@serverUpdateDone": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateUnreachable": "Não foi possível consultar o servidor para saber a versão dele.",
+  "serverUpdateUnauthorized": "O servidor recusou: confira o token de acesso. Sem token configurado nele, a atualização remota fica bloqueada.",
+  "serverUpdateRejected": "O servidor recusou a atualização: {error}",
+  "@serverUpdateRejected": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateTimeout": "A versão nova não respondeu a tempo. O servidor pode ter voltado sozinho para a versão anterior; confira a versão acima em alguns instantes.",
+  "serverUpdateLatestFailed": "Servidor na versão {version}. Não foi possível consultar a versão mais recente.",
+  "@serverUpdateLatestFailed": {
+    "placeholders": {
+      "version": {
         "type": "String"
       }
     }
