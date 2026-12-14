@@ -83,7 +83,8 @@ Every GitHub Release includes a self-hostable web archive and the
 
 `sepia-<version>-server.py` is a single Python file (standard library only,
 3.9+). It exposes a small, atomic JSON API at `/api/documents`, `/api/folders`,
-`/api/settings`, and `/api/bookmarks` — that API is what the Android apps
+`/api/settings`, `/api/bookmarks`, `/api/summaries`,
+and `/api/ai-chats` — that API is what the Android apps
 (Sépia **and** Sépia Lite) and the web build use to keep one library in step
 across devices. Nothing passes through a third party: the data lives in JSON
 files next to the script. It is **not** the Flutter app — hosting sync never

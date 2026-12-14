@@ -216,7 +216,12 @@ class DocumentAiChat implements SyncableRecord {
 /// union by document. Deletion still wins — a tombstone at least as
 /// new as the live copy replaces it whole, so merging never resurrects
 /// a deleted conversation. A live copy strictly newer than the
-/// tombstone is a chat recreated after deletion and wins as-is.
+/// tombstone is a chat recreated after deletion and wins — but only
+/// with what was written after the deletion: messages and attachments
+/// dated at or before the tombstone belong to the deleted conversation
+/// and are filtered out, so a stale copy that kept writing (or a merge
+/// that unioned them in earlier) cannot smuggle the old chat back
+/// inside the new one.
 DocumentAiChat mergeDocumentAiChats(DocumentAiChat a, DocumentAiChat b) {
   if (a.isDeleted || b.isDeleted) {
     if (a.isDeleted && b.isDeleted) {
@@ -224,7 +229,21 @@ DocumentAiChat mergeDocumentAiChats(DocumentAiChat a, DocumentAiChat b) {
     }
     final deleted = a.isDeleted ? a : b;
     final live = a.isDeleted ? b : a;
-    return live.updatedAt.isAfter(deleted.updatedAt) ? live : deleted;
+    if (!live.updatedAt.isAfter(deleted.updatedAt)) return deleted;
+    final deletedAt = deleted.deletedAt ?? deleted.updatedAt;
+    return DocumentAiChat(
+      documentId: live.documentId,
+      messages: [
+        for (final message in live.messages)
+          if (message.createdAt.isAfter(deletedAt)) message,
+      ],
+      contextAttachments: [
+        for (final attachment in live.contextAttachments)
+          if (attachment.attachedAt.isAfter(deletedAt)) attachment,
+      ],
+      createdAt: live.createdAt,
+      updatedAt: live.updatedAt,
+    );
   }
   final messagesById = <String, AiChatMessage>{};
   for (final message in [...a.messages, ...b.messages]) {

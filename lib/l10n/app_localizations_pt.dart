@@ -1511,11 +1511,15 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiGeminiConsent =>
-      'Autorizo enviar o conteúdo do documento ao Google ao gerar um resumo';
+      'Autorizo enviar conteúdo ao Google (Gemini) para gerar resumos e responder no chat do documento';
 
   @override
   String get aiGeminiConsentHint =>
-      'Só o documento escolhido é enviado, e só quando você toca em gerar. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.';
+      'Ao gerar um resumo, o documento escolhido é enviado. No chat, cada pergunta envia o documento (ou o resumo salvo dele), os resumos de outros documentos que você anexou como contexto adicional, o histórico da conversa, o trecho referenciado, se houver, e a sua pergunta — inclusive quando a pergunta é refeita automaticamente depois de anexar contexto. Nada é enviado só por abrir as janelas. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.';
+
+  @override
+  String get aiGeminiConsentRenewal =>
+      'Você autorizou uma versão anterior deste texto, que cobria só o resumo. Para o Gemini voltar a funcionar — no resumo e no chat —, leia o texto novo acima e autorize de novo.';
 
   @override
   String get aiSave => 'Salvar';
@@ -1691,5 +1695,73 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String aiChatContextDropped(String titles) {
     return 'Estes resumos anexados não couberam no contexto do provedor atual e ficaram fora desta resposta (continuam anexados ao chat): $titles';
+  }
+
+  @override
+  String get serverUpdateChecking => 'Consultando o servidor…';
+
+  @override
+  String serverUpdateCurrent(String version) {
+    return 'Servidor na versão $version, a mais recente.';
+  }
+
+  @override
+  String serverUpdateAvailable(String version, String latest) {
+    return 'Servidor na versão $version. A $latest está disponível.';
+  }
+
+  @override
+  String get serverUpdateButton => 'Atualizar servidor';
+
+  @override
+  String serverUpdateOldServer(String version) {
+    return 'Servidor na versão $version. Ele é anterior ao atualizador remoto: precisa de uma última atualização manual para passar a se atualizar pelo aplicativo.';
+  }
+
+  @override
+  String get serverUpdateNeedsToken =>
+      'Para atualizar remotamente, o servidor precisa do token de acesso configurado (SEPIA_TOKEN) e informado acima.';
+
+  @override
+  String get serverUpdateConfirmTitle => 'Atualizar o servidor?';
+
+  @override
+  String serverUpdateConfirmBody(String latest) {
+    return 'O servidor vai baixar a versão $latest da release oficial, conferir o checksum, guardar backup da versão atual e reiniciar. A biblioteca não é tocada. Se a versão nova não subir, ele volta sozinho para a atual.';
+  }
+
+  @override
+  String get serverUpdateWorking =>
+      'Atualizando o servidor… ele baixa, confere e reinicia.';
+
+  @override
+  String get serverUpdateRestarting =>
+      'Servidor reiniciando; conferindo se a versão nova responde…';
+
+  @override
+  String serverUpdateDone(String version) {
+    return 'Servidor atualizado para a versão $version.';
+  }
+
+  @override
+  String get serverUpdateUnreachable =>
+      'Não foi possível consultar o servidor para saber a versão dele.';
+
+  @override
+  String get serverUpdateUnauthorized =>
+      'O servidor recusou: confira o token de acesso. Sem token configurado nele, a atualização remota fica bloqueada.';
+
+  @override
+  String serverUpdateRejected(String error) {
+    return 'O servidor recusou a atualização: $error';
+  }
+
+  @override
+  String get serverUpdateTimeout =>
+      'A versão nova não respondeu a tempo. O servidor pode ter voltado sozinho para a versão anterior; confira a versão acima em alguns instantes.';
+
+  @override
+  String serverUpdateLatestFailed(String version) {
+    return 'Servidor na versão $version. Não foi possível consultar a versão mais recente.';
   }
 }

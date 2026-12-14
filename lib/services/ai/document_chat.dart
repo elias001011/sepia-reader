@@ -284,6 +284,11 @@ List<AiChatMessage> capAiChatHistory(
 /// - otherwise, extraction passes over document parts (the same
 ///   chunking summaries use), then a final answer from the extracts.
 ///
+/// [summaryText] must be the document's current saved summary or null:
+/// the caller checks staleness (`isStaleFor`) and passes null for a
+/// stale summary, so this falls back to extraction instead of
+/// answering from an older version in silence.
+///
 /// Returns the raw answer; the caller parses the needs-context marker.
 Future<String> answerDocumentQuestion({
   required LibraryDocument document,

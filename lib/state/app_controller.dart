@@ -87,6 +87,40 @@ class AppController extends ChangeNotifier {
   /// saved and the question lands twice.
   final Set<String> _aiChatStarting = {};
 
+  /// Documents an in-flight attach-context job touches besides its main
+  /// document (the chosen ones, whose summaries it may generate), keyed
+  /// by the main document. Deleting any of them must cancel the job,
+  /// not just deleting the document the chat belongs to.
+  final Map<String, Set<String>> _aiChatAttachInvolved = {};
+
+  /// Cancels every AI job touching any of [documentIds]: summary
+  /// generation, chat answers and attach-context jobs (including one
+  /// whose main document is elsewhere but which is generating a
+  /// summary for a deleted chosen document). Called before tombstoning
+  /// so an in-flight result is discarded instead of landing after the
+  /// deletion and reviving what the user just deleted.
+  void _cancelAiJobsFor(Set<String> documentIds) {
+    for (final id in documentIds) {
+      summaryGeneration.cancel(id);
+      aiChatGeneration.cancel(id);
+    }
+    for (final entry in _aiChatAttachInvolved.entries) {
+      if (entry.value.any(documentIds.contains)) {
+        aiChatGeneration.cancel(entry.key);
+      }
+    }
+  }
+
+  /// The main document's saved summary for a chat prompt, or null when
+  /// there is none or it is stale for [document]. A stale summary must
+  /// never answer in silence: the chat falls back to extracting from
+  /// the document parts instead of describing an older version.
+  String? _freshSummaryText(LibraryDocument document) {
+    final summary = summaryForDocument(document.id);
+    if (summary == null || summary.isStaleFor(document)) return null;
+    return summary.text;
+  }
+
   List<String> aiChatDroppedContextTitles(String documentId) =>
       _aiChatDroppedContext[documentId] ?? const [];
   AppSettings _settings = const AppSettings();
@@ -288,6 +322,7 @@ class AppController extends ChangeNotifier {
   Future<void> deleteDocument(String id) async {
     final index = _liveDocumentIndex(id);
     if (index == -1) return;
+    _cancelAiJobsFor({id});
     final now = _nextMutationTime();
     // Keep the record as a tombstone so the deletion reaches other devices,
     // but drop the body: a deleted long document should not keep sitting in
@@ -441,6 +476,7 @@ class AppController extends ChangeNotifier {
       doomedDocuments.addAll(contents.documents.map((d) => d.id));
     }
     if (doomedFolders.isEmpty && doomedDocuments.isEmpty) return;
+    _cancelAiJobsFor(doomedDocuments);
     for (var i = 0; i < _folders.length; i++) {
       if (doomedFolders.contains(_folders[i].id) && !_folders[i].isDeleted) {
         _folders[i] = _folders[i].copyWith(updatedAt: now, deletedAt: now);
@@ -533,6 +569,7 @@ class AppController extends ChangeNotifier {
       }
     }
     final documentIds = contents.documents.map((d) => d.id).toSet();
+    _cancelAiJobsFor(documentIds);
     for (var i = 0; i < _documents.length; i++) {
       if (documentIds.contains(_documents[i].id) && !_documents[i].isDeleted) {
         // Drop the body along with the tombstone, like [deleteDocument] and
@@ -731,6 +768,7 @@ class AppController extends ChangeNotifier {
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) {
+    final generationStartedAt = _nextMutationTime();
     summaryGeneration.start(document.id, (token, onProgress, _) async {
       final String text;
       final String provider;
@@ -757,22 +795,31 @@ class AppController extends ChangeNotifier {
         provider = 'gemini';
         model = config.geminiModel.trim();
       }
+      token.throwIfCancelled();
       return saveDocumentSummary(
         document: document,
         text: text,
         locale: localeTag,
         provider: provider,
         model: model,
+        generationStartedAt: generationStartedAt,
       );
     });
   }
 
+  /// [generationStartedAt] is when the generation that produced [text]
+  /// began. A summary tombstone newer than that means the user deleted
+  /// the summary (or the document) while generation ran: the result is
+  /// discarded instead of reviving what was just deleted. A tombstone
+  /// older than the start is a summary deleted before regenerating,
+  /// which the new text legitimately replaces.
   Future<bool> saveDocumentSummary({
     required LibraryDocument document,
     required String text,
     required String locale,
     required String provider,
     required String model,
+    DateTime? generationStartedAt,
   }) async {
     final current = documentById(document.id);
     if (current == null ||
@@ -780,10 +827,19 @@ class AppController extends ChangeNotifier {
             documentSummarySourceHash(document)) {
       return false;
     }
-    final now = _nextMutationTime();
     final existingIndex = _summaries.indexWhere(
       (summary) => summary.documentId == document.id,
     );
+    if (generationStartedAt != null && existingIndex != -1) {
+      final existing = _summaries[existingIndex];
+      if (existing.isDeleted &&
+          (existing.deletedAt ?? existing.updatedAt).isAfter(
+            generationStartedAt,
+          )) {
+        return false;
+      }
+    }
+    final now = _nextMutationTime();
     final summary = DocumentSummary(
       documentId: document.id,
       text: text,
@@ -807,7 +863,35 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteDocumentSummary(String documentId) async {
-    if (!_tombstoneSummaries({documentId}, _nextMutationTime())) return;
+    // A summary still generating for this document is discarded, not
+    // saved over the tombstone when it lands. The tombstone is left
+    // (or refreshed) even when no summary was saved yet, so its date
+    // is what generation paths compare against their start.
+    summaryGeneration.cancel(documentId);
+    final now = _nextMutationTime();
+    final index = _summaries.indexWhere(
+      (summary) => summary.documentId == documentId,
+    );
+    if (index == -1) {
+      _summaries.add(
+        DocumentSummary(
+          documentId: documentId,
+          text: '',
+          locale: '',
+          provider: '',
+          model: '',
+          sourceHash: '',
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: now,
+        ),
+      );
+    } else {
+      _summaries[index] = _summaries[index].copyWith(
+        updatedAt: now,
+        deletedAt: now,
+      );
+    }
     await _persistSummaries();
     notifyListeners();
   }
@@ -837,7 +921,30 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteDocumentAiChat(String documentId) async {
-    if (!_tombstoneAiChats({documentId}, _nextMutationTime())) return;
+    // Same for a chat answer/attach still generating: it must not
+    // resurrect the conversation the user just deleted. Like the
+    // summary, the tombstone is left/refreshed even with no saved
+    // chat yet, so in-flight attach jobs can date-check against it.
+    aiChatGeneration.cancel(documentId);
+    final now = _nextMutationTime();
+    final index = _aiChats.indexWhere((chat) => chat.documentId == documentId);
+    if (index == -1) {
+      _aiChats.add(
+        DocumentAiChat(
+          documentId: documentId,
+          messages: const [],
+          contextAttachments: const [],
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: now,
+        ),
+      );
+    } else {
+      _aiChats[index] = _aiChats[index].copyWith(
+        updatedAt: now,
+        deletedAt: now,
+      );
+    }
     await _persistAiChats();
     notifyListeners();
   }
@@ -947,7 +1054,12 @@ class AppController extends ChangeNotifier {
   /// With [retryLastQuestion], no new user message is appended — the
   /// last saved question is answered again (after a failure/cancel, or
   /// after attaching more context).
-  Future<void> startAiChatQuestion({
+  ///
+  /// Returns whether the question was accepted and generation started.
+  /// False means refused (an answer is already running, or the
+  /// document/chat went away): the caller must not clear the typed
+  /// question as if it had been sent.
+  Future<bool> startAiChatQuestion({
     required LibraryDocument document,
     required AiSummaryConfig config,
     required String localeTag,
@@ -959,10 +1071,10 @@ class AppController extends ChangeNotifier {
   }) async {
     if (aiChatGeneration.isRunning(document.id) ||
         !_aiChatStarting.add(document.id)) {
-      return;
+      return false;
     }
     try {
-      await _startAiChatQuestion(
+      return await _startAiChatQuestion(
         document: document,
         config: config,
         localeTag: localeTag,
@@ -977,7 +1089,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _startAiChatQuestion({
+  Future<bool> _startAiChatQuestion({
     required LibraryDocument document,
     required AiSummaryConfig config,
     required String localeTag,
@@ -989,7 +1101,16 @@ class AppController extends ChangeNotifier {
   }) async {
     _aiChatDroppedContext.remove(document.id);
     final chatBefore = aiChatForDocument(document.id);
-    final history = chatBefore?.messages ?? const <AiChatMessage>[];
+    // On a retry the last saved question is the question being asked
+    // again, passed separately below: leaving it in the history too
+    // would put it in the prompt twice.
+    final retryOfId = retryLastQuestion
+        ? chatBefore?.lastUserMessage?.id
+        : null;
+    final history = [
+      for (final message in chatBefore?.messages ?? const <AiChatMessage>[])
+        if (message.id != retryOfId) message,
+    ];
     final attachments =
         chatBefore?.contextAttachments ?? const <AiChatContextAttachment>[];
     if (!retryLastQuestion) {
@@ -1004,7 +1125,7 @@ class AppController extends ChangeNotifier {
         ),
         reviveDeleted: true,
       );
-      if (!saved) return;
+      if (!saved) return false;
     }
     aiChatGeneration.dismiss(document.id);
     final provider = _aiChatProvider(config);
@@ -1018,7 +1139,7 @@ class AppController extends ChangeNotifier {
       );
       final raw = await answerDocumentQuestion(
         document: document,
-        summaryText: summaryForDocument(document.id)?.text,
+        summaryText: _freshSummaryText(document),
         attachments: attachments,
         history: history,
         question: question,
@@ -1035,6 +1156,7 @@ class AppController extends ChangeNotifier {
       if (parsed.text.isEmpty) {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
+      token.throwIfCancelled();
       return _appendAiChatMessage(
         document.id,
         AiChatMessage(
@@ -1048,6 +1170,7 @@ class AppController extends ChangeNotifier {
         ),
       );
     });
+    return true;
   }
 
   /// Attaches [chosen] documents to the chat as additional context —
@@ -1097,8 +1220,16 @@ class AppController extends ChangeNotifier {
   }) async {
     _aiChatDroppedContext.remove(document.id);
     final provider = _aiChatProvider(config);
+    // Everything this job saves is date-checked against tombstones
+    // newer than this stamp: deleting the chat, a chosen document or
+    // its summary mid-attach must not be undone when the job lands.
+    final attachStartedAt = _nextMutationTime();
     AiChatContextPlan? plan;
     aiChatGeneration.dismiss(document.id);
+    _aiChatAttachInvolved[document.id] = {
+      document.id,
+      for (final candidate in chosen) candidate.id,
+    };
     aiChatGeneration.start(document.id, (token, onProgress, onPhase) async {
       // Generate the missing summaries first, one at a time: parallel
       // local generations would fight over memory, and sequential keeps
@@ -1136,12 +1267,14 @@ class AppController extends ChangeNotifier {
               cancelToken: token,
             );
           }
+          token.throwIfCancelled();
           final savedSummary = await saveDocumentSummary(
             document: candidate,
             text: text,
             locale: localeTag,
             provider: provider.provider,
             model: provider.model,
+            generationStartedAt: attachStartedAt,
           );
           if (!savedSummary) {
             // Deleted or edited while its summary generated: reported
@@ -1172,6 +1305,7 @@ class AppController extends ChangeNotifier {
       );
       if (plan!.attachments.isEmpty) return true;
       if (documentById(document.id) == null) return false;
+      token.throwIfCancelled();
       final now = _nextMutationTime();
       final index = _aiChats.indexWhere(
         (entry) => entry.documentId == document.id,
@@ -1184,9 +1318,21 @@ class AppController extends ChangeNotifier {
         contextTitles: titles,
         createdAt: now,
       );
+      if (index != -1 && _aiChats[index].isDeleted) {
+        final tombstone = _aiChats[index];
+        if ((tombstone.deletedAt ?? tombstone.updatedAt).isAfter(
+          attachStartedAt,
+        )) {
+          // The chat was deleted while this attach was generating:
+          // attaching must not revive it. (A tombstone from before the
+          // attach began is the user starting over, below.)
+          return false;
+        }
+      }
       if (index == -1 || _aiChats[index].isDeleted) {
-        // Attaching is a user action: a deleted chat starts over empty
-        // with the new context, like asking a fresh question does.
+        // Attaching is a user action: a chat deleted before the attach
+        // began starts over empty with the new context, like asking a
+        // fresh question does.
         final fresh = DocumentAiChat(
           documentId: document.id,
           messages: [note],
@@ -1225,7 +1371,7 @@ class AppController extends ChangeNotifier {
       );
       final raw = await answerDocumentQuestion(
         document: document,
-        summaryText: summaryForDocument(document.id)?.text,
+        summaryText: _freshSummaryText(document),
         attachments: updatedChat.contextAttachments,
         history: updatedChat.messages
             .where((message) => message.id != lastQuestion.id)
@@ -1244,6 +1390,7 @@ class AppController extends ChangeNotifier {
       if (parsed.text.isEmpty) {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
+      token.throwIfCancelled();
       return _appendAiChatMessage(
         document.id,
         AiChatMessage(
@@ -1261,8 +1408,12 @@ class AppController extends ChangeNotifier {
     // the job to settle so the caller can report over-budget titles.
     // The job itself keeps running above the window either way — this
     // only waits, it does not own the work.
-    while (aiChatGeneration.isRunning(document.id)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+    try {
+      while (aiChatGeneration.isRunning(document.id)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    } finally {
+      _aiChatAttachInvolved.remove(document.id);
     }
     return plan;
   }

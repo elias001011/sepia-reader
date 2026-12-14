@@ -33,6 +33,13 @@ class AppUpdate {
 
 /// Compares dotted versions numerically: 1.10.0 is newer than 1.9.0, which
 /// string comparison gets backwards.
+/// Plain `x.y.z` and nothing else — a trailing newline or suffix must
+/// not slip past a `$` anchor.
+bool _isPlainVersion(String value) {
+  final match = RegExp(r'\d+\.\d+\.\d+').firstMatch(value);
+  return match != null && match.group(0) == value;
+}
+
 int compareVersions(String a, String b) {
   List<int> parts(String value) => value
       .split(RegExp(r'[.+\-]'))
@@ -127,10 +134,35 @@ class UpdateChecker {
     );
   }
 
-  /// GitHub's release page does not use the API's unauthenticated quota.
-  /// It redirects to the latest tag, so it can still offer the release page
-  /// when the API rate-limits a device or its shared network.
-  Future<AppUpdate?> _checkReleaseRedirect() async {
+  /// The newest published version, regardless of what this build runs.
+  ///
+  /// The server updater needs this: the sync server's version has nothing
+  /// to do with the app's, so [check]'s "newer than me" answer is the
+  /// wrong question there.
+  Future<String> latestReleaseVersion() async {
+    final uri = Uri.parse(
+      'https://api.github.com/repos/$repository/releases/latest',
+    );
+    final response = await _client
+        .get(uri, headers: const {'Accept': 'application/vnd.github+json'})
+        .timeout(const Duration(seconds: 10));
+    if (!kIsWeb && (response.statusCode == 403 || response.statusCode == 429)) {
+      return _latestVersionFromRedirect();
+    }
+    if (response.statusCode != 200) {
+      throw HttpExceptionLike('HTTP ${response.statusCode}');
+    }
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final tag = decoded is Map ? decoded['tag_name'] as String? : null;
+    if (tag == null) throw const HttpExceptionLike('missing release tag');
+    final latest = tag.startsWith('v') ? tag.substring(1) : tag;
+    if (!_isPlainVersion(latest)) {
+      throw const HttpExceptionLike('unexpected release tag');
+    }
+    return latest;
+  }
+
+  Future<String> _latestVersionFromRedirect() async {
     final uri = Uri.https('github.com', '/$repository/releases/latest');
     final request = http.Request('GET', uri)..followRedirects = false;
     final response = await _client
@@ -149,13 +181,24 @@ class UpdateChecker {
       throw const HttpExceptionLike('unexpected release redirect');
     }
     final tag = target.path.substring(prefix.length);
-    if (!RegExp(r'^v?\d+\.\d+\.\d+$').hasMatch(tag)) {
+    if (!_isPlainVersion(tag.startsWith('v') ? tag.substring(1) : tag)) {
       throw const HttpExceptionLike('unexpected release tag');
     }
-    final latest = tag.startsWith('v') ? tag.substring(1) : tag;
+    return tag.startsWith('v') ? tag.substring(1) : tag;
+  }
+
+  /// GitHub's release page does not use the API's unauthenticated quota.
+  /// It redirects to the latest tag, so it can still offer the release page
+  /// when the API rate-limits a device or its shared network.
+  Future<AppUpdate?> _checkReleaseRedirect() async {
+    final latest = await _latestVersionFromRedirect();
     await _markChecked();
     if (compareVersions(latest, await currentVersion()) <= 0) return null;
-    return AppUpdate(version: latest, pageUrl: target.toString(), notes: '');
+    return AppUpdate(
+      version: latest,
+      pageUrl: 'https://github.com/$repository/releases/tag/v$latest',
+      notes: '',
+    );
   }
 
   /// Picks the APK this device can actually install.

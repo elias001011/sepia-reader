@@ -761,8 +761,9 @@
   "aiGeminiKey": "Gemini API key",
   "aiGeminiModel": "Model",
   "aiGeminiModelHint": "Default: the latest stable Flash-Lite when this version shipped.",
-  "aiGeminiConsent": "I allow sending the document's content to Google when generating a summary",
-  "aiGeminiConsentHint": "Only the chosen document is sent, and only when you tap generate. The key stays in this device's secure storage, outside sync.",
+  "aiGeminiConsent": "I allow sending content to Google (Gemini) to generate summaries and answer in the document chat",
+  "aiGeminiConsentHint": "Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. Nothing is sent just by opening these windows. The key stays in this device's secure storage, outside sync.",
+  "aiGeminiConsentRenewal": "You agreed to an earlier version of this text, which covered summaries only. For Gemini to work again — summary and chat — read the new text above and agree again.",
   "aiSave": "Save",
   "aiForget": "Delete this device's AI configuration",
   "aiKeyRequired": "Enter the API key to use Gemini.",
@@ -871,6 +872,74 @@
   "@aiChatContextDropped": {
     "placeholders": {
       "titles": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateChecking": "Checking the server…",
+  "serverUpdateCurrent": "Server on version {version}, the latest.",
+  "@serverUpdateCurrent": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateAvailable": "Server on version {version}. {latest} is available.",
+  "@serverUpdateAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateButton": "Update server",
+  "serverUpdateOldServer": "Server on version {version}. It predates the remote updater: it needs one last manual update before it can update itself from the app.",
+  "@serverUpdateOldServer": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateNeedsToken": "Remote updates need the access token configured on the server (SEPIA_TOKEN) and filled in above.",
+  "serverUpdateConfirmTitle": "Update the server?",
+  "serverUpdateConfirmBody": "The server will download version {latest} from the official release, verify its checksum, back up the current version and restart. Your library is not touched. If the new version does not come up, it rolls back on its own.",
+  "@serverUpdateConfirmBody": {
+    "placeholders": {
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateWorking": "Updating the server… it downloads, verifies and restarts.",
+  "serverUpdateRestarting": "Server restarting; checking the new version answers…",
+  "serverUpdateDone": "Server updated to version {version}.",
+  "@serverUpdateDone": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateUnreachable": "Could not reach the server to learn its version.",
+  "serverUpdateUnauthorized": "The server refused: check the access token. With no token configured on it, remote updates stay blocked.",
+  "serverUpdateRejected": "The server refused the update: {error}",
+  "@serverUpdateRejected": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "serverUpdateTimeout": "The new version did not answer in time. The server may have rolled back to the previous version on its own; check the version above in a moment.",
+  "serverUpdateLatestFailed": "Server on version {version}. Could not check the latest version.",
+  "@serverUpdateLatestFailed": {
+    "placeholders": {
+      "version": {
         "type": "String"
       }
     }

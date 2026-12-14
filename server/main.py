@@ -2,8 +2,11 @@
 """Sépia Reader: static web build and small, atomic JSON sync API."""
 
 import argparse
+import errno
+import hashlib
 import hmac
 import importlib.util
+import io
 import ipaddress
 import uuid
 import gzip
@@ -12,12 +15,25 @@ import mimetypes
 import os
 import posixpath
 import re
+import shutil
 import signal
+import socket
+import subprocess
+import sys
+import tarfile
 import threading
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import fcntl
+except ImportError:  # Windows: the updater lock falls back to O_EXCL.
+    fcntl = None
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,7 +42,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "2.9.0"
+VERSION = "2.10.0"
 # Old clients omitted the timezone. Operators can explicitly select the
 # legacy client timezone; the host's local zone is the compatibility default.
 LEGACY_TIMEZONE = os.environ.get("SEPIA_LEGACY_TIMEZONE", "")
@@ -69,11 +85,20 @@ def canonical_payload(value):
 
 
 def mutation_time(records):
+    """A monotonic stamp that beats every record it is compared against.
+
+    A device with a fast clock can leave ``updatedAt`` (or a tombstone's
+    ``deletedAt``) in the future; stamping a new mutation with plain
+    wall-clock ``now`` would lose the merge against that record and the
+    mutation — e.g. a deletion tombstone — would silently resurrect.
+    Callers must pass every collection the stamp has to outrank.
+    """
     now = datetime.now(timezone.utc)
     for record in records:
-        previous = _record_time(record)
-        if previous >= now:
-            now = previous + timedelta(microseconds=1)
+        for key in ("updatedAt", "deletedAt"):
+            previous = _record_time(record, key)
+            if previous >= now:
+                now = previous + timedelta(microseconds=1)
     return now.isoformat()
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
@@ -132,6 +157,15 @@ def health_payload():
         "write_modes": ["replace", "merge"],
         "tts_enabled": server_config()["ttsEnabled"],
         "serves_web": os.path.isfile(os.path.join(WEB_DIR, "index.html")),
+        # Remote self-update (POST /api/server-update, admin only). Older
+        # servers lack this key, which is how the app knows they need one
+        # last manual update before they can update themselves.
+        "self_update": True,
+        # Remote update additionally requires SEPIA_TOKEN (see
+        # _authorized_update); the app uses this to block the button and
+        # explain why instead of letting the request fail.
+        "self_update_enabled": bool(TOKEN),
+        "update_pending": os.path.exists(_update_marker_path(_script_path())),
     }
 
 
@@ -212,8 +246,13 @@ def _merge_chat_records(current, incoming):
     (union by document). A tombstone at least as new as the live copy
     wins whole, so deletion is never resurrected by merging; a live
     copy strictly newer than the tombstone was recreated after the
-    deletion and wins as-is. Returns None when the records are not
-    chat-shaped, leaving the generic rule in charge.
+    deletion and wins — but only its post-deletion content: messages
+    and attachments dated at or before ``deletedAt`` are filtered out,
+    because a stale device can carry the pre-deletion conversation in
+    a copy whose ``updatedAt`` moved past the tombstone for an
+    unrelated reason, and winning whole would resurrect exactly what
+    was deleted. Returns None when the records are not chat-shaped,
+    leaving the generic rule in charge.
     """
     if not isinstance(current.get("messages"), list) or not isinstance(
         incoming.get("messages"), list
@@ -225,7 +264,26 @@ def _merge_chat_records(current, incoming):
         if current_deleted and incoming_deleted:
             return incoming if _incoming_wins(incoming, current) else current
         deleted, live = (current, incoming) if current_deleted else (incoming, current)
-        return live if _record_time(live) > _record_time(deleted) else deleted
+        if _record_time(live) <= _record_time(deleted):
+            return deleted
+        deleted_at = _record_time(deleted, "deletedAt")
+        if deleted_at == datetime.min.replace(tzinfo=timezone.utc):
+            deleted_at = _record_time(deleted)
+        revived = dict(live)
+        revived["messages"] = [
+            message
+            for message in live["messages"]
+            if isinstance(message, dict)
+            and _record_time(message, "createdAt") > deleted_at
+        ]
+        if isinstance(live.get("contextAttachments"), list):
+            revived["contextAttachments"] = [
+                attachment
+                for attachment in live["contextAttachments"]
+                if isinstance(attachment, dict)
+                and _record_time(attachment, "attachedAt") > deleted_at
+            ]
+        return revived
     messages = {}
     for message in [*current["messages"], *incoming["messages"]]:
         if isinstance(message, dict) and isinstance(message.get("id"), str):
@@ -534,9 +592,18 @@ def cli_operation(payload):
             removed_docs = [record]
         removed_ids = {d["id"] for d in removed_docs}
         bookmarks = canonical_payload(_read_json("bookmarks.json", [], strict=True))
+        summaries = canonical_payload(_read_json("summaries.json", [], strict=True))
+        chats = canonical_payload(_read_json("ai-chats.json", [], strict=True))
         if not isinstance(bookmarks, list) or not all(isinstance(b, dict) for b in bookmarks):
             raise CliError("invalid bookmark data", 500)
-        now = mutation_time(docs + folders + bookmarks)
+        if not isinstance(summaries, list) or not all(isinstance(s, dict) for s in summaries):
+            raise CliError("invalid summary data", 500)
+        if not isinstance(chats, list) or not all(isinstance(c, dict) for c in chats):
+            raise CliError("invalid AI chat data", 500)
+        # The tombstone stamp must outrank every collection it deletes
+        # from — including a summary/chat whose updatedAt sits in the
+        # future (fast device clock) — or the merge resurrects it.
+        now = mutation_time(docs + folders + bookmarks + summaries + chats)
         for f in live_folders:
             if f["id"] in deleted_folders:
                 f.update(updatedAt=now, deletedAt=now)
@@ -545,16 +612,1151 @@ def cli_operation(payload):
         for b in bookmarks:
             if b.get("documentId") in removed_ids:
                 b.update(updatedAt=now, deletedAt=now)
+        # A deleted document's summary and AI chat die with it, exactly
+        # as when the app deletes it: leaving them live would keep the
+        # deleted text/conversation syncing forever. Their record id is
+        # the document id; match documentId too for older shapes. Like
+        # the app's tombstones, they carry no body.
+        deleted_summaries = 0
+        for s in summaries:
+            if s.get("documentId") in removed_ids or s.get("id") in removed_ids:
+                s.update(text="", updatedAt=now, deletedAt=now)
+                deleted_summaries += 1
+        deleted_chats = 0
+        for c in chats:
+            if c.get("documentId") in removed_ids or c.get("id") in removed_ids:
+                c.update(messages=[], contextAttachments=[],
+                         updatedAt=now, deletedAt=now)
+                deleted_chats += 1
+        _write_json_atomic("summaries.json", summaries)
+        _write_json_atomic("ai-chats.json", chats)
         _write_json_atomic("bookmarks.json", bookmarks)
         _write_json_atomic("documents.json", docs)
         _write_json_atomic("folders.json", folders)
-        return {"deletedFiles": len(removed_docs), "deletedFolders": len(deleted_folders)}
+        return {"deletedFiles": len(removed_docs),
+                "deletedFolders": len(deleted_folders),
+                "deletedSummaries": deleted_summaries,
+                "deletedChats": deleted_chats}
     raise CliError("unknown command")
 
 
 TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".text", ".json", ".yaml", ".yml", ".html", ".htm",
                    ".css", ".js", ".ts", ".py", ".dart", ".sh", ".sql", ".xml", ".csv",
                    ".toml", ".ini", ".log", ".rs", ".go", ".java", ".kt", ".swift", ".c", ".cpp", ".h"}
+
+
+# ---------------------------------------------------------------------------
+# Remote self-update.
+#
+# The app can ask an admin-authenticated server to update itself to a newer
+# official release, so the owner never needs SSH just to bump the sync
+# server. The trust rules are strict because this endpoint replaces code:
+#
+# * A valid SEPIA_TOKEN is always required, even from loopback: behind a
+#   local reverse proxy every remote caller arrives as loopback, so
+#   loopback must never count as admin for replacing code. With no token
+#   configured the endpoint is refused outright.
+# * The client never supplies a URL or code. It may name a target version,
+#   validated as plain ``x.y.z`` and required to be newer than the running
+#   one (no downgrades); the download URLs are built here, always pointing
+#   at the official repository's GitHub release assets.
+# * Every asset is verified against the release's SHA256SUMS.txt before
+#   anything on disk changes, and the new script must compile and declare
+#   the expected VERSION.
+# * The current script (and web/ bundle, when served) is backed up, the
+#   swap is atomic, and the process re-execs itself with the same argv,
+#   environment and working directory. Data files are never touched.
+# * Rollback is a watchdog: before re-exec, a detached copy of the *old*
+#   script is spawned with ``--update-watchdog``. It polls /healthz on
+#   the effective bind host recorded in the marker; if the new version
+#   does not answer healthy within the timeout (crash, hang, bad bind —
+#   with or without a supervisor restarting it), the watchdog restores
+#   the backup script and web bundle, stops the broken process (only
+#   with identity confirmed, including a supervisor-restarted PID), and
+#   starts the old version again if nothing else already did. It
+#   re-reads the marker before confirming/reverting/removing, so a
+#   watchdog that outlived its window never touches a newer update.
+#   Running the watchdog from the old code is the point: it is the last
+#   version known to work.
+# * One updater at a time across processes: an flock() held on an open
+#   fd for the whole update (no mtime stealing); the fd is O_CLOEXEC,
+#   so the re-exec drops it exactly as the new image starts.
+# ---------------------------------------------------------------------------
+
+UPDATE_REPOSITORY = "elias001011/sepia-reader"
+_UPDATE_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+_MAX_SCRIPT_BYTES = 5 * 1024 * 1024
+_MAX_WEB_BYTES = 256 * 1024 * 1024
+_MAX_SUMS_BYTES = 1024 * 1024
+_WATCHDOG_TIMEOUT = 90.0
+_WATCHDOG_POLL = 1.0
+# How long a pending-update marker / update lock counts as "an update is
+# still settling" (watchdog window plus slack). Older than this, the
+# watchdog is presumed dead and a new update may proceed.
+_UPDATE_PENDING_WINDOW = 300.0
+_MAX_WEB_MEMBERS = 10000
+_DOWNLOAD_DEADLINE = 600.0
+# /healthz answers a few hundred bytes; the watchdog never reads more
+# than this from whatever happens to be listening on the port.
+_MAX_HEALTH_BYTES = 64 * 1024
+# The flock fd of a successful update, kept open until the re-exec
+# (see perform_server_update). None when no update is restarting.
+_HELD_UPDATE_FILE_LOCK = None
+
+
+def _script_path():
+    # realpath: replacing a symlink would orphan the real file the
+    # supervisor actually runs.
+    return os.path.realpath(os.path.abspath(__file__))
+
+
+def _update_marker_path(script):
+    return script + ".update.json"
+
+
+def _version_tuple(version):
+    if not isinstance(version, str) or not _UPDATE_VERSION_RE.fullmatch(version):
+        raise CliError("invalid version", 400)
+    return tuple(int(part) for part in version.split("."))
+
+
+class _UpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only within the official download hosts.
+
+    Validating only the final URL is too late: the request to a hostile
+    intermediate host has already happened by then. Every hop must stay
+    HTTPS on an allowed host.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or target.hostname not in _UPDATE_HOSTS:
+            raise CliError("refused redirect to unexpected host", 502)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_bytes(url, max_bytes, timeout=60, deadline=_DOWNLOAD_DEADLINE,
+                 opener=None, now=time.monotonic):
+    """Download from GitHub only, with size and total-time caps.
+
+    The socket timeout alone does not bound a slow-drip response, so the
+    whole download also has a deadline.
+    """
+    initial = urllib.parse.urlsplit(url)
+    if initial.scheme != "https" or initial.hostname not in _UPDATE_HOSTS:
+        raise CliError("refused download from unexpected host", 502)
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "SepiaServer/" + VERSION,
+            "Accept": "application/octet-stream",
+        },
+    )
+    open_url = opener or urllib.request.build_opener(
+        _UpdateRedirectHandler()
+    ).open
+    started = now()
+    try:
+        with open_url(request, timeout=timeout) as response:
+            final = urllib.parse.urlsplit(response.geturl())
+            if final.scheme != "https" or final.hostname not in _UPDATE_HOSTS:
+                raise CliError("refused download from unexpected host", 502)
+            chunks = []
+            total = 0
+            while True:
+                if now() - started > deadline:
+                    raise CliError("download took too long", 502)
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise CliError(
+                        "downloaded file is larger than expected", 502
+                    )
+                chunks.append(chunk)
+            data = b"".join(chunks)
+    except CliError:
+        raise
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise CliError(f"download failed: {error}", 502) from error
+    return data
+
+
+def _release_asset_url(version, name):
+    return (
+        f"https://github.com/{UPDATE_REPOSITORY}/releases/download/"
+        f"v{version}/{name}"
+    )
+
+
+def _latest_release_version(fetch):
+    data = fetch(
+        f"https://api.github.com/repos/{UPDATE_REPOSITORY}/releases/latest",
+        _MAX_SUMS_BYTES,
+    )
+    try:
+        tag = json.loads(data.decode("utf-8"))["tag_name"]
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError) as error:
+        raise CliError("could not read the latest release", 502) from error
+    version = tag[1:] if isinstance(tag, str) and tag.startswith("v") else tag
+    _version_tuple(version)
+    return version
+
+
+def _parse_sha256sums(text):
+    sums = {}
+    for line in text.splitlines():
+        match = re.match(r"^([0-9a-fA-F]{64})\s+\*?(\S+)$", line.strip())
+        if match:
+            if match.group(2) in sums:
+                # Two checksums for one asset is ambiguous; never guess
+                # which one the release meant.
+                raise CliError(
+                    f"duplicate checksum for {match.group(2)}", 502
+                )
+            sums[match.group(2)] = match.group(1).lower()
+    return sums
+
+
+def _verified_asset(version, name, sums, fetch, max_bytes):
+    expected = sums.get(name)
+    if expected is None:
+        raise CliError(f"release has no checksum for {name}", 502)
+    data = fetch(_release_asset_url(version, name), max_bytes)
+    digest = hashlib.sha256(data).hexdigest()
+    if not hmac.compare_digest(digest, expected):
+        raise CliError(f"checksum mismatch for {name}; nothing was changed", 502)
+    return data
+
+
+def _probe_writable(directory):
+    probe = os.path.join(directory, f".sepia-update-probe-{os.getpid()}")
+    try:
+        with open(probe, "wb") as handle:
+            handle.write(b"ok")
+        os.unlink(probe)
+    except OSError as error:
+        raise CliError(
+            f"server directory is not writable ({directory}); "
+            "update manually or fix its permissions",
+            503,
+        ) from error
+
+
+def _extract_web_bundle(data, staging):
+    """Extract the web tarball into ``staging``, refusing anything odd.
+
+    Members are written by hand instead of extractall: absolute paths,
+    ``..`` traversal, links and device files are all rejected, and the
+    total extracted size is capped, so a hostile or corrupted bundle
+    cannot write outside the staging directory.
+    """
+    if os.path.lexists(staging):
+        if os.path.islink(staging) or not os.path.isdir(staging):
+            raise CliError(
+                f"update staging path {staging} is not a directory; "
+                "remove it manually and try again",
+                503,
+            )
+        shutil.rmtree(staging)
+    os.makedirs(staging)
+    total = 0
+    members = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
+            for member in bundle:
+                members += 1
+                if members > _MAX_WEB_MEMBERS:
+                    raise CliError("web bundle has too many files", 502)
+                name = posixpath.normpath(member.name)
+                if (
+                    name.startswith("/")
+                    or name == ".."
+                    or name.startswith("../")
+                    or member.issym()
+                    or member.islnk()
+                    or member.isdev()
+                ):
+                    raise CliError("web bundle contains an unsafe path", 502)
+                target = os.path.join(staging, *name.split("/"))
+                if member.isdir():
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                if not member.isfile():
+                    raise CliError("web bundle contains an unsafe entry", 502)
+                total += member.size
+                if total > _MAX_WEB_BYTES:
+                    raise CliError("web bundle is larger than expected", 502)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                source = bundle.extractfile(member)
+                if source is None:
+                    raise CliError("web bundle is unreadable", 502)
+                with open(target, "wb") as handle:
+                    shutil.copyfileobj(source, handle)
+    except CliError:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    except (tarfile.TarError, OSError, EOFError) as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise CliError(f"web bundle could not be extracted: {error}", 502) from error
+    if not os.path.isfile(os.path.join(staging, "index.html")):
+        shutil.rmtree(staging, ignore_errors=True)
+        raise CliError("web bundle has no index.html", 502)
+
+
+def _atomic_replace_file(path, data):
+    tmp = f"{path}.{os.getpid()}.update-tmp"
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            shutil.copymode(path, tmp)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _restore_file(backup, path):
+    with open(backup, "rb") as handle:
+        _atomic_replace_file(path, handle.read())
+
+
+def _spawn_update_watchdog(backup_script, marker_path):
+    subprocess.Popen(
+        [sys.executable, backup_script, "--update-watchdog", marker_path],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def _schedule_restart(script):
+    def restart():
+        # Give the HTTP response a moment to reach the app first.
+        time.sleep(0.5)
+        os.execv(sys.executable, [sys.executable, script, *sys.argv[1:]])
+
+    threading.Thread(target=restart, daemon=True).start()
+
+
+def _pid_start_time(pid):
+    """Process start time from /proc (Linux), or None when unavailable.
+
+    Recorded in the update marker so the watchdog can tell the server it
+    must stop from an unrelated process that reused the PID.
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            stat = handle.read()
+        # Field 22 overall; comm (field 2) may contain spaces/parens, so
+        # split after the last closing paren: start_time is then index 19.
+        return int(stat.rsplit(b")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _acquire_update_file_lock(script):
+    """Cross-process update lock next to the script, via flock().
+
+    The threading lock only covers this process; two server processes
+    sharing a directory must not update over each other. The lock is an
+    flock() on an fd kept open for the whole update: a concurrent
+    updater gets 409, and there is no mtime-based stealing window — a
+    slow download can no longer look "stale" and have its lock taken
+    mid-swap. The kernel releases flock when the owner dies, so a lock
+    file left behind by a crashed updater blocks nobody; the file
+    itself is therefore never unlinked (unlinking a flock file lets a
+    third process create a fresh inode and lock that instead, so two
+    updaters could both believe they hold the lock).
+
+    The fd is O_CLOEXEC, which is the re-exec story: the successful
+    updater keeps the fd open until exec, exec closes it and drops the
+    flock exactly as the new image starts, so the new process is never
+    locked out by its previous self — the pending marker, checked
+    under the next update's flock, is what refuses updates during the
+    watchdog window. The watchdog is spawned with close_fds=True (and
+    CLOEXEC would cover it anyway), so it never inherits the lock.
+
+    Without fcntl (Windows, best-effort) this falls back to the old
+    O_EXCL file with mtime reclaim; there the marker window and the
+    reclaim window coincide, so a successor is refused either way.
+    Returns (path, fd, identity) for _release_update_file_lock; fd is
+    None only on the fallback path.
+    """
+    lock_path = script + ".update.lock"
+    if fcntl is None:
+        for _ in range(2):
+            try:
+                fd = os.open(
+                    lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                )
+            except FileExistsError:
+                try:
+                    age = time.time() - os.lstat(lock_path).st_mtime
+                except OSError:
+                    continue
+                if age < _UPDATE_PENDING_WINDOW:
+                    raise CliError("an update is already in progress", 409)
+                try:
+                    os.unlink(lock_path)
+                except OSError:
+                    raise CliError("an update is already in progress", 409)
+                continue
+            except OSError as error:
+                raise CliError(
+                    f"update lock unavailable: {error}", 503
+                ) from error
+            try:
+                os.write(fd, str(os.getpid()).encode())
+                stat = os.fstat(fd)
+            finally:
+                os.close(fd)
+            return lock_path, None, (stat.st_dev, stat.st_ino)
+        raise CliError("an update is already in progress", 409)
+    try:
+        fd = os.open(
+            lock_path,
+            os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0),
+            0o644,
+        )
+    except OSError as error:
+        raise CliError(f"update lock unavailable: {error}", 503) from error
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        os.close(fd)
+        if error.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            raise CliError("an update is already in progress", 409) from error
+        raise CliError(f"update lock unavailable: {error}", 503) from error
+    try:
+        # Owner pid for whoever inspects the file; not load-bearing.
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+    except OSError:
+        pass
+    return lock_path, fd, None
+
+
+def _release_update_file_lock(lock):
+    if not lock:
+        return
+    lock_path, fd, identity = lock
+    if fd is not None:
+        # Closing drops the flock. The file stays: see acquire.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return
+    try:
+        stat = os.lstat(lock_path)
+        # Fallback path only: remove the lock we created, never a
+        # successor's.
+        if (stat.st_dev, stat.st_ino) == identity:
+            os.unlink(lock_path)
+    except OSError:
+        pass
+
+
+def _release_held_update_lock():
+    """Drop a successful update's flock without exec'ing.
+
+    Production never calls this — exec closing the CLOEXEC fd is the
+    release. It exists so tests (whose restart seam does not exec) and
+    embedders can simulate that moment instead of leaking the lock.
+    """
+    global _HELD_UPDATE_FILE_LOCK
+    _release_update_file_lock(_HELD_UPDATE_FILE_LOCK)
+    _HELD_UPDATE_FILE_LOCK = None
+
+
+def _refuse_if_update_pending(script):
+    """Refuse while a previous update is still in its watchdog window.
+
+    The new process starts with fresh locks, so without this a second
+    update could swap files under the watchdog that is still deciding
+    whether the first one is healthy.
+    """
+    marker_path = _update_marker_path(script)
+    if not os.path.exists(marker_path):
+        return
+    try:
+        with open(marker_path, "r", encoding="utf-8") as handle:
+            started = json.load(handle).get("started_at")
+        age = (
+            datetime.now(timezone.utc)
+            - datetime.fromisoformat(started)
+        ).total_seconds()
+    except (OSError, ValueError, TypeError, AttributeError):
+        age = None
+    if age is None or age < _UPDATE_PENDING_WINDOW:
+        raise CliError(
+            "a previous update is still being confirmed; try again shortly",
+            409,
+        )
+    _remove_quietly(marker_path)
+
+
+def _cleanup_old_backups(script, web, keep_backup, keep_web_backup):
+    """Keep only the newest backup; older ones just accumulate.
+
+    Best-effort: a cleanup failure must not fail an update that already
+    swapped successfully. Paths are compared absolute (realpath): with
+    a relative SEPIA_WEB_DIR like ``web``, the fresh backup is
+    ``web.bak-<v>`` while listing ``.`` yields ``./web.bak-<v>``, and a
+    string comparison would delete the backup just created.
+    """
+
+    def sweep(target, keep):
+        if not target or not keep:
+            return
+        directory = os.path.dirname(os.path.abspath(target))
+        prefix = os.path.basename(os.path.normpath(target)) + ".bak-"
+        keep_real = os.path.realpath(keep)
+        try:
+            entries = os.listdir(directory)
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.startswith(prefix):
+                continue
+            path = os.path.join(directory, entry)
+            if os.path.realpath(path) == keep_real:
+                continue  # never the backup this update just made
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+    sweep(script, keep_backup)
+    sweep(web, keep_web_backup)
+
+
+
+def perform_server_update(
+    target_version=None,
+    fetch=None,
+    restart=None,
+    spawn_watchdog=None,
+    script_path=None,
+    web_dir=None,
+    current_version=None,
+):
+    """Download, verify, swap and restart. Raises CliError on refusal.
+
+    ``fetch``/``restart``/``spawn_watchdog`` are seams for tests; in
+    production the download is GitHub-only, the restart is an exec of the
+    new script with the same argv/environment, and the watchdog is a
+    detached copy of the old script.
+    """
+    global _HELD_UPDATE_FILE_LOCK
+    fetch = fetch or _fetch_bytes
+    restart = restart or _schedule_restart
+    spawn_watchdog = spawn_watchdog or _spawn_update_watchdog
+    # Absolute from here on: a relative SEPIA_WEB_DIR must not make the
+    # backup cleanup (or the watchdog, whose cwd may differ) compare
+    # or resolve paths against the wrong directory.
+    script = os.path.abspath(script_path or _script_path())
+    web = os.path.abspath(web_dir or WEB_DIR)
+    current = current_version or VERSION
+    if not _UPDATE_LOCK.acquire(blocking=False):
+        raise CliError("an update is already in progress", 409)
+    restarting = False
+    file_lock = None
+    try:
+        file_lock = _acquire_update_file_lock(script)
+        _refuse_if_update_pending(script)
+        target = target_version or _latest_release_version(fetch)
+        if _version_tuple(target) <= _version_tuple(current):
+            raise CliError(
+                f"version {target} is not newer than the running {current}",
+                409,
+            )
+        serves_web = os.path.isfile(os.path.join(web, "index.html"))
+        _probe_writable(os.path.dirname(script) or ".")
+        if serves_web:
+            _probe_writable(os.path.dirname(web) or ".")
+
+        sums = _parse_sha256sums(
+            _verified_sums(target, fetch)
+        )
+        script_name = f"sepia-{target}-server.py"
+        script_data = _verified_asset(
+            target, script_name, sums, fetch, _MAX_SCRIPT_BYTES
+        )
+        try:
+            source = script_data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise CliError("downloaded server script is not UTF-8", 502) from error
+        if not re.search(
+            rf'^VERSION = "{re.escape(target)}"$', source, re.MULTILINE
+        ):
+            raise CliError(
+                "downloaded script does not declare the expected version", 502
+            )
+        try:
+            compile(source, script_name, "exec")
+        except SyntaxError as error:
+            raise CliError(f"downloaded script does not compile: {error}", 502) from error
+
+        staging = None
+        if serves_web:
+            web_data = _verified_asset(
+                target, f"sepia-{target}-web.tar.gz", sums, fetch, _MAX_WEB_BYTES
+            )
+            staging = f"{web}.new-{target}"
+            _extract_web_bundle(web_data, staging)
+
+        backup = f"{script}.bak-{current}"
+        web_backup = f"{web}.bak-{current}" if serves_web else None
+        marker_path = _update_marker_path(script)
+        swapped_web = False
+        swapped_script = False
+        try:
+            for path in (backup, web_backup):
+                if path and os.path.islink(path):
+                    raise CliError(
+                        f"update backup path {path} is a symlink; "
+                        "remove it manually and try again",
+                        503,
+                    )
+            if web_backup and os.path.lexists(web_backup) and not os.path.isdir(web_backup):
+                raise CliError(
+                    f"update backup path {web_backup} is not a directory; "
+                    "remove it manually and try again",
+                    503,
+                )
+            shutil.copy2(script, backup)
+            marker = {
+                "format": 1,
+                "from": current,
+                "to": target,
+                "pid": os.getpid(),
+                "pid_start_time": _pid_start_time(os.getpid()),
+                "host": HOST,
+                "port": PORT,
+                "script": script,
+                "backup": backup,
+                "web_dir": web if serves_web else None,
+                "web_backup": web_backup,
+                "argv": sys.argv[1:],
+                "cwd": os.getcwd(),
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            }
+            _atomic_replace_file(
+                marker_path, json.dumps(marker).encode("utf-8")
+            )
+            if serves_web:
+                if os.path.isdir(web_backup):
+                    shutil.rmtree(web_backup)
+                os.rename(web, web_backup)
+                try:
+                    os.rename(staging, web)
+                except OSError:
+                    os.rename(web_backup, web)
+                    raise
+                swapped_web = True
+            _atomic_replace_file(script, script_data)
+            swapped_script = True
+            _cleanup_old_backups(script, web if serves_web else None,
+                                   backup, web_backup)
+            spawn_watchdog(backup, marker_path)
+        except BaseException:
+            # Anything failing before the restart leaves the old version
+            # exactly as it was: restore whatever was already swapped.
+            if swapped_script:
+                _restore_file(backup, script)
+            if swapped_web and os.path.isdir(web_backup):
+                shutil.rmtree(web, ignore_errors=True)
+                os.rename(web_backup, web)
+            if staging and os.path.isdir(staging):
+                shutil.rmtree(staging, ignore_errors=True)
+            try:
+                os.unlink(marker_path)
+            except FileNotFoundError:
+                pass
+            raise
+        restart(script)
+        restarting = True
+        return {
+            "ok": True,
+            "from": current,
+            "to": target,
+            "restarting": True,
+            "web_updated": serves_web,
+        }
+    finally:
+        if restarting:
+            # Success: keep the flock fd open until the re-exec. It is
+            # O_CLOEXEC, so exec closes it and drops the flock exactly
+            # as the new image starts — the new process is not locked
+            # out, the watchdog never inherited it (close_fds), and no
+            # other process can sneak an update into the gap before
+            # the exec. During the watchdog window after the exec, the
+            # pending marker (checked under the next update's flock)
+            # refuses a second update. If the exec itself fails, the
+            # lock staying held is fail-closed and the watchdog still
+            # rolls back; _release_held_update_lock is the manual exit.
+            _release_held_update_lock()
+            _HELD_UPDATE_FILE_LOCK = file_lock
+            # Same reasoning for the thread lock: held until exec, the
+            # new process starts with a fresh one.
+        else:
+            _release_update_file_lock(file_lock)
+            _UPDATE_LOCK.release()
+
+
+def _verified_sums(version, fetch):
+    data = fetch(_release_asset_url(version, "SHA256SUMS.txt"), _MAX_SUMS_BYTES)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise CliError("release checksums are unreadable", 502) from error
+
+
+def _probe_host(host):
+    """The address the watchdog should actually dial for a bind host.
+
+    A wildcard bind (0.0.0.0 / ::) is probed via its loopback; a
+    specific SEPIA_HOST (a LAN address, ::1, a hostname) is probed
+    as-is, because nothing may be listening on loopback at all — the
+    old always-127.0.0.1 probe would roll back a healthy update bound
+    to a specific interface. Old markers without a host keep the
+    historical loopback probe.
+    """
+    if host in (None, "", "0.0.0.0"):
+        return "127.0.0.1"
+    if host == "::":
+        return "::1"
+    return host
+
+
+def _watchdog_health(port, host=None):
+    probe = _probe_host(host)
+    authority = f"[{probe}]" if ":" in probe and not probe.startswith("[") else probe
+    try:
+        with urllib.request.urlopen(
+            f"http://{authority}:{port}/healthz", timeout=3
+        ) as response:
+            # Capped read: whatever listens on the port during a broken
+            # update does not get to stream unbounded bytes at us.
+            body = response.read(_MAX_HEALTH_BYTES + 1)
+        if len(body) > _MAX_HEALTH_BYTES:
+            return None
+        payload = json.loads(body.decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except Exception:
+        return None
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _valid_update_marker(marker, marker_path):
+    """The marker drives file restores and a kill; trust nothing in it
+    that does not point where a real update would have put it."""
+    if not isinstance(marker, dict):
+        return False
+    script = marker.get("script")
+    backup = marker.get("backup")
+    if not isinstance(script, str) or not isinstance(backup, str):
+        return False
+    script = os.path.realpath(script)
+    if os.path.realpath(marker_path) != _update_marker_path(script):
+        return False
+    try:
+        _version_tuple(marker.get("from"))
+        _version_tuple(marker.get("to"))
+    except CliError:
+        return False
+    if os.path.realpath(backup) != f"{script}.bak-{marker['from']}":
+        return False
+    port = marker.get("port")
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        return False
+    host = marker.get("host")
+    if host is not None and (
+        not isinstance(host, str)
+        or len(host) > 255
+        or not re.fullmatch(r"[A-Za-z0-9._:%-]+", host)
+    ):
+        # The host goes into the probe URL; nothing URL-shaped may
+        # ride in through a tampered marker.
+        return False
+    argv = marker.get("argv", [])
+    if not isinstance(argv, list) or not all(
+        isinstance(arg, str) for arg in argv
+    ):
+        return False
+    web_dir, web_backup = marker.get("web_dir"), marker.get("web_backup")
+    if (web_dir is None) != (web_backup is None):
+        return False
+    if web_dir is not None:
+        if not isinstance(web_dir, str) or not isinstance(web_backup, str):
+            return False
+        expected = f"{os.path.normpath(web_dir)}.bak-{marker['from']}"
+        if os.path.normpath(web_backup) != expected:
+            return False
+    return True
+
+
+def _pid_is_expected_server(pid, marker):
+    """Confirm the PID is the server the marker describes before killing.
+
+    PIDs get reused; a supervisor restart also means the marker PID is
+    simply gone. When identity cannot be confirmed, the safe answer is
+    not to kill.
+    """
+    recorded = marker.get("pid_start_time")
+    if recorded is not None:
+        current = _pid_start_time(pid)
+        return current is not None and current == recorded
+    # Marker from before start times were recorded: fall back to the
+    # command line naming the script (Linux /proc only).
+    return _pid_cmdline_names_script(pid, marker["script"])
+
+
+def _pid_cmdline_names_script(pid, script):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            args = handle.read().split(b"\0")
+    except OSError:
+        return False
+    target = os.path.realpath(script).encode()
+    return any(
+        os.path.realpath(arg.decode("utf-8", "replace")).encode() == target
+        for arg in args
+        if arg
+    )
+
+
+def _pid_start_epoch(pid):
+    """Wall-clock start time of a process (Linux /proc), or None."""
+    ticks = _pid_start_time(pid)
+    if ticks is None:
+        return None
+    try:
+        with open("/proc/stat", "rb") as handle:
+            for line in handle:
+                if line.startswith(b"btime "):
+                    boot = int(line.split()[1])
+                    break
+            else:
+                return None
+        return boot + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _pid_is_restarted_server(pid, marker):
+    """Confirm a *new* PID is this update's broken server, restarted.
+
+    When the broken build crashes, a supervisor (systemd
+    Restart=on-failure) brings it back under a fresh PID the marker
+    does not name, and that process keeps serving the broken version
+    from memory after the files are restored. It may be stopped only
+    with identity confirmed — all of: it is the process listening on
+    the marker port (checked by the caller), its command line names
+    the marker script, and it started at/after the update began (the
+    original process, and any unrelated older server, started
+    before). Anything less is not killed.
+    """
+    if not _pid_cmdline_names_script(pid, marker["script"]):
+        return False
+    started_at = marker.get("started_at")
+    if not isinstance(started_at, str):
+        return False
+    try:
+        update_start = datetime.fromisoformat(
+            started_at.replace("Z", "+00:00")
+        ).timestamp()
+    except (TypeError, ValueError):
+        return False
+    process_start = _pid_start_epoch(pid)
+    # Small slack for tick/boot-time rounding; a supervisor restart
+    # happens seconds after the marker is written, never before it.
+    return process_start is not None and process_start >= update_start - 2
+
+
+def _listener_pids(port):
+    """(pids, occupied): who listens on ``port`` (Linux /proc).
+
+    ``occupied`` is True when a listening socket exists even if its
+    owner cannot be identified (another user's process, no /proc) —
+    the caller must then neither kill nor spawn into the port.
+    """
+    inodes = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, "r", encoding="ascii") as handle:
+                lines = handle.readlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if len(fields) < 10 or fields[3] != "0A":  # LISTEN
+                continue
+            try:
+                if int(fields[1].rsplit(":", 1)[1], 16) == port:
+                    inodes.add(fields[9])
+            except (ValueError, IndexError):
+                continue
+    if not inodes:
+        return [], False
+    targets = {f"socket:[{inode}]" for inode in inodes}
+    pids = []
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return [], True
+    for entry in proc_entries:
+        if not entry.isdigit():
+            continue
+        fd_dir = f"/proc/{entry}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(os.path.join(fd_dir, fd)) in targets:
+                    pids.append(int(entry))
+                    break
+            except OSError:
+                continue
+    return sorted(pids), True
+
+
+
+
+def _marker_unchanged(marker_path, original_bytes):
+    """True while the marker on disk is still the one being watched.
+
+    A watchdog can outlive its window (hung, suspended machine): the
+    marker goes stale, a new update replaces it, and the old watchdog
+    must then touch nothing — confirming would delete the new
+    update's marker, rolling back would restore the old backup over
+    the new update. Byte equality is the identity: any rewrite,
+    removal or replacement means another update owns the marker now.
+    """
+    try:
+        with open(marker_path, "rb") as handle:
+            return handle.read() == original_bytes
+    except OSError:
+        return False
+
+
+def run_update_watchdog(
+    marker_path,
+    timeout=_WATCHDOG_TIMEOUT,
+    poll=_WATCHDOG_POLL,
+    fetch_health=None,
+    kill=None,
+    spawn_server=None,
+    find_listener=None,
+    sleep=time.sleep,
+    now=time.monotonic,
+):
+    """Confirm the new version, or roll back to the backup. See header.
+
+    Runs as a detached copy of the old script. Only a healthy /healthz
+    reporting the target version confirms the update; anything else —
+    crash, hang, a supervisor restart-looping the broken build — ends in
+    a rollback once the timeout passes. The marker is re-read before
+    confirming, reverting or removing anything: if it is no longer the
+    marker this watchdog was spawned for, another update owns it and
+    this watchdog exits without touching files, processes or marker
+    ("superseded").
+
+    Rollback with a supervisor: the broken process may have been
+    restarted under a new PID (the marker PID is gone) and keep
+    serving the broken version from memory after the files are
+    restored. That listener is stopped only when its identity is
+    confirmed (see _pid_is_restarted_server) — never on a guess. If
+    the port stays occupied by a process that cannot be confirmed,
+    the watchdog neither kills it nor spawns a second server into the
+    port nor deletes the marker and gives up: it leaves the marker in
+    place ("rollback-incomplete"), so /healthz keeps reporting
+    update_pending and new updates stay refused for the pending
+    window, while the restored files mean the next supervisor/operator
+    restart of that process comes up on the old version.
+    """
+    fetch_health = fetch_health or _watchdog_health
+    kill = kill or os.kill
+    find_listener = find_listener or _listener_pids
+    try:
+        with open(marker_path, "rb") as handle:
+            marker_bytes = handle.read()
+        marker = json.loads(marker_bytes.decode("utf-8"))
+    except (OSError, ValueError):
+        return "no-marker"
+    if not _valid_update_marker(marker, marker_path):
+        return "invalid-marker"
+    host = marker.get("host")
+
+    def unchanged():
+        return _marker_unchanged(marker_path, marker_bytes)
+
+    deadline = now() + timeout
+    while now() < deadline:
+        if not unchanged():
+            return "superseded"
+        health = fetch_health(marker["port"], host)
+        if health and health.get("ok") and health.get("version") == marker["to"]:
+            if not unchanged():
+                return "superseded"
+            _remove_quietly(marker_path)
+            return "confirmed"
+        sleep(poll)
+
+    if not unchanged():
+        return "superseded"
+    # Roll back: restore files first, then stop the broken process, then
+    # make sure something is serving the old version again.
+    try:
+        _restore_file(marker["backup"], marker["script"])
+    except OSError:
+        pass
+    web_dir, web_backup = marker.get("web_dir"), marker.get("web_backup")
+    if (
+        web_dir
+        and web_backup
+        and os.path.isdir(web_backup)
+        and not os.path.islink(web_backup)
+    ):
+        if os.path.islink(web_dir) or os.path.isfile(web_dir):
+            _remove_quietly(web_dir)
+        else:
+            shutil.rmtree(web_dir, ignore_errors=True)
+        os.rename(web_backup, web_dir)
+
+    def stop(pid, confirm):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            # Re-confirm before each signal: the process may have died
+            # and its PID been reused since the last check.
+            if not confirm(pid):
+                return
+            try:
+                kill(pid, sig)
+            except OSError:
+                return
+            for _ in range(50):
+                if not _pid_alive(pid):
+                    return
+                sleep(0.1)
+            if not _pid_alive(pid):
+                return
+
+    pid = marker.get("pid")
+    if (
+        isinstance(pid, int)
+        and pid != os.getpid()
+        and _pid_alive(pid)
+        and _pid_is_expected_server(pid, marker)
+    ):
+        stop(pid, lambda p: _pid_is_expected_server(p, marker))
+
+    def probe_restored():
+        # A supervisor (systemd Restart=on-failure) may already have
+        # brought the restored old version up; only spawn our own copy
+        # if the port stays dead, so two servers never fight over it.
+        for _ in range(20):
+            health = fetch_health(marker["port"], host)
+            if health and health.get("ok") and health.get("version") == marker["from"]:
+                return True
+            sleep(0.5)
+        return False
+
+    def finish_rolled_back():
+        if not unchanged():
+            return "superseded"
+        _remove_quietly(marker_path)
+        return "rolled-back"
+
+    if probe_restored():
+        return finish_rolled_back()
+    if not unchanged():
+        return "superseded"
+    # The old version is not answering. Either the port is dead (spawn
+    # our own copy) or something still holds it — typically the broken
+    # build restarted by a supervisor under a new PID.
+    listener_pids, occupied = find_listener(marker["port"])
+    listener_pids = [p for p in listener_pids if p != os.getpid()]
+    if occupied:
+        if listener_pids and all(
+            _pid_is_restarted_server(p, marker) for p in listener_pids
+        ):
+            for listener in listener_pids:
+                stop(listener, lambda p: _pid_is_restarted_server(p, marker))
+            if probe_restored():
+                return finish_rolled_back()
+            if not unchanged():
+                return "superseded"
+            listener_pids, occupied = find_listener(marker["port"])
+            listener_pids = [p for p in listener_pids if p != os.getpid()]
+            if occupied:
+                # Still held (kill failed or it respawned broken):
+                # leave the marker for the next restart to resolve.
+                return "rollback-incomplete"
+        else:
+            # Occupied by a process we cannot confirm is ours. Never
+            # kill on a guess, never spawn into the port, never delete
+            # the marker and pretend the rollback finished.
+            return "rollback-incomplete"
+    if not unchanged():
+        return "superseded"
+    if spawn_server is not None:
+        spawn_server(marker)
+    else:
+        subprocess.Popen(
+            [sys.executable, marker["script"], *marker.get("argv", [])],
+            cwd=marker.get("cwd") or None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    return finish_rolled_back()
+
+def _remove_quietly(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 class Server(ThreadingHTTPServer):
@@ -565,13 +1767,31 @@ class Server(ThreadingHTTPServer):
     allow_reuse_port = False
 
 
+class ServerV6(Server):
+    # SEPIA_HOST=::1 (or ::) needs an IPv6 socket; the default AF_INET
+    # server cannot bind those at all.
+    address_family = socket.AF_INET6
+
+
+def _server_class(host):
+    return ServerV6 if ":" in host else Server
+
+
+
+def _is_loopback(address):
+    ip = ipaddress.ip_address(address)
+    # A dual-stack :: bind reports IPv4 loopback as ::ffff:127.0.0.1.
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return (mapped or ip).is_loopback
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SepiaServer/" + VERSION
 
     def _authorized(self, admin=False):
         supplied = self.headers.get("Authorization", "")
         valid_token = bool(TOKEN) and hmac.compare_digest(supplied.encode("utf-8"), ("Bearer " + TOKEN).encode("utf-8"))
-        loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
+        loopback = _is_loopback(self.client_address[0])
         if TOKEN and not valid_token:
             self._send_json(401, {"error": "authentication required"})
             return False
@@ -594,6 +1814,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urllib.parse.urlsplit(self.path).path
+        if route == "/api/server-update":
+            self._server_update()
+            return
         if route == "/api/tts/speech":
             self._tts_speech()
             return
@@ -708,7 +1931,7 @@ class Handler(BaseHTTPRequestHandler):
     def _tts_speech(self):
         if not self._authorized():
             return
-        if not TOKEN and not ipaddress.ip_address(self.client_address[0]).is_loopback:
+        if not TOKEN and not _is_loopback(self.client_address[0]):
             self._send_json(403, {"error": "set SEPIA_TOKEN before exposing speech to the network"})
             return
         if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
@@ -777,8 +2000,58 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self._send_json(503, {"error": "model management unavailable"})
 
+    def _authorized_update(self):
+        # Replacing the running code is the most privileged operation
+        # this server has, and loopback proves nothing behind a local
+        # reverse proxy (every remote caller arrives as 127.0.0.1), so a
+        # valid SEPIA_TOKEN is required always — even from localhost.
+        # With no token configured, remote update is simply off.
+        if not TOKEN:
+            self._send_json(403, {"error": "remote update requires SEPIA_TOKEN to be configured on the server"})
+            return False
+        supplied = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(
+            supplied.encode("utf-8"), ("Bearer " + TOKEN).encode("utf-8")
+        ):
+            self._send_json(401, {"error": "authentication required"})
+            return False
+        return True
+
+    def _server_update(self):
+        # JSON only, and the body may name a version but never a URL or
+        # code (see perform_server_update).
+        if not self._authorized_update():
+            return
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+            self._send_json(415, {"error": "application/json required"})
+            return
+        try:
+            if int(self.headers.get("Content-Length", "0")) > 4096:
+                raise CliError("request too large", 413)
+            body = self._json_body() if int(self.headers.get("Content-Length", "0")) else {}
+            if not isinstance(body, dict) or any(k != "version" for k in body):
+                raise CliError("only an optional version may be sent")
+            result = perform_server_update(body.get("version"))
+            self._send_json(202, result)
+        except CliError as error:
+            self._send_json(error.status, {"error": str(error)})
+        except (ValueError, OSError) as error:
+            self._send_json(503, {"error": f"update unavailable: {error}"})
+
     def do_GET(self):
         route = urllib.parse.urlsplit(self.path).path
+        if route == "/api/server-update":
+            if not self._authorized(admin=True):
+                return
+            self._send_json(200, {
+                "version": VERSION,
+                "self_update": True,
+                "self_update_enabled": bool(TOKEN),
+                "update_pending": os.path.exists(
+                    _update_marker_path(_script_path())
+                ),
+            })
+            return
         if route == "/api/tts/manage":
             self._manage_tts()
             return
@@ -879,6 +2152,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--update-watchdog":
+        # Detached copy of the previous version confirming a self-update
+        # or rolling it back; never serves requests itself.
+        run_update_watchdog(sys.argv[2])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", choices=("on", "off"), help="enable/disable terminal access and exit")
     args = parser.parse_args()
@@ -889,7 +2167,7 @@ def main():
     legacy_timezone()  # Fail before serving if an explicitly configured IANA zone is invalid.
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(WEB_DIR, exist_ok=True)
-    server = Server((HOST, PORT), Handler)
+    server = _server_class(HOST)((HOST, PORT), Handler)
     server.timeout = 30
     print(f"Sepia server listening on :{PORT} (web={WEB_DIR}, data={DATA_DIR})")
 

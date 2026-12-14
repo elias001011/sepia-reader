@@ -41,6 +41,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   AiSummaryMode _mode = AiSummaryMode.off;
   String _localModelId = defaultLocalSummaryModelId;
   bool _consent = false;
+  bool _consentNeedsRenewal = false;
   bool _ready = false;
   bool _showKey = false;
   String? _error;
@@ -80,7 +81,10 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
           ? AiSummaryMode.off
           : config.mode;
       _localModelId = config.localModelId;
+      // Consent to an older text loads as not given: the switch starts
+      // off under the new text, and Gemini stays off until re-accepted.
       _consent = config.geminiConsent;
+      _consentNeedsRenewal = config.geminiConsentNeedsRenewal;
       _ready = true;
     });
     unawaited(widget.downloads.refreshInstalled());
@@ -104,7 +108,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
           mode: _mode,
           geminiApiKey: _keyController.text.trim(),
           geminiModel: model.isEmpty ? defaultGeminiSummaryModel : model,
-          geminiConsent: _consent,
+          geminiConsentVersion: _consent ? currentGeminiConsentVersion : 0,
           localModelId: _localModelId,
         ),
       );
@@ -128,6 +132,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     setState(() {
       _mode = AiSummaryMode.off;
       _consent = false;
+      _consentNeedsRenewal = false;
       _error = null;
     });
   }
@@ -332,6 +337,13 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                 _error = null;
               }),
             ),
+            if (_consentNeedsRenewal && !_consent) ...[
+              const SizedBox(height: 4),
+              Text(
+                context.l10n.aiGeminiConsentRenewal,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
           ],
           if (_error != null) ...[
             const SizedBox(height: 8),

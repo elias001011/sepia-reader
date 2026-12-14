@@ -19,6 +19,7 @@ import '../widgets/sheet_scaffold.dart';
 import '../widgets/speech_controls.dart';
 import 'voice_downloads_sheet.dart';
 import 'cli_access_switch.dart';
+import 'server_update_section.dart';
 import 'ai_settings_sheet.dart';
 import 'remote_speech_sheet.dart';
 
@@ -531,6 +532,12 @@ class _SettingsSheetState extends State<SettingsSheet> {
           CliAccessSwitch(
             serverUrl: _serverUrlController.text.trim(),
             token: _draft.syncToken,
+          ),
+          ServerUpdateSection(
+            serverUrl: _serverUrlController.text.trim(),
+            token: _draft.syncToken,
+            updates: widget.controller.updates,
+            enabled: _draft.syncEnabled,
           ),
 
           const Divider(height: 32),

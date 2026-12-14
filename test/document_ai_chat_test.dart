@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,6 +11,7 @@ import 'package:sepia_reader/models/syncable.dart';
 import 'package:sepia_reader/services/ai/ai_config.dart';
 import 'package:sepia_reader/services/ai/document_chat.dart';
 import 'package:sepia_reader/services/ai/gemini_summary_client.dart';
+import 'package:sepia_reader/services/ai/summary_generation_manager.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,7 +29,7 @@ LibraryDocument doc(String id, String title, String content) => LibraryDocument(
 const geminiConfig = AiSummaryConfig(
   mode: AiSummaryMode.gemini,
   geminiApiKey: 'chave-de-teste',
-  geminiConsent: true,
+  geminiConsentVersion: currentGeminiConsentVersion,
 );
 
 /// Fake Gemini: [answer] decides the reply from the prompt it received.
@@ -494,10 +496,18 @@ void main() {
       );
       expect(mergeDocumentAiChats(merged, tombstone).isDeleted, isTrue);
       expect(mergeDocumentAiChats(tombstone, merged).isDeleted, isTrue);
-      // Recreated after the deletion: the newer live chat wins.
+      // Recreated after the deletion: the newer live chat wins, with
+      // only what was written after the tombstone (11:00).
       final recreated = DocumentAiChat(
         documentId: 'doc-1',
-        messages: [message('z', 30)],
+        messages: [
+          AiChatMessage(
+            id: 'z',
+            role: AiChatRole.user,
+            text: 'msg z',
+            createdAt: DateTime.utc(2026, 12, 12, 12),
+          ),
+        ],
         contextAttachments: const [],
         createdAt: DateTime.utc(2026, 12, 12, 12),
         updatedAt: DateTime.utc(2026, 12, 12, 12),
@@ -631,6 +641,400 @@ void main() {
       );
       expect(plan.unavailableTitles, ['Livro A']);
       expect(plan.overBudgetTitles, isEmpty);
+    });
+  });
+
+  group('exclusão, tombstone e resumo desatualizado', () {
+    /// Fake Gemini whose reply waits for [release], so a test can
+    /// delete things while generation is genuinely in flight.
+    GeminiSummaryClient blockingGemini(
+      Completer<void> started,
+      Completer<void> release,
+      String Function(String prompt) answer,
+    ) {
+      return GeminiSummaryClient(
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final contents = body['contents'] as List;
+          final parts = (contents.first as Map)['parts'] as List;
+          final prompt = (parts.first as Map)['text'] as String;
+          if (!started.isCompleted) started.complete();
+          await release.future;
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'finishReason': 'STOP',
+                  'content': {
+                    'parts': [
+                      {'text': answer(prompt)},
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+    }
+
+    Future<void> waitSummaryIdle(AppController controller, String id) async {
+      for (var i = 0; i < 200; i++) {
+        if (!controller.summaryGeneration.isRunning(id)) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      fail('summary generation never finished');
+    }
+
+    test('merge filtra mensagens e anexos de antes do tombstone', () {
+      AiChatMessage message(String id, int hour, int minute) => AiChatMessage(
+        id: id,
+        role: AiChatRole.user,
+        text: 'msg $id',
+        createdAt: DateTime.utc(2026, 12, 12, hour, minute),
+      );
+      AiChatContextAttachment attachment(String id, int hour, int minute) =>
+          AiChatContextAttachment(
+            documentId: id,
+            title: id,
+            summaryText: 'resumo $id',
+            attachedAt: DateTime.utc(2026, 12, 12, hour, minute),
+          );
+      final deletedAt = DateTime.utc(2026, 12, 12, 11);
+      final tombstone = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: const [],
+        contextAttachments: const [],
+        createdAt: DateTime.utc(2026, 12, 12, 10),
+        updatedAt: deletedAt,
+        deletedAt: deletedAt,
+      );
+      // A live copy that outranks the tombstone but still carries the
+      // deleted conversation inside it, plus genuinely new writing.
+      final live = DocumentAiChat(
+        documentId: 'doc-1',
+        messages: [
+          message('antes', 10, 59),
+          message('na-hora', 11, 0),
+          message('depois', 11, 1),
+        ],
+        contextAttachments: [
+          attachment('velho', 11, 0),
+          attachment('novo', 11, 2),
+        ],
+        createdAt: DateTime.utc(2026, 12, 12, 10),
+        updatedAt: DateTime.utc(2026, 12, 12, 12),
+      );
+      for (final merged in [
+        mergeDocumentAiChats(tombstone, live),
+        mergeDocumentAiChats(live, tombstone),
+      ]) {
+        expect(merged.isDeleted, isFalse);
+        expect(merged.messages.map((m) => m.id), ['depois']);
+        expect(merged.contextAttachments.map((a) => a.documentId), ['novo']);
+      }
+    });
+
+    test('chat não responde do resumo principal desatualizado', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Grande',
+        content: 'x' * 120000,
+      );
+      await controller.saveDocumentSummary(
+        document: document,
+        text: 'RESUMO VELHO DE OUTRA VERSÃO',
+        locale: 'pt-BR',
+        provider: 'gemini',
+        model: 'modelo',
+      );
+      await controller.updateDocument(document.copyWith(content: 'y' * 120000));
+      final edited = controller.documentById(document.id)!;
+      expect(
+        controller.summaryForDocument(document.id)!.isStaleFor(edited),
+        isTrue,
+      );
+      final prompts = <String>[];
+      await controller.startAiChatQuestion(
+        document: edited,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Do que trata?',
+        client: fakeGemini((prompt) {
+          prompts.add(prompt);
+          return prompt.contains('extract only') ? 'Ana aparece.' : 'Ana.';
+        }),
+      );
+      await waitChatIdle(controller, document.id);
+      // Extraction from the current parts, never the stale summary.
+      expect(prompts.any((p) => p.contains('extract only')), isTrue);
+      expect(prompts.any((p) => p.contains('RESUMO VELHO')), isFalse);
+      expect(
+        controller.aiChatForDocument(document.id)?.messages.last.text,
+        'Ana.',
+      );
+      controller.dispose();
+    });
+
+    test('excluir o documento cancela o chat em andamento', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Livro',
+        content: 'Ana voltou.',
+      );
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final accepted = await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem voltou?',
+        client: blockingGemini(started, release, (_) => 'A Ana.'),
+      );
+      expect(accepted, isTrue);
+      await started.future;
+      // A second send while generating is refused, not queued.
+      expect(
+        await controller.startAiChatQuestion(
+          document: document,
+          config: geminiConfig,
+          localeTag: 'pt-BR',
+          question: 'Outra pergunta?',
+          client: fakeGemini((_) => 'x'),
+        ),
+        isFalse,
+      );
+      await controller.deleteDocument(document.id);
+      release.complete();
+      await waitChatIdle(controller, document.id);
+      expect(controller.documentById(document.id), isNull);
+      expect(controller.aiChatForDocument(document.id), isNull);
+      expect(
+        controller.aiChatGeneration.jobFor(document.id)?.state,
+        SummaryGenerationState.cancelled,
+      );
+      controller.dispose();
+    });
+
+    test('excluir pasta e multi-seleção cancelam os jobs', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final folder = await controller.createFolder(name: 'Pasta');
+      final inFolder = await controller.createDocument(
+        title: 'Na pasta',
+        content: 'Texto.',
+        folderId: folder.id,
+      );
+      final loose = await controller.createDocument(
+        title: 'Solto',
+        content: 'Texto.',
+      );
+      final startedChat = Completer<void>();
+      final releaseChat = Completer<void>();
+      await controller.startAiChatQuestion(
+        document: inFolder,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Do que trata?',
+        client: blockingGemini(startedChat, releaseChat, (_) => 'Resposta.'),
+      );
+      await startedChat.future;
+      await controller.deleteFolder(folder.id);
+      releaseChat.complete();
+      await waitChatIdle(controller, inFolder.id);
+      expect(controller.aiChatForDocument(inFolder.id), isNull);
+      expect(
+        controller.aiChatGeneration.jobFor(inFolder.id)?.state,
+        SummaryGenerationState.cancelled,
+      );
+
+      final startedSummary = Completer<void>();
+      final releaseSummary = Completer<void>();
+      controller.startSummaryGeneration(
+        document: loose,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: blockingGemini(
+          startedSummary,
+          releaseSummary,
+          (_) => 'Resumo.',
+        ),
+      );
+      await startedSummary.future;
+      await controller.deleteEntries(documentIds: {loose.id});
+      releaseSummary.complete();
+      await waitSummaryIdle(controller, loose.id);
+      expect(controller.summaryForDocument(loose.id), isNull);
+      expect(
+        controller.summaryGeneration.jobFor(loose.id)?.state,
+        SummaryGenerationState.cancelled,
+      );
+      controller.dispose();
+    });
+
+    test(
+      'excluir documento escolhido cancela o attach e não revive nada',
+      () async {
+        final controller = AppController(updateChecker: offlineUpdateChecker());
+        await controller.initialize();
+        final main = await controller.createDocument(
+          title: 'Livro 2',
+          content: 'Ela voltou anos depois.',
+        );
+        final chosen = await controller.createDocument(
+          title: 'Livro 1',
+          content: 'Ana nasceu em Lisboa.',
+        );
+        final started = Completer<void>();
+        final release = Completer<void>();
+        final attaching = controller.attachAiChatContext(
+          document: main,
+          config: geminiConfig,
+          localeTag: 'pt-BR',
+          chosen: [chosen],
+          client: blockingGemini(started, release, (_) => 'Resumo do 1.'),
+        );
+        await started.future;
+        await controller.deleteDocument(chosen.id);
+        release.complete();
+        await attaching;
+        await waitChatIdle(controller, main.id);
+        expect(controller.summaryForDocument(chosen.id), isNull);
+        expect(controller.aiChatForDocument(main.id), isNull);
+        expect(
+          controller.aiChatGeneration.jobFor(main.id)?.state,
+          SummaryGenerationState.cancelled,
+        );
+        controller.dispose();
+      },
+    );
+
+    test('apagar o chat durante o attach não revive a conversa', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final main = await controller.createDocument(
+        title: 'Livro 2',
+        content: 'Ela voltou anos depois.',
+      );
+      final chosen = await controller.createDocument(
+        title: 'Livro 1',
+        content: 'Ana nasceu em Lisboa.',
+      );
+      await controller.startAiChatQuestion(
+        document: main,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela?',
+        client: fakeGemini((_) => 'Não sei.'),
+      );
+      await waitChatIdle(controller, main.id);
+      expect(controller.aiChatForDocument(main.id), isNotNull);
+
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final attaching = controller.attachAiChatContext(
+        document: main,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        chosen: [chosen],
+        client: blockingGemini(started, release, (_) => 'Resumo do 1.'),
+      );
+      await started.future;
+      await controller.deleteDocumentAiChat(main.id);
+      release.complete();
+      await attaching;
+      await waitChatIdle(controller, main.id);
+      expect(controller.aiChatForDocument(main.id), isNull);
+      controller.dispose();
+    });
+
+    test(
+      'tombstone de resumo mais novo que a geração bloqueia o save',
+      () async {
+        final controller = AppController(updateChecker: offlineUpdateChecker());
+        await controller.initialize();
+        final document = await controller.createDocument(
+          title: 'Livro',
+          content: 'Texto.',
+        );
+        await controller.saveDocumentSummary(
+          document: document,
+          text: 'Resumo original.',
+          locale: 'pt-BR',
+          provider: 'gemini',
+          model: 'modelo',
+        );
+        final generationStartedAt = DateTime.now().toUtc().subtract(
+          const Duration(minutes: 1),
+        );
+        await controller.deleteDocumentSummary(document.id);
+        final saved = await controller.saveDocumentSummary(
+          document: document,
+          text: 'Resumo que chegou tarde.',
+          locale: 'pt-BR',
+          provider: 'gemini',
+          model: 'modelo',
+          generationStartedAt: generationStartedAt,
+        );
+        expect(saved, isFalse);
+        expect(controller.summaryForDocument(document.id), isNull);
+        // Regenerating after the deletion (start newer than the
+        // tombstone) legitimately replaces it.
+        final regenerated = await controller.saveDocumentSummary(
+          document: document,
+          text: 'Resumo novo.',
+          locale: 'pt-BR',
+          provider: 'gemini',
+          model: 'modelo',
+          generationStartedAt: DateTime.now().toUtc().add(
+            const Duration(minutes: 1),
+          ),
+        );
+        expect(regenerated, isTrue);
+        expect(
+          controller.summaryForDocument(document.id)?.text,
+          'Resumo novo.',
+        );
+        controller.dispose();
+      },
+    );
+
+    test('retry não duplica a pergunta no prompt', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final document = await controller.createDocument(
+        title: 'Livro',
+        content: 'Ana voltou anos depois.',
+      );
+      final prompts = <String>[];
+      final client = fakeGemini((prompt) {
+        prompts.add(prompt);
+        return 'Ela é a Ana.';
+      });
+      await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela, afinal?',
+        client: client,
+      );
+      await waitChatIdle(controller, document.id);
+      await controller.startAiChatQuestion(
+        document: document,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        question: 'Quem é ela, afinal?',
+        retryLastQuestion: true,
+        client: client,
+      );
+      await waitChatIdle(controller, document.id);
+      expect(prompts, hasLength(2));
+      expect('Quem é ela, afinal?'.allMatches(prompts.last), hasLength(1));
+      controller.dispose();
     });
   });
 }

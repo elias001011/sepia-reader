@@ -175,7 +175,8 @@ são anexados a cada GitHub Release.
 
 `sepia-<versão>-server.py` é um único arquivo Python (só a biblioteca padrão,
 3.9+). Ele expõe uma API JSON pequena e atômica em `/api/documents`,
-`/api/folders`, `/api/settings`, `/api/bookmarks` e `/api/summaries` — é isso que os apps Android
+`/api/folders`, `/api/settings`, `/api/bookmarks`, `/api/summaries` e
+`/api/ai-chats` — é isso que os apps Android
 (Sépia **e** Sépia Lite) e a web usam para manter a biblioteca igual em vários
 aparelhos. Nenhum conteúdo passa por terceiros: os dados ficam em arquivos JSON
 ao lado do script. Ele **não** é o app Flutter — pra hospedar o sync você nunca
@@ -248,6 +249,35 @@ Dá pra rodar de dois jeitos:
 
 Desligar a sincronização pergunta se você quer apagar também a cópia que está
 no servidor; a biblioteca local nunca é afetada por essa escolha.
+
+**Atualização remota do servidor.** A partir da versão que traz o
+atualizador, o servidor se atualiza pelo aplicativo, sem SSH: em
+**Configurações → Sincronização**, o app mostra a versão do servidor
+conectado e, havendo release mais nova, o botão **Atualizar servidor**.
+Ao confirmar, o próprio servidor baixa o `sepia-<versão>-server.py` (e o
+pacote web, se ele serve a interface) da release oficial no GitHub,
+confere o SHA-256 contra o `SHA256SUMS.txt`, guarda backup da versão
+atual ao lado do script (`main.py.bak-<versão>`), troca os arquivos e se
+reinicia com os mesmos argumentos e variáveis de ambiente. Se a versão
+nova não responder saudável, um processo de guarda rodando a cópia antiga
+restaura o backup e sobe a versão anterior sozinho. Os dados da
+biblioteca nunca são tocados.
+
+Regras de segurança dessa atualização: **sempre** com o `SEPIA_TOKEN`
+válido, inclusive vindo de localhost — atrás de um proxy reverso local,
+todo pedido remoto chega como loopback, então acesso local não prova
+nada. **Sem token configurado no servidor, a atualização remota fica
+desligada** e o aplicativo bloqueia o botão explicando o porquê; defina
+`SEPIA_TOKEN` para poder atualizar pelo app. O aplicativo só informa a versão desejada, nunca
+uma URL ou código: os endereços de download são montados pelo servidor,
+sempre no repositório oficial, e downgrade é recusado. Servidores
+anteriores ao atualizador não têm esse endpoint: eles precisam de **uma
+última atualização manual** (trocar o script como antes) para passar a se
+atualizar pelo aplicativo — o app avisa quando esse é o caso. Limites:
+o diretório do script precisa ser gravável pelo usuário do servidor;
+arquivos auxiliares do pacote TTS (`server_tts.py` e companhia) e a CLI
+não entram na atualização remota; em Windows o reinício/rollback é
+melhor-esforço (o desenho é pensado para Linux/Termux/systemd).
 
 ### Publicar no Netlify
 

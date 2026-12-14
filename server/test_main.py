@@ -1,10 +1,17 @@
 import json
 import gzip
+import hashlib
+import io
 import os
 import shutil
+import tarfile
 import tempfile
+import subprocess
+import sys
 import threading
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import urllib.error
 import urllib.request
@@ -95,10 +102,53 @@ class MergeRecordsTest(unittest.TestCase):
         tombstone = chat([], [], "2026-12-12T11:00:00Z", "2026-12-12T11:00:00Z")
         self.assertIn("deletedAt", merge_records([merged], [tombstone])[0])
         self.assertIn("deletedAt", merge_records([tombstone], [merged])[0])
-        recreated = chat([message("z", 30)], [], "2026-12-12T12:00:00Z")
+        # Recreated after the deletion: its message postdates deletedAt.
+        recreated = chat(
+            [{"id": "z", "role": "user", "text": "z",
+              "createdAt": "2026-12-12T11:30:00Z"}],
+            [], "2026-12-12T12:00:00Z",
+        )
         revived = merge_records([tombstone], [recreated])[0]
         self.assertNotIn("deletedAt", revived)
         self.assertEqual([m["id"] for m in revived["messages"]], ["z"])
+
+    def test_ai_chat_revived_after_deletion_drops_pre_deletion_content(self):
+        # A stale device copy can outrank the tombstone (updatedAt moved
+        # for an unrelated reason) while still carrying the deleted
+        # conversation. Winning must keep only post-deletion content.
+        tombstone = {
+            "id": "doc-1", "documentId": "doc-1", "messages": [],
+            "contextAttachments": [],
+            "createdAt": "2026-12-12T10:00:00Z",
+            "updatedAt": "2026-12-12T11:00:00Z",
+            "deletedAt": "2026-12-12T11:00:00Z",
+        }
+        live = {
+            "id": "doc-1", "documentId": "doc-1",
+            "messages": [
+                {"id": "before", "role": "user", "text": "old",
+                 "createdAt": "2026-12-12T10:30:00Z"},
+                {"id": "at", "role": "user", "text": "edge",
+                 "createdAt": "2026-12-12T11:00:00Z"},
+                {"id": "after", "role": "user", "text": "new",
+                 "createdAt": "2026-12-12T11:30:00Z"},
+            ],
+            "contextAttachments": [
+                {"documentId": "x", "attachedAt": "2026-12-12T10:00:00Z"},
+                {"documentId": "y", "attachedAt": "2026-12-12T12:00:00Z"},
+            ],
+            "createdAt": "2026-12-12T10:00:00Z",
+            "updatedAt": "2026-12-12T12:00:00Z",
+        }
+        for merged in (merge_records([tombstone], [live])[0],
+                       merge_records([live], [tombstone])[0]):
+            self.assertNotIn("deletedAt", merged)
+            self.assertEqual([m["id"] for m in merged["messages"]], ["after"])
+            self.assertEqual(
+                [a["documentId"] for a in merged["contextAttachments"]], ["y"]
+            )
+        # The inputs are not mutated by the filtering.
+        self.assertEqual(len(live["messages"]), 3)
 
     def test_rejects_records_without_an_id(self):
         with self.assertRaisesRegex(ValueError, "string id"):
@@ -126,6 +176,89 @@ class MergeSettingsTest(unittest.TestCase):
         self.assertEqual(merge_settings(stored, incoming), stored)
 
 
+
+class CliRmTombstonesTest(unittest.TestCase):
+    """CLI rm tombstones summary/chat too, beating future clocks."""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        self._data = main.DATA_DIR
+        main.DATA_DIR = self._tmp
+        future = "2099-01-01T00:00:00+00:00"
+        self.future = future
+        docs = [
+            {"id": "doc-1", "title": "Livro", "extension": "md",
+             "content": "texto", "folderId": "folder-1",
+             "createdAt": "2026-12-12T10:00:00Z",
+             "updatedAt": "2026-12-12T10:00:00Z"},
+            {"id": "doc-2", "title": "Outro", "extension": "md",
+             "content": "fica", "folderId": None,
+             "createdAt": "2026-12-12T10:00:00Z",
+             "updatedAt": "2026-12-12T10:00:00Z"},
+        ]
+        folders = [{"id": "folder-1", "name": "Pasta", "parentId": None,
+                    "createdAt": "2026-12-12T10:00:00Z",
+                    "updatedAt": "2026-12-12T10:00:00Z"}]
+        # Summary/chat stamped by a device with a fast clock: a plain
+        # wall-clock tombstone would lose the merge and resurrect.
+        summaries = [
+            {"id": "doc-1", "documentId": "doc-1", "text": "resumo",
+             "createdAt": "2026-12-12T10:00:00Z", "updatedAt": future},
+            {"id": "doc-2", "documentId": "doc-2", "text": "fica",
+             "createdAt": "2026-12-12T10:00:00Z",
+             "updatedAt": "2026-12-12T10:00:00Z"},
+        ]
+        chats = [
+            {"id": "doc-1", "documentId": "doc-1",
+             "messages": [{"id": "m1", "role": "user", "text": "oi",
+                           "createdAt": "2026-12-12T10:01:00Z"}],
+             "contextAttachments": [{"documentId": "doc-2",
+                                     "attachedAt": "2026-12-12T10:00:00Z"}],
+             "createdAt": "2026-12-12T10:00:00Z", "updatedAt": future},
+        ]
+        for name, value in (("documents.json", docs),
+                            ("folders.json", folders),
+                            ("summaries.json", summaries),
+                            ("ai-chats.json", chats),
+                            ("bookmarks.json", [])):
+            with open(os.path.join(self._tmp, name), "w") as handle:
+                json.dump(value, handle)
+        self.live_summary = summaries[0]
+        self.live_chat = chats[0]
+
+    def tearDown(self):
+        main.DATA_DIR = self._data
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _read(self, name):
+        with open(os.path.join(self._tmp, name)) as handle:
+            return {r["id"]: r for r in json.load(handle)}
+
+    def test_rm_folder_tombstones_summary_and_chat_beating_future_clock(self):
+        result = main.cli_operation(
+            {"command": "rm", "path": "/Pasta", "recursive": True}
+        )
+        self.assertEqual(result["deletedSummaries"], 1)
+        self.assertEqual(result["deletedChats"], 1)
+        summary = self._read("summaries.json")["doc-1"]
+        chat = self._read("ai-chats.json")["doc-1"]
+        for tombstone, live in ((summary, self.live_summary),
+                                (chat, self.live_chat)):
+            self.assertTrue(tombstone["deletedAt"])
+            self.assertGreater(
+                main._record_time(tombstone), main._record_time(live)
+            )
+            # The tombstone wins the merge against the future-stamped
+            # live copy a stale device might push back.
+            merged = merge_records([tombstone], [live])[0]
+            self.assertIn("deletedAt", merged)
+        self.assertEqual(summary["text"], "")
+        self.assertEqual(chat["messages"], [])
+        self.assertEqual(chat["contextAttachments"], [])
+        # The surviving document's summary is untouched.
+        self.assertNotIn("deletedAt", self._read("summaries.json")["doc-2"])
+        self.assertNotIn("deletedAt", self._read("documents.json")["doc-2"])
+
 class ServerSocketOptionsTest(unittest.TestCase):
     def test_restart_friendly_socket_options(self):
         # Reuse TIME_WAIT addresses, but never distribute requests between
@@ -133,6 +266,19 @@ class ServerSocketOptionsTest(unittest.TestCase):
         self.assertTrue(Server.allow_reuse_address)
         self.assertFalse(Server.allow_reuse_port)
         self.assertTrue(Server.daemon_threads)
+
+    def test_ipv6_host_binds_an_ipv6_socket(self):
+        # SEPIA_HOST=::1 must actually serve, not just be probed.
+        self.assertIs(main._server_class("::1"), main.ServerV6)
+        self.assertIs(main._server_class("127.0.0.1"), main.Server)
+        try:
+            server = main.ServerV6(("::1", 0), main.Handler)
+        except OSError:
+            self.skipTest("no IPv6 loopback here")
+        try:
+            self.assertEqual(server.server_address[0], "::1")
+        finally:
+            server.server_close()
 
 
 class HeadlessServerTest(unittest.TestCase):
@@ -233,6 +379,776 @@ class HeadlessServerTest(unittest.TestCase):
 
         self.assertEqual(json.loads(gzip.decompress(body)), main.canonical_payload(documents))
 
+
+
+class ServerSelfUpdateTest(unittest.TestCase):
+    """Remote self-update: official assets only, verified, reversible."""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        self.script = os.path.join(self._tmp, "main.py")
+        with open(self.script, "w", encoding="utf-8") as handle:
+            handle.write('VERSION = "2.9.0"\n# old server\n')
+        self.web = os.path.join(self._tmp, "web")
+        os.makedirs(self.web)
+        with open(os.path.join(self.web, "index.html"), "w") as handle:
+            handle.write("old web")
+        self.restarted = []
+        self.watchdogs = []
+        main._UPDATE_LOCK = threading.Lock()
+
+    def tearDown(self):
+        # The fake restart does not exec, so drop the flock a real
+        # re-exec would have dropped via O_CLOEXEC.
+        main._release_held_update_lock()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+        main._UPDATE_LOCK = threading.Lock()
+
+    def _assets(self, version="2.10.0", script_body=None, web_files=None):
+        script = script_body or f'VERSION = "{version}"\n# new server\n'.encode()
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+            for name, content in (web_files or {"index.html": b"new web"}).items():
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                bundle.addfile(info, io.BytesIO(content))
+        web = buffer.getvalue()
+        sums = (
+            f"{hashlib.sha256(script).hexdigest()}  sepia-{version}-server.py\n"
+            f"{hashlib.sha256(web).hexdigest()}  sepia-{version}-web.tar.gz\n"
+        ).encode()
+        return {
+            f"sepia-{version}-server.py": script,
+            f"sepia-{version}-web.tar.gz": web,
+            "SHA256SUMS.txt": sums,
+        }
+
+    def _fetch(self, assets, version="2.10.0"):
+        def fetch(url, max_bytes):
+            # The URL is built by the server and always points at the
+            # official repository; the client never supplies one.
+            prefix = (
+                "https://github.com/elias001011/sepia-reader/releases/"
+                f"download/v{version}/"
+            )
+            self.assertTrue(url.startswith(prefix), url)
+            return assets[url[len(prefix):]]
+
+        return fetch
+
+    def _update(self, assets, **kwargs):
+        return main.perform_server_update(
+            kwargs.pop("target", "2.10.0"),
+            fetch=self._fetch(assets),
+            restart=self.restarted.append,
+            spawn_watchdog=lambda backup, marker: self.watchdogs.append(
+                (backup, marker)
+            ),
+            script_path=self.script,
+            web_dir=self.web,
+            current_version="2.9.0",
+            **kwargs,
+        )
+
+    def test_successful_update_swaps_script_and_web_with_backup(self):
+        result = self._update(self._assets())
+        self.assertEqual(result["to"], "2.10.0")
+        self.assertTrue(result["web_updated"])
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.10.0"', handle.read())
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "new web")
+        backup = self.script + ".bak-2.9.0"
+        with open(backup) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+        with open(os.path.join(self.web + ".bak-2.9.0", "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+        self.assertEqual(self.restarted, [self.script])
+        self.assertEqual(len(self.watchdogs), 1)
+        with open(self.watchdogs[0][1]) as handle:
+            marker = json.load(handle)
+        self.assertEqual((marker["from"], marker["to"]), ("2.9.0", "2.10.0"))
+
+    def test_checksum_mismatch_changes_nothing(self):
+        assets = self._assets()
+        assets["sepia-2.10.0-server.py"] = b'VERSION = "2.10.0"\n# tampered\n'
+        with self.assertRaisesRegex(main.CliError, "checksum mismatch"):
+            self._update(assets)
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+        self.assertEqual(self.restarted, [])
+        self.assertFalse(os.path.exists(self.script + ".update.json"))
+
+    def test_downgrade_and_same_version_are_refused(self):
+        for target in ("2.9.0", "2.8.1"):
+            with self.assertRaisesRegex(main.CliError, "not newer"):
+                self._update(self._assets(), target=target)
+        self.assertEqual(self.restarted, [])
+
+    def test_arbitrary_version_strings_are_refused(self):
+        for target in ("../../etc/passwd", "2.10", "v2.10.0", "2.10.0; rm -rf"):
+            with self.assertRaises(main.CliError):
+                self._update(self._assets(), target=target)
+
+    def test_script_must_declare_the_target_version_and_compile(self):
+        lying = self._assets(script_body=b'VERSION = "9.9.9"\n')
+        with self.assertRaisesRegex(main.CliError, "does not declare"):
+            self._update(lying)
+        broken = self._assets(
+            script_body=b'VERSION = "2.10.0"\ndef broken(:\n'
+        )
+        main._UPDATE_LOCK = threading.Lock()
+        with self.assertRaisesRegex(main.CliError, "does not compile"):
+            self._update(broken)
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+
+    def test_web_bundle_path_traversal_is_refused(self):
+        assets = self._assets(
+            web_files={"index.html": b"new", "../evil.txt": b"evil"}
+        )
+        with self.assertRaisesRegex(main.CliError, "unsafe path"):
+            self._update(assets)
+        self.assertFalse(os.path.exists(os.path.join(self._tmp, "evil.txt")))
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+
+
+    def test_version_with_trailing_newline_is_refused(self):
+        with self.assertRaises(main.CliError):
+            self._update(self._assets(), target="2.10.0\n")
+
+    def test_duplicate_checksum_line_is_refused(self):
+        assets = self._assets()
+        assets["SHA256SUMS.txt"] += assets["SHA256SUMS.txt"].splitlines(True)[0]
+        with self.assertRaisesRegex(main.CliError, "duplicate checksum"):
+            self._update(assets)
+        self.assertEqual(self.restarted, [])
+
+    def test_recent_pending_marker_refuses_second_update(self):
+        marker = {
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with open(self.script + ".update.json", "w") as handle:
+            json.dump(marker, handle)
+        with self.assertRaisesRegex(main.CliError, "still being confirmed"):
+            self._update(self._assets())
+        self.assertEqual(self.restarted, [])
+
+    def test_stale_pending_marker_does_not_block_forever(self):
+        marker = {
+            "started_at": (
+                datetime.now(timezone.utc) - timedelta(hours=1)
+            ).isoformat(),
+        }
+        with open(self.script + ".update.json", "w") as handle:
+            json.dump(marker, handle)
+        result = self._update(self._assets())
+        self.assertEqual(result["to"], "2.10.0")
+
+    def test_flock_held_elsewhere_refuses_and_is_never_stolen_by_age(self):
+        # Another process mid-update holds the flock: 409, however old
+        # the lock file looks. There is no mtime stealing window.
+        held = main._acquire_update_file_lock(self.script)
+        try:
+            old = time.time() - 3600
+            os.utime(self.script + ".update.lock", (old, old))
+            with self.assertRaisesRegex(main.CliError, "already in progress"):
+                self._update(self._assets())
+            self.assertEqual(self.restarted, [])
+        finally:
+            main._release_update_file_lock(held)
+        # Released (or owner died): the leftover lock file blocks nobody,
+        # and it is not unlinked — unlinking a flock file would let a
+        # third process lock a fresh inode instead.
+        main._UPDATE_LOCK = threading.Lock()
+        result = self._update(self._assets())
+        self.assertEqual(result["to"], "2.10.0")
+        self.assertTrue(os.path.exists(self.script + ".update.lock"))
+
+    def test_successful_update_holds_flock_until_the_reexec(self):
+        self._update(self._assets())
+        # Still held after perform returns: only the re-exec (O_CLOEXEC
+        # closing the fd) or an explicit release drops it, so nothing
+        # can sneak an update into the gap before the exec.
+        with self.assertRaisesRegex(main.CliError, "already in progress"):
+            main._acquire_update_file_lock(self.script)
+        if main.fcntl is not None:
+            import fcntl
+
+            fd = main._HELD_UPDATE_FILE_LOCK[1]
+            self.assertTrue(fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC)
+        main._release_held_update_lock()
+        lock = main._acquire_update_file_lock(self.script)
+        main._release_update_file_lock(lock)
+
+    @unittest.skipIf(main.fcntl is None, "flock needs fcntl")
+    def test_flock_refuses_across_processes_and_dies_with_the_owner(self):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl, sys, time;"
+             "fd = open(sys.argv[1], 'w');"
+             "fcntl.flock(fd, fcntl.LOCK_EX);"
+             "print('locked', flush=True);"
+             "time.sleep(30)",
+             self.script + ".update.lock"],
+            stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            with self.assertRaisesRegex(main.CliError, "already in progress"):
+                self._update(self._assets())
+        finally:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+        # Owner died: kernel dropped the flock, no stale-lock reclaim
+        # or mtime wait needed.
+        main._UPDATE_LOCK = threading.Lock()
+        self.assertEqual(self._update(self._assets())["to"], "2.10.0")
+
+    def test_old_backups_are_cleaned_keeping_the_newest(self):
+        with open(self.script + ".bak-2.8.0", "w") as handle:
+            handle.write("ancient")
+        os.makedirs(self.web + ".bak-2.8.0")
+        self._update(self._assets())
+        self.assertFalse(os.path.exists(self.script + ".bak-2.8.0"))
+        self.assertFalse(os.path.exists(self.web + ".bak-2.8.0"))
+        self.assertTrue(os.path.exists(self.script + ".bak-2.9.0"))
+        self.assertTrue(os.path.isdir(self.web + ".bak-2.9.0"))
+
+    def test_staging_symlink_is_a_clean_error(self):
+        staging = self.web + ".new-2.10.0"
+        os.symlink(self._tmp, staging)
+        with self.assertRaisesRegex(main.CliError, "not a directory"):
+            self._update(self._assets())
+        self.assertTrue(os.path.islink(staging))
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+
+    def test_backup_symlink_is_refused_not_written_through(self):
+        target = os.path.join(self._tmp, "victim.txt")
+        with open(target, "w") as handle:
+            handle.write("victim")
+        os.symlink(target, self.script + ".bak-2.9.0")
+        with self.assertRaisesRegex(main.CliError, "symlink"):
+            self._update(self._assets())
+        with open(target) as handle:
+            self.assertEqual(handle.read(), "victim")
+
+    def test_web_bundle_member_cap(self):
+        files = {"index.html": b"new"}
+        files.update({f"f{i}.txt": b"x" for i in range(5)})
+        with patch.object(main, "_MAX_WEB_MEMBERS", 3):
+            with self.assertRaisesRegex(main.CliError, "too many files"):
+                self._update(self._assets(web_files=files))
+
+    def test_redirect_handler_validates_every_hop(self):
+        handler = main._UpdateRedirectHandler()
+        request = urllib.request.Request(
+            "https://github.com/elias001011/sepia-reader/releases/"
+            "download/v2.10.0/sepia-2.10.0-server.py"
+        )
+        for bad in (
+            "http://github.com/x",
+            "https://evil.example/x",
+            "https://github.com.evil.example/x",
+        ):
+            with self.assertRaises(main.CliError):
+                handler.redirect_request(request, None, 302, "Found", {}, bad)
+        ok = handler.redirect_request(
+            request, None, 302, "Found", {},
+            "https://release-assets.githubusercontent.com/x?sig=1",
+        )
+        self.assertIsNotNone(ok)
+
+    def test_download_has_a_total_deadline(self):
+        class SlowResponse:
+            def geturl(self):
+                return "https://github.com/x"
+
+            def read(self, _size):
+                return b"x" * 1024
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        clock = iter([0, 0, 100, 200])
+        with self.assertRaisesRegex(main.CliError, "too long"):
+            main._fetch_bytes(
+                "https://github.com/x",
+                10 * 1024 * 1024,
+                deadline=50,
+                opener=lambda request, timeout: SlowResponse(),
+                now=lambda: next(clock, 999),
+            )
+
+    def test_watchdog_never_kills_an_unconfirmed_pid(self):
+        # A live process that is not the Sépia server: PID reuse must
+        # not get it killed during rollback.
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"]
+        )
+        try:
+            with open(self.script + ".bak-2.9.0", "w") as handle:
+                handle.write('VERSION = "2.9.0"\n')
+            marker = self._marker(
+                pid=sleeper.pid, pid_start_time=1, web_dir=None,
+                web_backup=None,
+            )
+            kills = []
+            clock = iter([0, 0, 100, 100, 100])
+            outcome = main.run_update_watchdog(
+                marker,
+                timeout=10,
+                poll=0,
+                fetch_health=lambda port, host=None: None,
+                kill=lambda pid, sig: kills.append((pid, sig)),
+                spawn_server=lambda marker: None,
+                find_listener=lambda port: ([], False),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+            self.assertEqual(outcome, "rolled-back")
+            self.assertEqual(kills, [])
+            self.assertIsNone(sleeper.poll())
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+    def test_watchdog_rejects_marker_pointing_elsewhere(self):
+        marker = self._marker(backup=os.path.join(self._tmp, "elsewhere.py"))
+        spawned = []
+        outcome = main.run_update_watchdog(
+            marker,
+            timeout=1,
+            poll=0,
+            fetch_health=lambda port, host=None: None,
+            spawn_server=spawned.append,
+            sleep=lambda _: None,
+        )
+        self.assertEqual(outcome, "invalid-marker")
+        self.assertEqual(spawned, [])
+
+    def test_headless_server_updates_without_web(self):
+        shutil.rmtree(self.web)
+        result = self._update(self._assets())
+        self.assertFalse(result["web_updated"])
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.10.0"', handle.read())
+
+    def _marker(self, **overrides):
+        marker = {
+            "format": 1,
+            "from": "2.9.0",
+            "to": "2.10.0",
+            "pid": 999999,
+            "port": 8888,
+            "script": self.script,
+            "backup": self.script + ".bak-2.9.0",
+            "web_dir": self.web,
+            "web_backup": self.web + ".bak-2.9.0",
+            "argv": [],
+            "cwd": self._tmp,
+            "host": "127.0.0.1",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        marker.update(overrides)
+        path = self.script + ".update.json"
+        with open(path, "w") as handle:
+            json.dump(marker, handle)
+        return path
+
+    def test_watchdog_confirms_a_healthy_new_version(self):
+        marker = self._marker()
+        outcome = main.run_update_watchdog(
+            marker,
+            timeout=5,
+            poll=0,
+            fetch_health=lambda port, host=None: {"ok": True, "version": "2.10.0"},
+            sleep=lambda _: None,
+        )
+        self.assertEqual(outcome, "confirmed")
+        self.assertFalse(os.path.exists(marker))
+
+    def test_watchdog_rolls_back_an_unhealthy_update(self):
+        # Simulate the swapped-in broken version plus its backups.
+        with open(self.script, "w") as handle:
+            handle.write('VERSION = "2.10.0"\n# broken\n')
+        with open(self.script + ".bak-2.9.0", "w") as handle:
+            handle.write('VERSION = "2.9.0"\n# old server\n')
+        with open(os.path.join(self.web, "index.html"), "w") as handle:
+            handle.write("new web")
+        os.makedirs(self.web + ".bak-2.9.0")
+        with open(os.path.join(self.web + ".bak-2.9.0", "index.html"), "w") as handle:
+            handle.write("old web")
+        marker = self._marker()
+        spawned = []
+        clock = iter([0, 0, 100, 100, 100, 100, 100])
+        outcome = main.run_update_watchdog(
+            marker,
+            timeout=10,
+            poll=0,
+            fetch_health=lambda port, host=None: None,
+            spawn_server=spawned.append,
+            find_listener=lambda port: ([], False),
+            sleep=lambda _: None,
+            now=lambda: next(clock, 100),
+        )
+        self.assertEqual(outcome, "rolled-back")
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+        self.assertEqual(len(spawned), 1)
+        self.assertFalse(os.path.exists(marker))
+
+
+    def test_relative_web_dir_cleanup_keeps_the_fresh_backup(self):
+        # SEPIA_WEB_DIR=web (relative): listing "." yields
+        # "./web.bak-2.9.0" while the fresh backup is "web.bak-2.9.0";
+        # a string comparison deleted the backup just created.
+        os.makedirs(os.path.join(self._tmp, "web.bak-2.8.0"))
+        cwd = os.getcwd()
+        os.chdir(self._tmp)
+        try:
+            result = main.perform_server_update(
+                "2.10.0",
+                fetch=self._fetch(self._assets()),
+                restart=self.restarted.append,
+                spawn_watchdog=lambda backup, marker: self.watchdogs.append(
+                    (backup, marker)
+                ),
+                script_path=self.script,
+                web_dir="web",
+                current_version="2.9.0",
+            )
+        finally:
+            os.chdir(cwd)
+        self.assertTrue(result["web_updated"])
+        self.assertTrue(os.path.isdir(self.web + ".bak-2.9.0"))
+        with open(os.path.join(self.web + ".bak-2.9.0", "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+        self.assertFalse(os.path.exists(os.path.join(self._tmp, "web.bak-2.8.0")))
+
+    def test_marker_records_the_effective_host_for_the_watchdog(self):
+        with patch.object(main, "HOST", "::1"):
+            self._update(self._assets())
+        with open(self.watchdogs[0][1]) as handle:
+            marker = json.load(handle)
+        self.assertEqual(marker["host"], "::1")
+
+    def test_watchdog_probes_the_marker_host_with_wildcard_fallback(self):
+        probed = []
+
+        def fetch_health(port, host=None):
+            probed.append((port, host))
+            return {"ok": True, "version": "2.10.0"}
+
+        marker = self._marker(host="192.0.2.10")
+        outcome = main.run_update_watchdog(
+            marker, timeout=5, poll=0, fetch_health=fetch_health,
+            sleep=lambda _: None,
+        )
+        self.assertEqual(outcome, "confirmed")
+        self.assertEqual(probed, [(8888, "192.0.2.10")])
+        # Wildcards dial their loopback; a specific host dials itself,
+        # IPv6 bracketed.
+        urls = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size):
+                return b'{"ok": true, "version": "2.10.0"}'
+
+        def fake_urlopen(url, timeout):
+            urls.append(url)
+            return Response()
+
+        with patch.object(main.urllib.request, "urlopen", fake_urlopen):
+            for host in ("0.0.0.0", "::", "::1", "192.0.2.10", None):
+                self.assertTrue(main._watchdog_health(8888, host)["ok"])
+        self.assertEqual(urls, [
+            "http://127.0.0.1:8888/healthz",
+            "http://[::1]:8888/healthz",
+            "http://[::1]:8888/healthz",
+            "http://192.0.2.10:8888/healthz",
+            "http://127.0.0.1:8888/healthz",
+        ])
+
+    def test_watchdog_health_read_is_capped(self):
+        reads = []
+
+        class Flood:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size):
+                reads.append(size)
+                return b"x" * size
+
+        with patch.object(
+            main.urllib.request, "urlopen", lambda url, timeout: Flood()
+        ):
+            self.assertIsNone(main._watchdog_health(8888, "127.0.0.1"))
+        self.assertEqual(reads, [main._MAX_HEALTH_BYTES + 1])
+
+    def test_watchdog_superseded_marker_is_never_confirmed_or_removed(self):
+        # The watchdog outlived its window; a newer update replaced the
+        # marker. Confirming must not delete the new update's marker.
+        marker = self._marker()
+
+        def fetch_health(port, host=None):
+            with open(marker, "w") as handle:
+                json.dump({"to": "2.11.0", "newer": True}, handle)
+            return {"ok": True, "version": "2.10.0"}
+
+        outcome = main.run_update_watchdog(
+            marker, timeout=5, poll=0, fetch_health=fetch_health,
+            sleep=lambda _: None,
+        )
+        self.assertEqual(outcome, "superseded")
+        with open(marker) as handle:
+            self.assertEqual(json.load(handle)["to"], "2.11.0")
+
+    def test_watchdog_superseded_marker_is_never_rolled_back(self):
+        with open(self.script, "w") as handle:
+            handle.write('VERSION = "2.10.0"\n# newer update\n')
+        with open(self.script + ".bak-2.9.0", "w") as handle:
+            handle.write('VERSION = "2.9.0"\n')
+        marker = self._marker()
+        spawned = []
+
+        def fetch_health(port, host=None):
+            with open(marker, "w") as handle:
+                json.dump({"to": "2.11.0", "newer": True}, handle)
+            return None
+
+        clock = iter([0, 0, 100, 100])
+        outcome = main.run_update_watchdog(
+            marker, timeout=10, poll=0, fetch_health=fetch_health,
+            spawn_server=spawned.append,
+            find_listener=lambda port: ([], False),
+            sleep=lambda _: None,
+            now=lambda: next(clock, 100),
+        )
+        self.assertEqual(outcome, "superseded")
+        self.assertEqual(spawned, [])
+        with open(self.script) as handle:
+            self.assertIn("newer update", handle.read())
+        with open(marker) as handle:
+            self.assertEqual(json.load(handle)["to"], "2.11.0")
+
+    def _broken_with_backups(self):
+        with open(self.script, "w") as handle:
+            handle.write('VERSION = "2.10.0"\n# broken\n')
+        with open(self.script + ".bak-2.9.0", "w") as handle:
+            handle.write('VERSION = "2.9.0"\n# old server\n')
+
+    def test_watchdog_stops_supervisor_restarted_broken_process(self):
+        # Supervisor restarted the broken build under a new PID: it is
+        # the listener, its cmdline names the script and it started
+        # after the update began, so identity is confirmed and it is
+        # stopped; then the old version is spawned.
+        self._broken_with_backups()
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", self.script]
+        )
+        try:
+            marker = self._marker(
+                web_dir=None, web_backup=None,
+                started_at=(
+                    datetime.now(timezone.utc) - timedelta(minutes=5)
+                ).isoformat(),
+            )
+            spawned = []
+
+            def kill_and_reap(pid, sig):
+                os.kill(pid, sig)
+                sleeper.wait(timeout=5)
+
+            clock = iter([0, 0, 100, 100])
+            outcome = main.run_update_watchdog(
+                marker, timeout=10, poll=0,
+                fetch_health=lambda port, host=None: None,
+                kill=kill_and_reap,
+                spawn_server=spawned.append,
+                find_listener=lambda port: (
+                    ([sleeper.pid], True)
+                    if sleeper.poll() is None else ([], False)
+                ),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+            self.assertEqual(outcome, "rolled-back")
+            self.assertIsNotNone(sleeper.poll())
+            self.assertEqual(len(spawned), 1)
+            self.assertFalse(os.path.exists(marker))
+            with open(self.script) as handle:
+                self.assertIn('VERSION = "2.9.0"', handle.read())
+        finally:
+            if sleeper.poll() is None:
+                sleeper.kill()
+                sleeper.wait()
+
+    def test_watchdog_leaves_marker_when_listener_identity_unconfirmed(self):
+        # Same listener shape, but it started before this update (or
+        # cannot be proven ours): never kill it, never spawn into its
+        # port, never delete the marker and give up.
+        self._broken_with_backups()
+        sleeper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", self.script]
+        )
+        try:
+            marker = self._marker(
+                web_dir=None, web_backup=None,
+                started_at=(
+                    datetime.now(timezone.utc) + timedelta(hours=1)
+                ).isoformat(),
+            )
+            spawned, kills = [], []
+            clock = iter([0, 0, 100, 100])
+            outcome = main.run_update_watchdog(
+                marker, timeout=10, poll=0,
+                fetch_health=lambda port, host=None: None,
+                kill=lambda pid, sig: kills.append((pid, sig)),
+                spawn_server=spawned.append,
+                find_listener=lambda port: ([sleeper.pid], True),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+            self.assertEqual(outcome, "rollback-incomplete")
+            self.assertEqual(kills, [])
+            self.assertEqual(spawned, [])
+            self.assertIsNone(sleeper.poll())
+            # Marker left in place: update_pending stays visible and
+            # the restored files load on its next restart.
+            self.assertTrue(os.path.exists(marker))
+            with open(self.script) as handle:
+                self.assertIn('VERSION = "2.9.0"', handle.read())
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+
+class ServerUpdateEndpointTest(unittest.TestCase):
+    """The endpoint itself: admin auth or nothing."""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp()
+        self._web, self._data, self._token = main.WEB_DIR, main.DATA_DIR, main.TOKEN
+        main.WEB_DIR = os.path.join(self._tmp, "web")
+        main.DATA_DIR = os.path.join(self._tmp, "data")
+        os.makedirs(main.WEB_DIR, exist_ok=True)
+        self._server = Server(("127.0.0.1", 0), main.Handler)
+        self._port = self._server.server_address[1]
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, daemon=True
+        )
+        self._thread.start()
+
+    def tearDown(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+        main.WEB_DIR, main.DATA_DIR, main.TOKEN = self._web, self._data, self._token
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _post(self, body, headers=None):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self._port}/api/server-update",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", **(headers or {})},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def test_healthz_advertises_self_update(self):
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self._port}/healthz", timeout=5
+        ) as response:
+            payload = json.loads(response.read())
+        self.assertTrue(payload["self_update"])
+        self.assertEqual(payload["version"], main.VERSION)
+
+
+    def test_update_without_configured_token_is_refused_even_on_loopback(self):
+        # Behind a local reverse proxy every remote caller is loopback;
+        # loopback alone must never authorize replacing code.
+        main.TOKEN = ""
+        with patch.object(main, "perform_server_update") as perform:
+            status, payload = self._post({"version": "2.10.0"})
+            self.assertEqual(status, 403)
+            self.assertIn("SEPIA_TOKEN", payload["error"])
+            perform.assert_not_called()
+
+    def test_healthz_reports_whether_remote_update_is_enabled(self):
+        main.TOKEN = ""
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self._port}/healthz", timeout=5
+        ) as response:
+            payload = json.loads(response.read())
+        self.assertTrue(payload["self_update"])
+        self.assertFalse(payload["self_update_enabled"])
+        main.TOKEN = "secret-token"
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self._port}/healthz", timeout=5
+        ) as response:
+            payload = json.loads(response.read())
+        self.assertTrue(payload["self_update_enabled"])
+
+    def test_update_without_valid_token_is_refused(self):
+        main.TOKEN = "secret-token"
+        with patch.object(main, "perform_server_update") as perform:
+            status, _ = self._post({"version": "2.10.0"})
+            self.assertEqual(status, 401)
+            status, _ = self._post(
+                {"version": "2.10.0"}, {"Authorization": "Bearer wrong"}
+            )
+            self.assertEqual(status, 401)
+            perform.assert_not_called()
+
+    def test_update_with_token_reaches_the_updater(self):
+        main.TOKEN = "secret-token"
+        with patch.object(
+            main,
+            "perform_server_update",
+            return_value={"ok": True, "from": "2.9.0", "to": "2.10.0"},
+        ) as perform:
+            status, payload = self._post(
+                {"version": "2.10.0"},
+                {"Authorization": "Bearer secret-token"},
+            )
+        self.assertEqual(status, 202)
+        self.assertEqual(payload["to"], "2.10.0")
+        perform.assert_called_once_with("2.10.0")
+
+    def test_client_cannot_supply_a_url_or_code(self):
+        main.TOKEN = "secret-token"
+        with patch.object(main, "perform_server_update") as perform:
+            status, _ = self._post(
+                {"url": "https://evil.example/x.py"},
+                {"Authorization": "Bearer secret-token"},
+            )
+        self.assertEqual(status, 400)
+        perform.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
