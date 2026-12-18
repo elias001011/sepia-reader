@@ -2145,6 +2145,67 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _drain_chunked(self):
+        """Discard a chunked body, bounded in size and time.
+
+        Answering 411 and closing while the client is still sending
+        turns the close into a reset: the client dies with BrokenPipe
+        before it can read the refusal. Draining first (without ever
+        acting on the bytes) lets the refusal actually arrive. A body
+        that is malformed, oversized or too slow is abandoned and the
+        connection closes anyway.
+        """
+        deadline = time.monotonic() + 10
+        total = 0
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                self.connection.settimeout(remaining)
+                line = self.rfile.readline(8192)
+                if not line.endswith(b"\n"):
+                    return
+                size_text = line.split(b";", 1)[0].strip()
+                if not re.fullmatch(rb"[0-9a-fA-F]+", size_text):
+                    return
+                size = int(size_text, 16)
+                if size == 0:
+                    # Trailers end at the first blank line.
+                    for _ in range(100):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return
+                        self.connection.settimeout(remaining)
+                        trailer = self.rfile.readline(8192)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            return
+                    return
+                total += size
+                if total > MAX_BODY_BYTES:
+                    return
+                left = size + 2  # chunk data plus its trailing CRLF
+                tail = b""
+                while left:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    self.connection.settimeout(remaining)
+                    chunk = self.rfile.read(min(65536, left))
+                    if not chunk:
+                        return
+                    tail = (tail + chunk)[-2:]
+                    left -= len(chunk)
+                if tail != b"\r\n":
+                    return
+        except (OSError, ValueError):
+            return
+        finally:
+            try:
+                self.connection.settimeout(30)
+            except OSError:
+                pass
+
     def _reject_chunked(self):
         """Refuse Transfer-Encoding bodies outright, or return False.
 
@@ -2152,11 +2213,13 @@ class Handler(BaseHTTPRequestHandler):
         chunked body read as Content-Length 0 was silently an empty
         body: a chunked update request meant "latest" and a chunked
         PUT replace wiped the collection with the default. Length
-        Required (411) is the honest answer; the connection closes so
-        the unread chunks are never parsed as the next request.
+        Required (411) is the honest answer; the body is drained and
+        discarded first so the refusal reaches the client, and the
+        connection closes so nothing is parsed as the next request.
         """
         if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
             return False
+        self._drain_chunked()
         self.close_connection = True
         self._send_json(411, {"error": "chunked request bodies are not accepted; send Content-Length"})
         return True
