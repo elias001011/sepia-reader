@@ -2603,6 +2603,12 @@ abstract class AppLocalizations {
   /// **'Delete downloaded model'**
   String get aiLocalDelete;
 
+  /// No description provided for @aiLocalDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete the downloaded model “{name}” ({size})? The file leaves the device and can be downloaded again later.'**
+  String aiLocalDeleteConfirm(String name, String size);
+
   /// No description provided for @aiLocalDownloading.
   ///
   /// In en, this message translates to:
@@ -2818,6 +2824,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Generation cancelled.'**
   String get aiChatCancelled;
+
+  /// No description provided for @aiChatDocumentChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The document changed while the answer was being generated, so the answer was not saved. Ask again to answer from the current version.'**
+  String get aiChatDocumentChanged;
 
   /// No description provided for @aiChatContextUnavailable.
   ///

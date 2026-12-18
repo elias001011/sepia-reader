@@ -55,6 +55,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
   /// reading does not.
   TtsEngine? _voiceEngine;
   List<TtsVoice>? _voices;
+
+  /// Interface language [_voices] was listed for; a language change
+  /// invalidates the list instead of auditioning the old one.
+  String? _voicesLocale;
   bool _loadingVoices = false;
 
   String? _appVersion;
@@ -76,6 +80,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
     unawaited(_loadLastSync());
     unawaited(_loadVersion());
     unawaited(widget.controller.voiceDownloads.refreshInstalled());
+    // Load the voice list up front when the picker will show, not
+    // from inside build().
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _maybeLoadVoices();
+    });
     if (widget.focusSpeech) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final target = _speechKey.currentContext;
@@ -319,8 +328,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
               SheetChoice(value: 'pt_BR', label: context.l10n.portugueseBrazil),
               SheetChoice(value: 'en', label: context.l10n.english),
             ],
-            onChanged: (value) =>
-                setState(() => _draft = _draft.copyWith(localeCode: value)),
+            onChanged: (value) {
+              setState(() {
+                _draft = _draft.copyWith(localeCode: value);
+                _voices = null;
+                _voicesLocale = null;
+              });
+              _maybeLoadVoices();
+            },
           ),
           const SizedBox(height: 18),
           _interfaceScale(context),
@@ -388,7 +403,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
             value: _draft.ttsEnabled,
             onChanged: (value) {
               setState(() => _draft = _draft.copyWith(ttsEnabled: value));
-              if (value) unawaited(_loadVoices());
+              if (value) _maybeLoadVoices();
             },
           ),
           if (_draft.ttsEnabled) ...[
@@ -707,8 +722,18 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   bool get _usingNeural => _draft.ttsEngine == 'neural' && _neuralSupported;
 
+  /// Loads voices only when the system-voice picker is (or is about
+  /// to be) on screen. Called from initState and from the controls
+  /// that change that — never from build().
+  void _maybeLoadVoices() {
+    if (!_draft.ttsEnabled || _draft.ttsEngine != 'system') return;
+    unawaited(_loadVoices());
+  }
+
   Future<void> _loadVoices() async {
-    if (_loadingVoices || _voices != null) return;
+    if (_loadingVoices) return;
+    if (_voices != null && _voicesLocale == _draft.localeCode) return;
+    final locale = _draft.localeCode;
     setState(() => _loadingVoices = true);
     List<TtsVoice> voices = const [];
     // Read once into a local: the getter releases and rebuilds the engine
@@ -728,8 +753,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
       debugPrint('sepia: could not list voices: $error');
     }
     if (!mounted) return;
+    if (locale != _draft.localeCode) {
+      // The language changed mid-load: this list is for the old one.
+      // Drop it and list again for the current language.
+      setState(() => _loadingVoices = false);
+      _maybeLoadVoices();
+      return;
+    }
     setState(() {
       _voices = voices;
+      _voicesLocale = locale;
       _loadingVoices = false;
     });
   }
@@ -821,7 +854,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
           onTap: enabled
-              ? () => setState(() => _draft = _draft.copyWith(ttsEngine: value))
+              ? () {
+                  setState(() => _draft = _draft.copyWith(ttsEngine: value));
+                  _maybeLoadVoices();
+                }
               : null,
         ),
       ),
@@ -831,7 +867,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
   Widget _voicePicker(BuildContext context) {
     final voices = _voices;
     if (_loadingVoices || voices == null) {
-      if (voices == null && !_loadingVoices) unawaited(_loadVoices());
       return Row(
         children: [
           const SizedBox(

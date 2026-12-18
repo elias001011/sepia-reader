@@ -91,15 +91,15 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   }
 
   Future<void> _save() async {
-    if (_mode == AiSummaryMode.gemini) {
-      if (_keyController.text.trim().isEmpty) {
-        setState(() => _error = context.l10n.aiKeyRequired);
-        return;
-      }
-      if (!_consent) {
-        setState(() => _error = context.l10n.aiConsentRequired);
-        return;
-      }
+    // Revoking consent while keeping the Gemini mode must save: the
+    // config records version 0 and Gemini simply stays not-ready
+    // until consent is given again. Only actually enabling Gemini
+    // (consent on) requires a key.
+    if (_mode == AiSummaryMode.gemini &&
+        _consent &&
+        _keyController.text.trim().isEmpty) {
+      setState(() => _error = context.l10n.aiKeyRequired);
+      return;
     }
     final model = _modelController.text.trim();
     try {
@@ -122,6 +122,20 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(context.l10n.aiSaved)));
     Navigator.pop(context);
+  }
+
+  /// Deleting a downloaded model is a gigabyte-scale decision:
+  /// confirm first, like removing a voice pack does.
+  Future<void> _removeModel(LocalSummaryModel model) async {
+    final confirmed = await showSheetConfirm(
+      context: context,
+      title: context.l10n.aiLocalDelete,
+      message: context.l10n.aiLocalDeleteConfirm(model.label, model.sizeLabel),
+      confirmLabel: context.l10n.aiLocalDelete,
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    await widget.downloads.remove(model);
   }
 
   Future<void> _forget() async {
@@ -259,8 +273,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                         ],
                       ),
                       TextButton.icon(
-                        onPressed: () =>
-                            unawaited(widget.downloads.remove(model)),
+                        onPressed: () => unawaited(_removeModel(model)),
                         icon: const Icon(Icons.delete_outline_rounded),
                         label: Text(context.l10n.aiLocalDelete),
                       ),

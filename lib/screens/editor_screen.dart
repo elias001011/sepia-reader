@@ -1897,7 +1897,7 @@ class _EditorScreenState extends State<EditorScreen>
                   onAskAiAboutSelection: _askAiAboutSelection,
                   padding: EdgeInsets.fromLTRB(
                     compact ? 20 : 28,
-                    safeTop + (compact ? 54 : 72),
+                    safeTop + (compact ? 64 : 72),
                     compact ? 20 : 28,
                     compact ? 48 : 64,
                   ),
@@ -2180,92 +2180,108 @@ class _EditorScreenState extends State<EditorScreen>
   }) {
     final l10n = context.l10n;
     final showListen = widget.controller.settings.ttsEnabled;
-    // Below 320 px of screen (availableWidth is the screen minus the
-    // 20 px of side padding) even the folded bar overflows with TTS
-    // on: eight 36 px buttons plus gaps need 300 px. The least-used
-    // actions — AI and listen — fold into the overflow sheet there;
-    // back, find, both bookmark actions and exit always stay visible.
-    final foldSecondary = compact && availableWidth < 300;
-    final extras = <SheetChoice<VoidCallback>>[
-      if (foldSecondary)
-        SheetChoice(
-          value: _openAiSummary,
-          label: l10n.aiButton,
-          icon: Icons.auto_awesome_rounded,
-        ),
-      if (foldSecondary && showListen)
+    // Priority order, most important first. When the bar truly does
+    // not fit, actions fold into the overflow sheet from the end of
+    // this list: settings first, then AI, listen and chapters. The
+    // bookmark actions never fold.
+    final prioritized = <SheetChoice<VoidCallback>>[
+      SheetChoice(
+        value: _addBookmarkHere,
+        label: l10n.addBookmark,
+        icon: Icons.bookmark_add_rounded,
+      ),
+      SheetChoice(
+        value: _openBookmarksSheet,
+        label: l10n.bookmarks,
+        icon: Icons.bookmark_rounded,
+      ),
+      SheetChoice(
+        value: _openChapterNavigation,
+        label: l10n.chapterNavigation,
+        icon: Icons.table_rows_rounded,
+      ),
+      if (showListen)
         SheetChoice(
           value: _openListenSheet,
           label: l10n.ttsListen,
           icon: Icons.headphones_rounded,
         ),
-      if (documentKindOf(_stored!.extension) == DocumentKind.markup)
-        SheetChoice(
-          value: _toggleMarkupSource,
-          label: _showMarkupSource ? l10n.viewerPreview : l10n.viewerSource,
-          icon: _showMarkupSource ? Icons.article_rounded : Icons.code_rounded,
-        ),
       SheetChoice(
-        value: _openChapterNavigation,
-        label: l10n.chapterNavigation,
-        icon: Icons.table_rows_rounded,
+        value: _openAiSummary,
+        label: l10n.aiButton,
+        icon: Icons.auto_awesome_rounded,
       ),
       SheetChoice(
         value: _openReaderSettings,
         label: l10n.adjustments,
         icon: Icons.text_fields_rounded,
       ),
+      if (documentKindOf(_stored!.extension) == DocumentKind.markup)
+        SheetChoice(
+          value: _toggleMarkupSource,
+          label: _showMarkupSource ? l10n.viewerPreview : l10n.viewerSource,
+          icon: _showMarkupSource ? Icons.article_rounded : Icons.code_rounded,
+        ),
     ];
-    // Back, find, add bookmark, bookmarks and exit always stay
-    // visible; only the extras fold into the overflow sheet. Bookmarks
-    // are the most-used reader actions, so they never hide.
-    final actionCount = foldSecondary
-        ? 6
-        : 6 + extras.length + (showListen ? 1 : 0);
-    // Budget stays above the drawn 36 px so a compact bar groups actions
-    // before they overflow. The icons themselves stay at the 2.6 size.
-    const buttonBudget = 40.0;
-    final gap = !compact
-        ? 8.0
-        : availableWidth < actionCount * buttonBudget + 30
-        ? 2.0
-        : 5.0;
-    final overflow =
-        foldSecondary ||
-        (compact &&
-            availableWidth <
-                actionCount * buttonBudget + (actionCount - 2) * gap);
-    // Narrower still (split-screen slivers), shrink the buttons a
-    // step rather than letting the Row overflow.
-    final buttonSize = compact && availableWidth < 260 ? 32.0 : null;
+    // Same size as the editor's AppBar buttons: a 48 px target with a
+    // 24 px icon, compact or not. Buttons never shrink to fit; when
+    // they do not fit, the least important fold instead. The fit is
+    // exact arithmetic on the real sizes — no inflated budget that
+    // groups actions the bar could have shown. Back, find and exit
+    // are fixed; the overflow button itself takes a slot when used.
+    const buttonSize = 48.0;
+    final gap = compact ? 0.0 : 8.0;
+    const minSpacer = 4.0;
+    bool fits(int buttons) =>
+        buttons * buttonSize + (buttons - 2) * gap + minSpacer <=
+        availableWidth;
+    var visibleCount = prioritized.length;
+    if (!fits(3 + visibleCount)) {
+      // Something folds, so the overflow button takes a slot too.
+      while (visibleCount > 2 && !fits(3 + visibleCount + 1)) {
+        visibleCount--;
+      }
+    }
+    final visible = prioritized.take(visibleCount).toList();
+    final folded = prioritized.skip(visibleCount).toList();
+    // Extreme slivers (below ~308 px of screen) cannot hold even the
+    // floor of back, find, both bookmarks, overflow and exit at full
+    // size. There find folds into the sheet too — buttons still never
+    // shrink, and bookmarks still never fold.
+    final foldFind = folded.isNotEmpty && !fits(3 + visibleCount + 1);
+    if (foldFind) {
+      folded.insert(
+        0,
+        SheetChoice(
+          value: _toggleFind,
+          label: _findTooltip,
+          icon: Icons.search_rounded,
+        ),
+      );
+    }
     Widget button(String tooltip, IconData icon, VoidCallback onPressed) =>
-        _readerButton(compact, tooltip, icon, onPressed, size: buttonSize);
+        _readerButton(tooltip, icon, onPressed);
     final right = <Widget>[
-      if (!foldSecondary)
-        button(l10n.aiButton, Icons.auto_awesome_rounded, _openAiSummary),
-      if (!foldSecondary && showListen)
-        button(l10n.ttsListen, Icons.headphones_rounded, _openListenSheet),
-      button(l10n.addBookmark, Icons.bookmark_add_rounded, _addBookmarkHere),
-      button(l10n.bookmarks, Icons.bookmark_rounded, _openBookmarksSheet),
-      if (overflow)
-        button(l10n.adjustments, Icons.more_horiz_rounded, () async {
+      for (final action in visible)
+        button(action.label, action.icon!, action.value),
+      if (folded.isNotEmpty)
+        button(l10n.actionsLabel, Icons.more_horiz_rounded, () async {
           final action = await showSheetChoices<VoidCallback>(
             context: context,
-            title: l10n.adjustments,
-            choices: extras,
+            title: l10n.actionsLabel,
+            choices: folded,
           );
           if (mounted) action?.call();
-        })
-      else
-        for (final action in extras)
-          button(action.label, action.icon!, action.value),
+        }),
       button(l10n.exitReadingMode, Icons.edit_rounded, _exitReadingMode),
     ];
     return Row(
       children: [
         button(l10n.backToLibrary, Icons.arrow_back_rounded, _close),
-        SizedBox(width: gap),
-        button(_findTooltip, Icons.search_rounded, _toggleFind),
+        if (!foldFind) ...[
+          SizedBox(width: gap),
+          button(_findTooltip, Icons.search_rounded, _toggleFind),
+        ],
         const Spacer(),
         for (var i = 0; i < right.length; i++) ...[
           if (i > 0) SizedBox(width: gap),
@@ -2275,33 +2291,25 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  Widget _readerButton(
-    bool compact,
-    String tooltip,
-    IconData icon,
-    VoidCallback onPressed, {
-    double? size,
-  }) => Material(
-    color: Colors.black.withValues(alpha: .32),
-    shape: const CircleBorder(),
-    child: IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      color: Colors.white,
-      constraints: BoxConstraints.tightFor(
-        width: size ?? (compact ? 36 : 48),
-        height: size ?? (compact ? 36 : 48),
-      ),
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        fixedSize: Size.square(size ?? (compact ? 36 : 48)),
-      ),
-      iconSize: compact ? 18 : 24,
-      icon: Icon(icon),
-    ),
-  );
+  Widget _readerButton(String tooltip, IconData icon, VoidCallback onPressed) =>
+      Material(
+        color: Colors.black.withValues(alpha: .32),
+        shape: const CircleBorder(),
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onPressed,
+          color: Colors.white,
+          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+          padding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            fixedSize: const Size.square(48),
+          ),
+          iconSize: 24,
+          icon: Icon(icon),
+        ),
+      );
 
   void _toggleMarkupSource() {
     setState(() {

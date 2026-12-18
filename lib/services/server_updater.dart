@@ -132,10 +132,21 @@ class ServerUpdater {
   /// server accepted and is restarting; the download and checksum happen
   /// server-side before it answers, so this can take a while on a slow
   /// connection.
+  ///
+  /// That synchronous download can outlast this request's timeout or a
+  /// reverse proxy's (502/504) while the server carries on updating.
+  /// Reporting failure then is wrong — the update lands anyway — so an
+  /// ambiguous answer (timeout, or 502/504 with no error body from the
+  /// server itself; the server's own refusals always carry one) falls
+  /// through to [waitForVersion] instead of failing. Only if the new
+  /// version never answers does this throw, as a timeout.
   Future<void> requestUpdate(
     String serverUrl, {
     required String token,
     required String version,
+    Duration requestTimeout = const Duration(minutes: 3),
+    Duration ambiguousWaitTimeout = const Duration(minutes: 10),
+    Duration waitInterval = const Duration(seconds: 2),
   }) async {
     final http.Response response;
     try {
@@ -148,9 +159,19 @@ class ServerUpdater {
           if (token.isNotEmpty) 'Authorization': 'Bearer $token',
         },
         body: jsonEncode({'version': version}),
-      ).timeout(const Duration(minutes: 3));
+      ).timeout(requestTimeout);
     } on ServerUpdateException {
       rethrow;
+    } on TimeoutException {
+      // Maybe still downloading server-side. Wait for the new version
+      // rather than telling the user it failed.
+      await waitForVersion(
+        serverUrl,
+        version,
+        timeout: ambiguousWaitTimeout,
+        interval: waitInterval,
+      );
+      return;
     } catch (_) {
       throw const ServerUpdateException(ServerUpdateErrorKind.unreachable);
     }
@@ -163,6 +184,18 @@ class ServerUpdater {
       }
     } catch (_) {
       // The status alone still maps to a clear message in the UI.
+    }
+    if ((response.statusCode == 502 || response.statusCode == 504) &&
+        message == null) {
+      // A proxy gave up waiting for the synchronous download; the
+      // server may still be updating. Same fall-through as a timeout.
+      await waitForVersion(
+        serverUrl,
+        version,
+        timeout: ambiguousWaitTimeout,
+        interval: waitInterval,
+      );
+      return;
     }
     throw ServerUpdateException(switch (response.statusCode) {
       401 || 403 => ServerUpdateErrorKind.unauthorized,

@@ -396,6 +396,12 @@ class ServerSelfUpdateTest(unittest.TestCase):
         self.restarted = []
         self.watchdogs = []
         main._UPDATE_LOCK = threading.Lock()
+        # The watchdog refuses to spawn under systemd (INVOCATION_ID);
+        # tests opt into that explicitly instead of inheriting whatever
+        # environment the suite happens to run in.
+        self._env = patch.dict(os.environ)
+        self._env.start()
+        os.environ.pop("INVOCATION_ID", None)
 
     def tearDown(self):
         # The fake restart does not exec, so drop the flock a real
@@ -403,6 +409,7 @@ class ServerSelfUpdateTest(unittest.TestCase):
         main._release_held_update_lock()
         shutil.rmtree(self._tmp, ignore_errors=True)
         main._UPDATE_LOCK = threading.Lock()
+        self._env.stop()
 
     def _assets(self, version="2.10.0", script_body=None, web_files=None):
         script = script_body or f'VERSION = "{version}"\n# new server\n'.encode()
@@ -702,14 +709,19 @@ class ServerSelfUpdateTest(unittest.TestCase):
                 web_backup=None,
             )
             kills = []
+            spawned = []
             clock = iter([0, 0, 100, 100, 100])
             outcome = main.run_update_watchdog(
                 marker,
                 timeout=10,
                 poll=0,
-                fetch_health=lambda port, host=None: None,
+                # Dead until the watchdog spawns the old version, then
+                # it answers as such (the post-spawn probe).
+                fetch_health=lambda port, host=None: (
+                    {"ok": True, "version": "2.9.0"} if spawned else None
+                ),
                 kill=lambda pid, sig: kills.append((pid, sig)),
-                spawn_server=lambda marker: None,
+                spawn_server=spawned.append,
                 find_listener=lambda port: ([], False),
                 sleep=lambda _: None,
                 now=lambda: next(clock, 100),
@@ -794,7 +806,9 @@ class ServerSelfUpdateTest(unittest.TestCase):
             marker,
             timeout=10,
             poll=0,
-            fetch_health=lambda port, host=None: None,
+            fetch_health=lambda port, host=None: (
+                {"ok": True, "version": "2.9.0"} if spawned else None
+            ),
             spawn_server=spawned.append,
             find_listener=lambda port: ([], False),
             sleep=lambda _: None,
@@ -807,6 +821,10 @@ class ServerSelfUpdateTest(unittest.TestCase):
             self.assertEqual(handle.read(), "old web")
         self.assertEqual(len(spawned), 1)
         self.assertFalse(os.path.exists(marker))
+        # Double rename left no aside copy behind.
+        self.assertEqual(
+            [e for e in os.listdir(self._tmp) if ".rollback-" in e], []
+        )
 
 
     def test_relative_web_dir_cleanup_keeps_the_fresh_backup(self):
@@ -876,7 +894,8 @@ class ServerSelfUpdateTest(unittest.TestCase):
             return Response()
 
         with patch.object(main.urllib.request, "urlopen", fake_urlopen):
-            for host in ("0.0.0.0", "::", "::1", "192.0.2.10", None):
+            for host in ("0.0.0.0", "::", "::1", "192.0.2.10", None,
+                         "fe80::1%eth0"):
                 self.assertTrue(main._watchdog_health(8888, host)["ok"])
         self.assertEqual(urls, [
             "http://127.0.0.1:8888/healthz",
@@ -884,6 +903,8 @@ class ServerSelfUpdateTest(unittest.TestCase):
             "http://[::1]:8888/healthz",
             "http://192.0.2.10:8888/healthz",
             "http://127.0.0.1:8888/healthz",
+            # Zone id percent-encoded, or urlopen rejects the URL.
+            "http://[fe80::1%25eth0]:8888/healthz",
         ])
 
     def test_watchdog_health_read_is_capped(self):
@@ -983,7 +1004,9 @@ class ServerSelfUpdateTest(unittest.TestCase):
             clock = iter([0, 0, 100, 100])
             outcome = main.run_update_watchdog(
                 marker, timeout=10, poll=0,
-                fetch_health=lambda port, host=None: None,
+                fetch_health=lambda port, host=None: (
+                    {"ok": True, "version": "2.9.0"} if spawned else None
+                ),
                 kill=kill_and_reap,
                 spawn_server=spawned.append,
                 find_listener=lambda port: (
@@ -1042,6 +1065,333 @@ class ServerSelfUpdateTest(unittest.TestCase):
         finally:
             sleeper.kill()
             sleeper.wait()
+
+    def test_deferred_restart_is_left_to_the_caller(self):
+        # The HTTP handler writes the 202 before scheduling the
+        # restart; perform itself must not schedule it in that mode.
+        result = self._update(self._assets(), defer_restart=True)
+        self.assertEqual(result["to"], "2.10.0")
+        self.assertEqual(self.restarted, [])
+        self.assertEqual(len(self.watchdogs), 1)
+
+    def test_manual_backups_survive_cleanup(self):
+        # web.bak-antes-do-tema is the operator's own copy, not
+        # updater state: only .bak-<x.y.z> is swept.
+        manual_web = self.web + ".bak-antes-do-tema"
+        os.makedirs(manual_web)
+        with open(os.path.join(manual_web, "index.html"), "w") as handle:
+            handle.write("manual")
+        with open(self.script + ".bak-manual", "w") as handle:
+            handle.write("manual")
+        os.makedirs(self.web + ".bak-2.8.0")
+        self._update(self._assets())
+        with open(os.path.join(manual_web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "manual")
+        self.assertTrue(os.path.exists(self.script + ".bak-manual"))
+        self.assertFalse(os.path.exists(self.web + ".bak-2.8.0"))
+
+    def test_recovery_restores_web_lost_between_swap_renames(self):
+        # Death after web -> web.bak-<from>, before staging -> web:
+        # marker pending, no web/, backup and staging both present.
+        os.rename(self.web, self.web + ".bak-2.9.0")
+        staging = self.web + ".new-2.10.0"
+        os.makedirs(staging)
+        with open(os.path.join(staging, "index.html"), "w") as handle:
+            handle.write("new web")
+        marker = self._marker()
+        # The script that died mid-swap was still the old version.
+        with patch.object(main, "VERSION", "2.9.0"):
+            self.assertTrue(
+                main._recover_missing_web(self.script, self.web)
+            )
+        with open(os.path.join(self.web, "index.html")) as handle:
+            # This script is the version the update came from, so the
+            # old bundle is the consistent one to restore.
+            self.assertEqual(handle.read(), "old web")
+        # Marker stays: a watchdog, if any, still owns the decision.
+        self.assertTrue(os.path.exists(marker))
+
+    def test_recovery_prefers_staging_when_script_is_the_new_version(self):
+        os.rename(self.web, self.web + ".bak-2.9.0")
+        staging = self.web + ".new-2.10.0"
+        os.makedirs(staging)
+        with open(os.path.join(staging, "index.html"), "w") as handle:
+            handle.write("new web")
+        self._marker()
+        with patch.object(main, "VERSION", "2.10.0"):
+            self.assertTrue(
+                main._recover_missing_web(self.script, self.web)
+            )
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "new web")
+
+    def test_recovery_fills_the_empty_dir_a_previous_start_left(self):
+        # makedirs(WEB_DIR) on the start after the death created an
+        # empty web/; recovery still restores into it.
+        os.rename(self.web, self.web + ".bak-2.9.0")
+        os.makedirs(self.web)
+        self._marker()
+        self.assertTrue(main._recover_missing_web(self.script, self.web))
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+
+    def test_recovery_never_races_a_live_updater(self):
+        # Another process holds the update flock mid-swap: recovery
+        # leaves its renames alone. Once it is gone, recovery works.
+        os.rename(self.web, self.web + ".bak-2.9.0")
+        self._marker()
+        held = main._acquire_update_file_lock(self.script)
+        try:
+            self.assertFalse(
+                main._recover_missing_web(self.script, self.web)
+            )
+            self.assertFalse(os.path.exists(self.web))
+        finally:
+            main._release_update_file_lock(held)
+        self.assertTrue(main._recover_missing_web(self.script, self.web))
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+
+    def test_update_recovers_missing_web_instead_of_going_headless(self):
+        # No marker (stale one already removed), web/ gone, but an
+        # updater backup remains: the update must restore and then
+        # update the bundle, not skip it forever.
+        os.rename(self.web, self.web + ".bak-2.9.0")
+        result = self._update(self._assets())
+        self.assertTrue(result["web_updated"])
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "new web")
+
+    def test_update_refuses_when_bundle_leftovers_are_unusable(self):
+        shutil.rmtree(self.web)
+        os.makedirs(self.web + ".bak-2.8.0")  # no index.html inside
+        with self.assertRaisesRegex(main.CliError, "web bundle is missing"):
+            self._update(self._assets())
+        self.assertEqual(self.restarted, [])
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+
+    def test_manual_backup_alone_does_not_make_it_serve_web(self):
+        shutil.rmtree(self.web)
+        manual = self.web + ".bak-antes-do-tema"
+        os.makedirs(manual)
+        with open(os.path.join(manual, "index.html"), "w") as handle:
+            handle.write("manual")
+        result = self._update(self._assets())
+        self.assertFalse(result["web_updated"])
+        self.assertTrue(os.path.isdir(manual))
+
+    def test_failed_swap_rolls_back_script_and_web(self):
+        # Watchdog spawn fails after both swaps: old script and old
+        # web come back (double rename, no aside left), marker gone.
+        def boom(backup, marker):
+            raise OSError("cannot spawn")
+
+        with self.assertRaises(OSError):
+            main.perform_server_update(
+                "2.10.0",
+                fetch=self._fetch(self._assets()),
+                restart=self.restarted.append,
+                spawn_watchdog=boom,
+                script_path=self.script,
+                web_dir=self.web,
+                current_version="2.9.0",
+            )
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+        with open(os.path.join(self.web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "old web")
+        self.assertFalse(os.path.exists(self.script + ".update.json"))
+        self.assertEqual(
+            [e for e in os.listdir(self._tmp) if ".rollback-" in e], []
+        )
+
+    def test_watchdog_restore_failure_keeps_marker(self):
+        # Backup script missing: restore raises, and the watchdog must
+        # say rollback-incomplete with the marker kept — not swallow
+        # the error and declare rolled-back.
+        self._broken_with_backups()
+        os.unlink(self.script + ".bak-2.9.0")
+        marker = self._marker(web_dir=None, web_backup=None)
+        spawned = []
+        clock = iter([0, 0, 100, 100])
+        outcome = main.run_update_watchdog(
+            marker, timeout=10, poll=0,
+            fetch_health=lambda port, host=None: None,
+            spawn_server=spawned.append,
+            find_listener=lambda port: ([], False),
+            sleep=lambda _: None,
+            now=lambda: next(clock, 100),
+        )
+        self.assertEqual(outcome, "rollback-incomplete")
+        self.assertEqual(spawned, [])
+        self.assertTrue(os.path.exists(marker))
+
+    def test_watchdog_web_restore_failure_keeps_marker(self):
+        self._broken_with_backups()
+        # web_backup is a file and web/ has no bundle: nothing usable
+        # to rename into place.
+        with open(self.web + ".bak-2.9.0", "w") as handle:
+            handle.write("not a bundle")
+        os.unlink(os.path.join(self.web, "index.html"))
+        marker = self._marker()
+        spawned = []
+        clock = iter([0, 0, 100, 100])
+        outcome = main.run_update_watchdog(
+            marker, timeout=10, poll=0,
+            fetch_health=lambda port, host=None: None,
+            spawn_server=spawned.append,
+            find_listener=lambda port: ([], False),
+            sleep=lambda _: None,
+            now=lambda: next(clock, 100),
+        )
+        self.assertEqual(outcome, "rollback-incomplete")
+        self.assertEqual(spawned, [])
+        self.assertTrue(os.path.exists(marker))
+
+    def test_watchdog_spawn_failure_and_unanswered_spawn_keep_marker(self):
+        for spawn in (
+            lambda marker: (_ for _ in ()).throw(OSError("no exec")),
+            lambda marker: None,  # spawns, but never answers
+        ):
+            self._broken_with_backups()
+            marker = self._marker(web_dir=None, web_backup=None)
+            clock = iter([0, 0, 100, 100])
+            outcome = main.run_update_watchdog(
+                marker, timeout=10, poll=0,
+                fetch_health=lambda port, host=None: None,
+                spawn_server=spawn,
+                find_listener=lambda port: ([], False),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+            self.assertEqual(outcome, "rollback-incomplete")
+            self.assertTrue(os.path.exists(marker))
+            os.unlink(marker)
+
+    def test_watchdog_listener_lookup_failure_keeps_marker(self):
+        self._broken_with_backups()
+        marker = self._marker(web_dir=None, web_backup=None)
+        spawned = []
+
+        def broken_lookup(port):
+            raise OSError("no /proc")
+
+        clock = iter([0, 0, 100, 100])
+        outcome = main.run_update_watchdog(
+            marker, timeout=10, poll=0,
+            fetch_health=lambda port, host=None: None,
+            spawn_server=spawned.append,
+            find_listener=broken_lookup,
+            sleep=lambda _: None,
+            now=lambda: next(clock, 100),
+        )
+        self.assertEqual(outcome, "rollback-incomplete")
+        self.assertEqual(spawned, [])
+        self.assertTrue(os.path.exists(marker))
+
+    def test_watchdog_under_systemd_never_spawns_a_duplicate(self):
+        # INVOCATION_ID: systemd owns the restart (RestartSec may be
+        # longer than the probe window). Files are restored, the
+        # marker stays, and no second server is spawned.
+        self._broken_with_backups()
+        marker = self._marker(web_dir=None, web_backup=None)
+        spawned = []
+        clock = iter([0, 0, 100, 100])
+        with patch.dict(os.environ, {"INVOCATION_ID": "abc123"}):
+            outcome = main.run_update_watchdog(
+                marker, timeout=10, poll=0,
+                fetch_health=lambda port, host=None: None,
+                spawn_server=spawned.append,
+                find_listener=lambda port: ([], False),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+        self.assertEqual(outcome, "rollback-incomplete")
+        self.assertEqual(spawned, [])
+        self.assertTrue(os.path.exists(marker))
+        with open(self.script) as handle:
+            self.assertIn('VERSION = "2.9.0"', handle.read())
+
+    def test_unbuffered_flag_survives_watchdog_exec_and_spawn(self):
+        with patch.object(main.subprocess, "Popen") as popen:
+            main._spawn_update_watchdog("/tmp/backup.py", "/tmp/marker.json")
+        args = popen.call_args[0][0]
+        self.assertEqual(args[1], "-u")
+
+        execs = []
+        with patch.object(main.os, "execv",
+                          side_effect=lambda exe, argv: execs.append(argv)), \
+                patch.object(main.time, "sleep", lambda _: None):
+            thread = main._schedule_restart("/tmp/main.py")
+            thread.join(timeout=5)
+        self.assertEqual(execs[0][1], "-u")
+        self.assertEqual(execs[0][2], "/tmp/main.py")
+
+        # The watchdog's own spawn of the restored server too.
+        self._broken_with_backups()
+        marker = self._marker(web_dir=None, web_backup=None)
+        clock = iter([0, 0, 100, 100])
+        with patch.object(main.subprocess, "Popen") as popen:
+            outcome = main.run_update_watchdog(
+                marker, timeout=10, poll=0,
+                fetch_health=lambda port, host=None: (
+                    {"ok": True, "version": "2.9.0"}
+                    if popen.called else None
+                ),
+                find_listener=lambda port: ([], False),
+                sleep=lambda _: None,
+                now=lambda: next(clock, 100),
+            )
+        self.assertEqual(outcome, "rolled-back")
+        self.assertEqual(popen.call_args[0][0][1], "-u")
+
+    def test_web_bundle_modes_come_from_the_tar_masked(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+            for name, content, mode in (
+                ("index.html", b"new", 0o4755),  # setuid must be masked
+                ("assets/", b"", 0o751),
+                ("assets/app.js", b"js", 0o640),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                info.mode = mode
+                if name.endswith("/"):
+                    info.type = tarfile.DIRTYPE
+                bundle.addfile(info, io.BytesIO(content))
+        staging = os.path.join(self._tmp, "staging")
+        old_umask = os.umask(0o077)
+        try:
+            main._extract_web_bundle(buffer.getvalue(), staging)
+        finally:
+            os.umask(old_umask)
+        mode = lambda path: os.stat(path).st_mode & 0o7777
+        self.assertEqual(mode(os.path.join(staging, "index.html")), 0o755)
+        self.assertEqual(mode(os.path.join(staging, "assets")), 0o751)
+        self.assertEqual(
+            mode(os.path.join(staging, "assets", "app.js")), 0o640
+        )
+
+    def test_web_root_mode_and_symlink_survive_the_update(self):
+        # web/ is a symlink to the real bundle elsewhere, with a mode
+        # the operator chose for their proxy. The swap must happen at
+        # the target, keeping both.
+        real_web = os.path.join(self._tmp, "real-web")
+        os.rename(self.web, real_web)
+        os.symlink(real_web, self.web)
+        os.chmod(real_web, 0o751)
+        result = self._update(self._assets())
+        self.assertTrue(result["web_updated"])
+        self.assertTrue(os.path.islink(self.web))
+        self.assertEqual(os.path.realpath(self.web), real_web)
+        with open(os.path.join(real_web, "index.html")) as handle:
+            self.assertEqual(handle.read(), "new web")
+        self.assertEqual(os.stat(real_web).st_mode & 0o777, 0o751)
+        with open(
+            os.path.join(real_web + ".bak-2.9.0", "index.html")
+        ) as handle:
+            self.assertEqual(handle.read(), "old web")
 
 
 class ServerUpdateEndpointTest(unittest.TestCase):
@@ -1127,18 +1477,42 @@ class ServerUpdateEndpointTest(unittest.TestCase):
 
     def test_update_with_token_reaches_the_updater(self):
         main.TOKEN = "secret-token"
+        events = []
+        original_send = main.Handler._send_json
+
+        def recording_send(handler, status, payload):
+            events.append(("send", status))
+            return original_send(handler, status, payload)
+
         with patch.object(
             main,
             "perform_server_update",
             return_value={"ok": True, "from": "2.9.0", "to": "2.10.0"},
-        ) as perform:
+        ) as perform, patch.object(
+            main, "_schedule_restart",
+            side_effect=lambda script: events.append(("restart", script)),
+        ) as schedule, patch.object(
+            main.Handler, "_send_json", recording_send
+        ):
             status, payload = self._post(
                 {"version": "2.10.0"},
                 {"Authorization": "Bearer secret-token"},
             )
+            # The restart is scheduled in the handler thread after the
+            # response is written; give it a moment to land.
+            for _ in range(100):
+                if len(events) == 2:
+                    break
+                time.sleep(0.05)
         self.assertEqual(status, 202)
         self.assertEqual(payload["to"], "2.10.0")
-        perform.assert_called_once_with("2.10.0")
+        perform.assert_called_once_with("2.10.0", defer_restart=True)
+        schedule.assert_called_once()
+        # 202 first, restart after: exec'ing first could cut the
+        # response at a proxy.
+        self.assertEqual(
+            [event[0] for event in events], ["send", "restart"]
+        )
 
     def test_client_cannot_supply_a_url_or_code(self):
         main.TOKEN = "secret-token"
@@ -1149,6 +1523,50 @@ class ServerUpdateEndpointTest(unittest.TestCase):
             )
         self.assertEqual(status, 400)
         perform.assert_not_called()
+
+    def _chunked(self, method, path, body, headers=None):
+        import http.client
+
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=5
+        )
+        try:
+            connection.request(
+                method, path, body=iter([body]),
+                headers=headers or {}, encode_chunked=True,
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_chunked_update_request_is_refused_not_read_as_latest(self):
+        # A chunked body was read as Content-Length 0 = {} = "update
+        # to latest". It must be refused before the updater runs.
+        main.TOKEN = "secret-token"
+        with patch.object(main, "perform_server_update") as perform:
+            status, _ = self._chunked(
+                "POST", "/api/server-update",
+                b'{"version": "2.10.0"}',
+                {"Content-Type": "application/json",
+                 "Authorization": "Bearer secret-token"},
+            )
+        self.assertEqual(status, 411)
+        perform.assert_not_called()
+
+    def test_chunked_put_replace_does_not_wipe_the_collection(self):
+        main.TOKEN = ""
+        os.makedirs(main.DATA_DIR, exist_ok=True)
+        documents = [{"id": "a", "updatedAt": "2026-08-27T01:00:00"}]
+        with open(os.path.join(main.DATA_DIR, "documents.json"), "w") as fh:
+            json.dump(documents, fh)
+        status, _ = self._chunked(
+            "PUT", "/api/documents", b"[]",
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 411)
+        with open(os.path.join(main.DATA_DIR, "documents.json")) as fh:
+            self.assertEqual(json.load(fh), documents)
 
 if __name__ == "__main__":
     unittest.main()

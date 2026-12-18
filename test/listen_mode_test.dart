@@ -97,7 +97,10 @@ void main() {
     await controller.updateSettings(controller.settings.copyWith(uiScale: 1.4));
     tester.view.physicalSize = const Size(320, 700);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Ouvir'));
+    // At 320px with editor-sized buttons, listen folds into the sheet.
+    await tester.tap(find.byTooltip('Ações'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ouvir'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ler o documento inteiro'));
     await tester.pumpAndSettle();
@@ -145,7 +148,7 @@ void main() {
     expect(find.byTooltip('Ouvir'), findsNothing);
     expect(find.byTooltip('IA'), findsNothing);
     // They are one tap away in the overflow sheet, not gone.
-    await tester.tap(find.byTooltip('Ajustes'));
+    await tester.tap(find.byTooltip('Ações'));
     await tester.pumpAndSettle();
     expect(find.text('Ouvir'), findsOneWidget);
     expect(find.text('IA'), findsOneWidget);

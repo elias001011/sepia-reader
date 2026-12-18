@@ -42,7 +42,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "2.10.0"
+VERSION = "2.11.0"
 # Old clients omitted the timezone. Operators can explicitly select the
 # legacy client timezone; the host's local zone is the compatibility default.
 LEGACY_TIMEZONE = os.environ.get("SEPIA_LEGACY_TIMEZONE", "")
@@ -681,6 +681,15 @@ TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".text", ".json", ".yaml", ".yml"
 # * One updater at a time across processes: an flock() held on an open
 #   fd for the whole update (no mtime stealing); the fd is O_CLOEXEC,
 #   so the re-exec drops it exactly as the new image starts.
+# * A death in the middle of the web swap must not lose the bundle for
+#   good: startup (and the next update, under the flock) restores a
+#   missing web/ from the pending marker's backup/staging or from
+#   updater-made siblings, and an install with bundle leftovers but no
+#   usable web/ refuses to update instead of silently going headless.
+# * The restart is scheduled only after the 202 response is written,
+#   so the exec cannot cut it at a proxy; the app likewise treats a
+#   POST timeout/502/504 without a server error body as "maybe
+#   updating" and waits for the new version instead of failing.
 # ---------------------------------------------------------------------------
 
 UPDATE_REPOSITORY = "elias001011/sepia-reader"
@@ -870,6 +879,13 @@ def _extract_web_bundle(data, staging):
     os.makedirs(staging)
     total = 0
     members = 0
+    # Directory modes are applied after extraction, deepest first: a
+    # read-only directory in the bundle must not block writing its own
+    # children, and the modes must survive at all — files created by
+    # hand inherit the process umask, so under umask 077 the swapped-in
+    # bundle would be unreadable to a proxy running as another user.
+    # setuid/setgid bits from the tar are never honored.
+    dir_modes = []
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
             for member in bundle:
@@ -889,6 +905,8 @@ def _extract_web_bundle(data, staging):
                 target = os.path.join(staging, *name.split("/"))
                 if member.isdir():
                     os.makedirs(target, exist_ok=True)
+                    if name != ".":
+                        dir_modes.append((target, member.mode))
                     continue
                 if not member.isfile():
                     raise CliError("web bundle contains an unsafe entry", 502)
@@ -901,13 +919,30 @@ def _extract_web_bundle(data, staging):
                     raise CliError("web bundle is unreadable", 502)
                 with open(target, "wb") as handle:
                     shutil.copyfileobj(source, handle)
-    except CliError:
+                os.chmod(target, (member.mode & 0o1777) or 0o644)
+            for target, mode in sorted(
+                dir_modes, key=lambda item: item[0].count(os.sep),
+                reverse=True,
+            ):
+                os.chmod(target, (mode & 0o1777) or 0o755)
+    except (CliError, tarfile.TarError, OSError, EOFError) as error:
+        # A read-only directory mode applied above must not make the
+        # staging tree undeletable.
+        for target, _mode in dir_modes:
+            try:
+                os.chmod(target, 0o755)
+            except OSError:
+                pass
         shutil.rmtree(staging, ignore_errors=True)
-        raise
-    except (tarfile.TarError, OSError, EOFError) as error:
-        shutil.rmtree(staging, ignore_errors=True)
+        if isinstance(error, CliError):
+            raise
         raise CliError(f"web bundle could not be extracted: {error}", 502) from error
     if not os.path.isfile(os.path.join(staging, "index.html")):
+        for target, _mode in dir_modes:
+            try:
+                os.chmod(target, 0o755)
+            except OSError:
+                pass
         shutil.rmtree(staging, ignore_errors=True)
         raise CliError("web bundle has no index.html", 502)
 
@@ -936,9 +971,24 @@ def _restore_file(backup, path):
         _atomic_replace_file(path, handle.read())
 
 
+def _remove_tree(path):
+    """Best-effort rmtree that chmods read-only bundle dirs out of the way."""
+
+    def _chmod_and_retry(func, target, _exc_info):
+        try:
+            os.chmod(target, 0o755)
+            func(target)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, ignore_errors=True, onerror=_chmod_and_retry)
+
+
 def _spawn_update_watchdog(backup_script, marker_path):
     subprocess.Popen(
-        [sys.executable, backup_script, "--update-watchdog", marker_path],
+        # -u: the operator may have started the server unbuffered; the
+        # watchdog (and the re-exec below) must not silently lose that.
+        [sys.executable, "-u", backup_script, "--update-watchdog", marker_path],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -949,11 +999,18 @@ def _spawn_update_watchdog(backup_script, marker_path):
 
 def _schedule_restart(script):
     def restart():
-        # Give the HTTP response a moment to reach the app first.
+        # Give the HTTP response a moment to reach the app first. The
+        # handler only schedules this after the 202 is written (see
+        # _server_update), so this pause is just belt and braces for
+        # the proxy in between.
         time.sleep(0.5)
-        os.execv(sys.executable, [sys.executable, script, *sys.argv[1:]])
+        os.execv(
+            sys.executable, [sys.executable, "-u", script, *sys.argv[1:]]
+        )
 
-    threading.Thread(target=restart, daemon=True).start()
+    thread = threading.Thread(target=restart, daemon=True)
+    thread.start()
+    return thread
 
 
 def _pid_start_time(pid):
@@ -1141,12 +1198,18 @@ def _cleanup_old_backups(script, web, keep_backup, keep_web_backup):
         for entry in entries:
             if not entry.startswith(prefix):
                 continue
+            # Only backups this updater made (``.bak-<x.y.z>``) are
+            # swept. An operator's manual ``web.bak-antes-do-tema`` is
+            # theirs; deleting it here destroyed exactly the copy they
+            # kept on purpose.
+            if not _UPDATE_VERSION_RE.fullmatch(entry[len(prefix):]):
+                continue
             path = os.path.join(directory, entry)
             if os.path.realpath(path) == keep_real:
                 continue  # never the backup this update just made
             try:
                 if os.path.isdir(path) and not os.path.islink(path):
-                    shutil.rmtree(path, ignore_errors=True)
+                    _remove_tree(path)
                 else:
                     os.unlink(path)
             except OSError:
@@ -1155,6 +1218,169 @@ def _cleanup_old_backups(script, web, keep_backup, keep_web_backup):
     sweep(script, keep_backup)
     sweep(web, keep_web_backup)
 
+
+def _swap_back_web(web_dir, web_backup):
+    """Rename ``web_backup`` into ``web_dir``'s place, or raise OSError.
+
+    Double rename instead of rmtree-then-rename: the current bundle is
+    first moved aside, so a death (or a failed second rename) never
+    leaves the install with no ``web/`` at all — the aside copy can be
+    renamed back, and startup recovery can still find a bundle.
+    """
+    if os.path.islink(web_backup) or not os.path.isdir(web_backup):
+        raise OSError(f"web backup {web_backup} is not a directory")
+    aside = None
+    if os.path.lexists(web_dir):
+        aside = f"{web_dir}.rollback-{uuid.uuid4().hex[:12]}"
+        os.rename(web_dir, aside)
+    try:
+        os.rename(web_backup, web_dir)
+    except BaseException:
+        if aside is not None:
+            try:
+                os.rename(aside, web_dir)
+            except OSError:
+                pass
+        raise
+    if aside is not None:
+        if os.path.isdir(aside) and not os.path.islink(aside):
+            _remove_tree(aside)
+        else:
+            _remove_quietly(aside)
+
+
+def _web_sibling_candidates(web):
+    """Updater-made ``web.bak-<x.y.z>`` / ``web.new-<x.y.z>`` siblings.
+
+    Returns (backups, stagings), each a list of (version_tuple, path)
+    newest first. Manual names (``web.bak-antes-do-tema``) are not
+    updater state and never count as evidence or recovery material.
+    """
+    directory = os.path.dirname(os.path.abspath(web))
+    base = os.path.basename(os.path.normpath(web))
+    backups, stagings = [], []
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return backups, stagings
+    for entry in entries:
+        for kind, found in ((".bak-", backups), (".new-", stagings)):
+            prefix = base + kind
+            if entry.startswith(prefix) and _UPDATE_VERSION_RE.fullmatch(
+                entry[len(prefix):]
+            ):
+                found.append(
+                    (_version_tuple(entry[len(prefix):]),
+                     os.path.join(directory, entry))
+                )
+    backups.sort(reverse=True)
+    stagings.sort(reverse=True)
+    return backups, stagings
+
+
+def _usable_web_bundle(path):
+    return (
+        path is not None
+        and os.path.isdir(path)
+        and not os.path.islink(path)
+        and os.path.isfile(os.path.join(path, "index.html"))
+    )
+
+
+def _recover_missing_web(script=None, web_dir=None, lock_held=False):
+    """Restore a ``web/`` lost to a death in the middle of the swap.
+
+    The swap renames ``web`` to ``web.bak-<from>`` and then the staging
+    bundle into place; a process death between those renames used to
+    leave no ``web/`` at all, after which the install looked headless
+    forever and every later update skipped the bundle. On startup (and
+    at the start of an update, under the update flock) a pending
+    marker plus a missing ``web/`` plus a surviving backup/staging
+    bundle restores one of them: the backup when this script is the
+    version the update came from, the staging bundle when it is the
+    version the update went to, either otherwise. Without a usable
+    marker, updater-made siblings next to the configured web dir are
+    the evidence. The marker is left in place: a live watchdog still
+    owns the confirm/rollback decision, and without one it goes stale
+    on its own. Returns True when a bundle was restored. Never raises:
+    recovery must not stop the sync API from serving.
+
+    Unless the caller already holds it (``lock_held``, the update
+    path), recovery takes the update flock first: if another process
+    is mid-update, its swap owns these renames and recovery must not
+    race it. A dead updater's flock is already gone, so the cases
+    above are never blocked by it.
+    """
+    script = os.path.abspath(script or _script_path())
+    file_lock = None
+    if not lock_held:
+        # Only an existing lock file can mean a live updater (it
+        # creates the file before swapping anything), so recovery
+        # never creates one just by starting the server.
+        lock_path = script + ".update.lock"
+        if fcntl is not None and os.path.exists(lock_path):
+            try:
+                fd = os.open(
+                    lock_path,
+                    os.O_RDONLY | getattr(os, "O_CLOEXEC", 0),
+                )
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            file_lock = (lock_path, fd, None)
+        elif fcntl is None:
+            try:
+                age = time.time() - os.lstat(lock_path).st_mtime
+            except OSError:
+                age = None
+            if age is not None and age < _UPDATE_PENDING_WINDOW:
+                return False
+    try:
+        marker_path = _update_marker_path(script)
+        marker = None
+        try:
+            with open(marker_path, "r", encoding="utf-8") as handle:
+                candidate = json.load(handle)
+            if _valid_update_marker(candidate, marker_path):
+                marker = candidate
+        except (OSError, ValueError):
+            marker = None
+        if marker is not None and marker.get("web_dir"):
+            web = os.path.normpath(marker["web_dir"])
+            ordered = []
+            backup, staging = marker.get("web_backup"), (
+                f"{web}.new-{marker['to']}"
+            )
+            if VERSION == marker["to"]:
+                ordered = [staging, backup]
+            else:
+                ordered = [backup, staging]
+        else:
+            # realpath, as in perform_server_update: a symlinked web
+            # dir's bundle lives at the target, and so do its siblings.
+            web = os.path.realpath(web_dir or WEB_DIR)
+            backups, stagings = _web_sibling_candidates(web)
+            ordered = [path for _v, path in backups] + [
+                path for _v, path in stagings
+            ]
+        if os.path.isfile(os.path.join(web, "index.html")):
+            return False
+        if os.path.lexists(web):
+            # An empty directory is what a previous start's makedirs
+            # left behind; anything with content is the operator's and
+            # is not clobbered.
+            if os.path.islink(web) or not os.path.isdir(web) or os.listdir(web):
+                return False
+            os.rmdir(web)
+        for path in ordered:
+            if _usable_web_bundle(path):
+                os.rename(path, web)
+                return True
+    except Exception:
+        return False
+    finally:
+        _release_update_file_lock(file_lock)
+    return False
 
 
 def perform_server_update(
@@ -1165,6 +1391,7 @@ def perform_server_update(
     script_path=None,
     web_dir=None,
     current_version=None,
+    defer_restart=False,
 ):
     """Download, verify, swap and restart. Raises CliError on refusal.
 
@@ -1172,6 +1399,13 @@ def perform_server_update(
     production the download is GitHub-only, the restart is an exec of the
     new script with the same argv/environment, and the watchdog is a
     detached copy of the old script.
+
+    ``defer_restart`` leaves scheduling the restart to the caller: the
+    HTTP handler must write the 202 before the exec is even scheduled,
+    or a proxy in between can cut the response and the app reports a
+    failure for an update that is in fact restarting. The caller then
+    owns calling ``_schedule_restart`` — including when writing the
+    response fails, since the swap and the watchdog already happened.
     """
     global _HELD_UPDATE_FILE_LOCK
     fetch = fetch or _fetch_bytes
@@ -1179,9 +1413,12 @@ def perform_server_update(
     spawn_watchdog = spawn_watchdog or _spawn_update_watchdog
     # Absolute from here on: a relative SEPIA_WEB_DIR must not make the
     # backup cleanup (or the watchdog, whose cwd may differ) compare
-    # or resolve paths against the wrong directory.
+    # or resolve paths against the wrong directory. The web dir is also
+    # realpath'd, like the script: renaming a symlinked ``web`` aside
+    # and a real directory into its place would orphan the target the
+    # symlink (and the operator's layout) points at.
     script = os.path.abspath(script_path or _script_path())
-    web = os.path.abspath(web_dir or WEB_DIR)
+    web = os.path.realpath(web_dir or WEB_DIR)
     current = current_version or VERSION
     if not _UPDATE_LOCK.acquire(blocking=False):
         raise CliError("an update is already in progress", 409)
@@ -1196,7 +1433,25 @@ def perform_server_update(
                 f"version {target} is not newer than the running {current}",
                 409,
             )
+        # A web/ lost to a death mid-swap is restored first (under the
+        # flock, and after the pending-marker refusal above, so no live
+        # watchdog is raced): without this the install looks headless
+        # and this update would skip the bundle again, forever.
+        if not os.path.isfile(os.path.join(web, "index.html")):
+            _recover_missing_web(script, web, lock_held=True)
         serves_web = os.path.isfile(os.path.join(web, "index.html"))
+        if not serves_web:
+            backups, stagings = _web_sibling_candidates(web)
+            if backups or stagings:
+                # Updater-made bundle siblings prove this install does
+                # serve the web, but none was usable enough to restore.
+                # Refuse loudly instead of silently going headless.
+                evidence = (backups + stagings)[0][1]
+                raise CliError(
+                    f"web bundle is missing but {evidence} remains; "
+                    "restore web/ (or remove the leftover) and try again",
+                    503,
+                )
         _probe_writable(os.path.dirname(script) or ".")
         if serves_web:
             _probe_writable(os.path.dirname(web) or ".")
@@ -1230,6 +1485,14 @@ def perform_server_update(
             )
             staging = f"{web}.new-{target}"
             _extract_web_bundle(web_data, staging)
+            # The bundle root takes the old web dir's mode: the tar's
+            # entries carry their own modes, but the root is ours, and
+            # an operator who made web/ group/other-readable for their
+            # proxy must not lose that to the umask on every update.
+            try:
+                shutil.copymode(web, staging)
+            except OSError:
+                pass
 
         backup = f"{script}.bak-{current}"
         web_backup = f"{web}.bak-{current}" if serves_web else None
@@ -1272,7 +1535,7 @@ def perform_server_update(
             )
             if serves_web:
                 if os.path.isdir(web_backup):
-                    shutil.rmtree(web_backup)
+                    _remove_tree(web_backup)
                 os.rename(web, web_backup)
                 try:
                     os.rename(staging, web)
@@ -1288,19 +1551,29 @@ def perform_server_update(
         except BaseException:
             # Anything failing before the restart leaves the old version
             # exactly as it was: restore whatever was already swapped.
+            # Each restore step is wrapped: a failing rollback must not
+            # mask the original error, and the marker is only removed
+            # when the rollback actually completed — kept, it blocks
+            # the next update for the pending window and lets startup
+            # recovery find the bundle instead of losing it silently.
+            rollback_failed = False
             if swapped_script:
-                _restore_file(backup, script)
-            if swapped_web and os.path.isdir(web_backup):
-                shutil.rmtree(web, ignore_errors=True)
-                os.rename(web_backup, web)
+                try:
+                    _restore_file(backup, script)
+                except OSError:
+                    rollback_failed = True
+            if swapped_web:
+                try:
+                    _swap_back_web(web, web_backup)
+                except OSError:
+                    rollback_failed = True
             if staging and os.path.isdir(staging):
-                shutil.rmtree(staging, ignore_errors=True)
-            try:
-                os.unlink(marker_path)
-            except FileNotFoundError:
-                pass
+                _remove_tree(staging)
+            if not rollback_failed:
+                _remove_quietly(marker_path)
             raise
-        restart(script)
+        if not defer_restart:
+            restart(script)
         restarting = True
         return {
             "ok": True,
@@ -1357,7 +1630,13 @@ def _probe_host(host):
 
 def _watchdog_health(port, host=None):
     probe = _probe_host(host)
-    authority = f"[{probe}]" if ":" in probe and not probe.startswith("[") else probe
+    if ":" in probe and not probe.startswith("["):
+        # A link-local bind carries a zone id (fe80::1%eth0); in a URL
+        # the % must be percent-encoded (%25) or urlopen rejects it
+        # and a healthy update bound to that interface rolls back.
+        authority = f"[{probe.replace('%', '%25')}]"
+    else:
+        authority = probe
     try:
         with urllib.request.urlopen(
             f"http://{authority}:{port}/healthz", timeout=3
@@ -1613,6 +1892,21 @@ def run_update_watchdog(
     update_pending and new updates stay refused for the pending
     window, while the restored files mean the next supervisor/operator
     restart of that process comes up on the old version.
+
+    Every rollback step is wrapped the same way: a failed restore,
+    rename, listener lookup or spawn returns "rollback-incomplete"
+    with the marker kept, never an exception that kills the watchdog
+    and never a "rolled-back" that was not verified — after spawning
+    the old version the watchdog probes /healthz for it before the
+    marker may be removed.
+
+    Under systemd (``INVOCATION_ID`` in the environment, inherited
+    from the unit) the watchdog never spawns its own copy: a
+    supervisor with RestartSec longer than the probe window would
+    otherwise bring up a second server next to the watchdog's. The
+    marker stays and the supervisor's restart loads the restored
+    files. The cost, accepted: a unit with Restart=no stays down
+    until the operator restarts it, with update_pending saying why.
     """
     fetch_health = fetch_health or _watchdog_health
     kill = kill or os.kill
@@ -1630,11 +1924,18 @@ def run_update_watchdog(
     def unchanged():
         return _marker_unchanged(marker_path, marker_bytes)
 
+    def safe_health():
+        try:
+            health = fetch_health(marker["port"], host)
+        except Exception:
+            return None
+        return health if isinstance(health, dict) else None
+
     deadline = now() + timeout
     while now() < deadline:
         if not unchanged():
             return "superseded"
-        health = fetch_health(marker["port"], host)
+        health = safe_health()
         if health and health.get("ok") and health.get("version") == marker["to"]:
             if not unchanged():
                 return "superseded"
@@ -1645,29 +1946,40 @@ def run_update_watchdog(
     if not unchanged():
         return "superseded"
     # Roll back: restore files first, then stop the broken process, then
-    # make sure something is serving the old version again.
+    # make sure something is serving the old version again. A restore
+    # that fails is not papered over: the marker stays, nothing is
+    # killed or spawned on top of half-restored files, and the outcome
+    # says the rollback did not finish.
+    restore_failed = False
     try:
         _restore_file(marker["backup"], marker["script"])
     except OSError:
-        pass
+        restore_failed = True
     web_dir, web_backup = marker.get("web_dir"), marker.get("web_backup")
-    if (
-        web_dir
-        and web_backup
-        and os.path.isdir(web_backup)
-        and not os.path.islink(web_backup)
-    ):
-        if os.path.islink(web_dir) or os.path.isfile(web_dir):
-            _remove_quietly(web_dir)
+    if web_dir and web_backup:
+        if os.path.isdir(web_backup) and not os.path.islink(web_backup):
+            try:
+                _swap_back_web(web_dir, web_backup)
+            except OSError:
+                restore_failed = True
+        elif os.path.isfile(os.path.join(web_dir, "index.html")):
+            # Backup gone but a bundle in place: startup recovery
+            # already renamed the backup home (see
+            # _recover_missing_web), so the web side is restored.
+            pass
         else:
-            shutil.rmtree(web_dir, ignore_errors=True)
-        os.rename(web_backup, web_dir)
+            restore_failed = True
+    if restore_failed:
+        return "rollback-incomplete"
 
     def stop(pid, confirm):
         for sig in (signal.SIGTERM, signal.SIGKILL):
             # Re-confirm before each signal: the process may have died
             # and its PID been reused since the last check.
-            if not confirm(pid):
+            try:
+                if not confirm(pid):
+                    return
+            except Exception:
                 return
             try:
                 kill(pid, sig)
@@ -1681,12 +1993,16 @@ def run_update_watchdog(
                 return
 
     pid = marker.get("pid")
-    if (
-        isinstance(pid, int)
-        and pid != os.getpid()
-        and _pid_alive(pid)
-        and _pid_is_expected_server(pid, marker)
-    ):
+    try:
+        expected_alive = (
+            isinstance(pid, int)
+            and pid != os.getpid()
+            and _pid_alive(pid)
+            and _pid_is_expected_server(pid, marker)
+        )
+    except Exception:
+        expected_alive = False
+    if expected_alive:
         stop(pid, lambda p: _pid_is_expected_server(p, marker))
 
     def probe_restored():
@@ -1694,7 +2010,7 @@ def run_update_watchdog(
         # brought the restored old version up; only spawn our own copy
         # if the port stays dead, so two servers never fight over it.
         for _ in range(20):
-            health = fetch_health(marker["port"], host)
+            health = safe_health()
             if health and health.get("ok") and health.get("version") == marker["from"]:
                 return True
             sleep(0.5)
@@ -1703,8 +2019,16 @@ def run_update_watchdog(
     def finish_rolled_back():
         if not unchanged():
             return "superseded"
-        _remove_quietly(marker_path)
+        if not _remove_quietly(marker_path):
+            return "rollback-incomplete"
         return "rolled-back"
+
+    def lookup_listener():
+        try:
+            pids, occupied = find_listener(marker["port"])
+        except Exception:
+            return None, True
+        return [p for p in pids if p != os.getpid()], occupied
 
     if probe_restored():
         return finish_rolled_back()
@@ -1713,20 +2037,22 @@ def run_update_watchdog(
     # The old version is not answering. Either the port is dead (spawn
     # our own copy) or something still holds it — typically the broken
     # build restarted by a supervisor under a new PID.
-    listener_pids, occupied = find_listener(marker["port"])
-    listener_pids = [p for p in listener_pids if p != os.getpid()]
+    listener_pids, occupied = lookup_listener()
     if occupied:
-        if listener_pids and all(
-            _pid_is_restarted_server(p, marker) for p in listener_pids
-        ):
+        try:
+            confirmed = bool(listener_pids) and all(
+                _pid_is_restarted_server(p, marker) for p in listener_pids
+            )
+        except Exception:
+            confirmed = False
+        if confirmed:
             for listener in listener_pids:
                 stop(listener, lambda p: _pid_is_restarted_server(p, marker))
             if probe_restored():
                 return finish_rolled_back()
             if not unchanged():
                 return "superseded"
-            listener_pids, occupied = find_listener(marker["port"])
-            listener_pids = [p for p in listener_pids if p != os.getpid()]
+            listener_pids, occupied = lookup_listener()
             if occupied:
                 # Still held (kill failed or it respawned broken):
                 # leave the marker for the next restart to resolve.
@@ -1738,25 +2064,44 @@ def run_update_watchdog(
             return "rollback-incomplete"
     if not unchanged():
         return "superseded"
-    if spawn_server is not None:
-        spawn_server(marker)
-    else:
-        subprocess.Popen(
-            [sys.executable, marker["script"], *marker.get("argv", [])],
-            cwd=marker.get("cwd") or None,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
-    return finish_rolled_back()
+    if "INVOCATION_ID" in os.environ:
+        # systemd owns restarting this service (see docstring): with
+        # RestartSec beyond the probe window, spawning here would put
+        # a second server next to the supervisor's. Files are already
+        # restored, so its restart comes up on the old version; the
+        # marker stays until it goes stale.
+        return "rollback-incomplete"
+    try:
+        if spawn_server is not None:
+            spawn_server(marker)
+        else:
+            subprocess.Popen(
+                [sys.executable, "-u", marker["script"],
+                 *marker.get("argv", [])],
+                cwd=marker.get("cwd") or None,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except Exception:
+        return "rollback-incomplete"
+    # Spawned is not serving: only a /healthz answering as the old
+    # version earns removing the marker and calling this rolled back.
+    if probe_restored():
+        return finish_rolled_back()
+    return "rollback-incomplete"
 
 def _remove_quietly(path):
+    """Unlink if present; True when the path is gone afterwards."""
     try:
         os.unlink(path)
     except FileNotFoundError:
-        pass
+        return True
+    except OSError:
+        return False
+    return True
 
 
 class Server(ThreadingHTTPServer):
@@ -1800,7 +2145,28 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _reject_chunked(self):
+        """Refuse Transfer-Encoding bodies outright, or return False.
+
+        BaseHTTPRequestHandler does not decode chunked requests, so a
+        chunked body read as Content-Length 0 was silently an empty
+        body: a chunked update request meant "latest" and a chunked
+        PUT replace wiped the collection with the default. Length
+        Required (411) is the honest answer; the connection closes so
+        the unread chunks are never parsed as the next request.
+        """
+        if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
+            return False
+        self.close_connection = True
+        self._send_json(411, {"error": "chunked request bodies are not accepted; send Content-Length"})
+        return True
+
     def _json_body(self):
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            raise CliError(
+                "chunked request bodies are not accepted; send Content-Length",
+                411,
+            )
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -1813,6 +2179,8 @@ class Handler(BaseHTTPRequestHandler):
             raise CliError("invalid json")
 
     def do_POST(self):
+        if self._reject_chunked():
+            return
         route = urllib.parse.urlsplit(self.path).path
         if route == "/api/server-update":
             self._server_update()
@@ -2031,8 +2399,22 @@ class Handler(BaseHTTPRequestHandler):
             body = self._json_body() if int(self.headers.get("Content-Length", "0")) else {}
             if not isinstance(body, dict) or any(k != "version" for k in body):
                 raise CliError("only an optional version may be sent")
-            result = perform_server_update(body.get("version"))
-            self._send_json(202, result)
+            result = perform_server_update(
+                body.get("version"), defer_restart=True
+            )
+            # The restart is scheduled only after the 202 is written:
+            # exec'ing first could cut the response at the proxy and
+            # the app would report failure for a restarting update.
+            # It is scheduled even if writing fails — the swap and the
+            # watchdog already happened, and not restarting would let
+            # the watchdog roll back a good update.
+            try:
+                self._send_json(202, result)
+                self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                _schedule_restart(_script_path())
         except CliError as error:
             self._send_json(error.status, {"error": str(error)})
         except (ValueError, OSError) as error:
@@ -2089,6 +2471,8 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(head_only=True)
 
     def do_PUT(self):
+        if self._reject_chunked():
+            return
         route = urllib.parse.urlsplit(self.path).path
         if route == "/api/tts/manage":
             self._manage_tts(write=True)
@@ -2165,6 +2549,11 @@ def main():
         print(json.dumps(server_config()))
         return
     legacy_timezone()  # Fail before serving if an explicitly configured IANA zone is invalid.
+    # Restore a web/ lost to a death mid-update-swap before makedirs
+    # creates an empty one that would mask the loss (see
+    # _recover_missing_web). Best-effort: never blocks serving.
+    if _recover_missing_web():
+        print("Sepia server restored web bundle lost during an update")
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(WEB_DIR, exist_ok=True)
     server = _server_class(HOST)((HOST, PORT), Handler)

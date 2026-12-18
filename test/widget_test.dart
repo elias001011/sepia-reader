@@ -64,7 +64,7 @@ void main() {
               widget is IconButton && widget.tooltip == 'Voltar à biblioteca',
         ),
       ),
-      const Size(36, 36),
+      const Size(48, 48),
     );
     await tester.pump(const Duration(seconds: 4));
     expect(
@@ -151,9 +151,9 @@ void main() {
       // Bookmarks never fold into the overflow sheet.
       expect(button('Marcar esta posição'), findsOneWidget);
       expect(button('Marcadores'), findsOneWidget);
-      expect(button('Ajustes'), findsOneWidget); // the overflow button
+      expect(button('Ações'), findsOneWidget); // the overflow button
 
-      await tester.tap(button('Ajustes'));
+      await tester.tap(button('Ações'));
       await tester.pumpAndSettle();
       // Well past the 4s auto-hide: with the sheet open the bar stays.
       await tester.pump(const Duration(seconds: 6));

@@ -156,6 +156,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
         widget.controller.folderById(_currentFolderId!) == null) {
       _currentFolderId = null;
     }
+    // Prune ghost selection: entries deleted elsewhere (sync landing,
+    // another window) must not keep the selection bar alive with a
+    // count of things that no longer exist.
+    if (_selectedDocIds.isNotEmpty) {
+      final liveIds = {
+        for (final document in widget.controller.documents) document.id,
+      };
+      _selectedDocIds.retainWhere(liveIds.contains);
+    }
+    if (_selectedFolderIds.isNotEmpty) {
+      final liveIds = {
+        for (final folder in widget.controller.folders) folder.id,
+      };
+      _selectedFolderIds.retainWhere(liveIds.contains);
+    }
     if (_query.trim().isNotEmpty) {
       final signature = _corpusSignature(widget.controller.documents);
       if (signature != _searchedCorpusSignature) {

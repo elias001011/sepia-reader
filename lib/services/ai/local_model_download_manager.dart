@@ -96,14 +96,30 @@ class LocalModelDownloadManager extends ChangeNotifier {
     final job = _jobs[model.id];
     if (job == null) return;
     job.cancelToken.cancel();
-    if (job.state == LocalModelDownloadState.queued) {
+    if (job.state == LocalModelDownloadState.queued ||
+        job.state == LocalModelDownloadState.failed) {
       _queue.remove(model.id);
       _jobs.remove(model.id);
     }
     notifyListeners();
   }
 
+  /// Clears a failed job so its model can be tried again cleanly.
+  void dismiss(LocalSummaryModel model) {
+    final job = _jobs[model.id];
+    if (job == null || job.state != LocalModelDownloadState.failed) return;
+    _jobs.remove(model.id);
+    notifyListeners();
+  }
+
   Future<void> remove(LocalSummaryModel model) async {
+    // Never delete the model file out from under a queued/running
+    // download: the drain would rename its partial over the deletion
+    // and mark the model installed again. Cancel first, then remove.
+    // A failed job is dismissed along with its partial.
+    final job = _jobs[model.id];
+    if (job != null && job.state != LocalModelDownloadState.failed) return;
+    if (job != null) _jobs.remove(model.id);
     await engine.delete(model);
     _installed.remove(model.id);
     notifyListeners();

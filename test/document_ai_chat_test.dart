@@ -11,7 +11,6 @@ import 'package:sepia_reader/models/syncable.dart';
 import 'package:sepia_reader/services/ai/ai_config.dart';
 import 'package:sepia_reader/services/ai/document_chat.dart';
 import 'package:sepia_reader/services/ai/gemini_summary_client.dart';
-import 'package:sepia_reader/services/ai/summary_generation_manager.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -813,10 +812,7 @@ void main() {
       await waitChatIdle(controller, document.id);
       expect(controller.documentById(document.id), isNull);
       expect(controller.aiChatForDocument(document.id), isNull);
-      expect(
-        controller.aiChatGeneration.jobFor(document.id)?.state,
-        SummaryGenerationState.cancelled,
-      );
+      expect(controller.aiChatGeneration.jobFor(document.id), isNull);
       controller.dispose();
     });
 
@@ -847,10 +843,7 @@ void main() {
       releaseChat.complete();
       await waitChatIdle(controller, inFolder.id);
       expect(controller.aiChatForDocument(inFolder.id), isNull);
-      expect(
-        controller.aiChatGeneration.jobFor(inFolder.id)?.state,
-        SummaryGenerationState.cancelled,
-      );
+      expect(controller.aiChatGeneration.jobFor(inFolder.id), isNull);
 
       final startedSummary = Completer<void>();
       final releaseSummary = Completer<void>();
@@ -869,10 +862,7 @@ void main() {
       releaseSummary.complete();
       await waitSummaryIdle(controller, loose.id);
       expect(controller.summaryForDocument(loose.id), isNull);
-      expect(
-        controller.summaryGeneration.jobFor(loose.id)?.state,
-        SummaryGenerationState.cancelled,
-      );
+      expect(controller.summaryGeneration.jobFor(loose.id), isNull);
       controller.dispose();
     });
 
@@ -905,10 +895,7 @@ void main() {
         await waitChatIdle(controller, main.id);
         expect(controller.summaryForDocument(chosen.id), isNull);
         expect(controller.aiChatForDocument(main.id), isNull);
-        expect(
-          controller.aiChatGeneration.jobFor(main.id)?.state,
-          SummaryGenerationState.cancelled,
-        );
+        expect(controller.aiChatGeneration.jobFor(main.id), isNull);
         controller.dispose();
       },
     );

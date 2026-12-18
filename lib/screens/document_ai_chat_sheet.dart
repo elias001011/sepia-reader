@@ -7,6 +7,7 @@ import '../l10n/l10n.dart';
 import '../models/document_ai_chat.dart';
 import '../models/library_document.dart';
 import '../services/ai/ai_config.dart';
+import '../services/ai/document_chat.dart';
 import '../services/ai/gemini_summary_client.dart';
 import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_summary_engine.dart';
@@ -49,9 +50,16 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   AiSummaryConfig? _config;
   bool _localInstalled = false;
   String? _excerpt;
-  String? _notice;
   bool _sending = false;
   final _questionController = TextEditingController();
+  final _scrollController = ScrollController();
+
+  /// Whether the view should follow new messages to the end: true on
+  /// open and after sending, false once the user scrolls up to read
+  /// history (an arriving answer must not yank them back down).
+  bool _stickToBottom = true;
+  int _seenMessageCount = -1;
+  bool _scrollScheduled = false;
 
   LocalSummaryEngine get _localEngine =>
       widget.localEngine ?? createLocalSummaryEngine();
@@ -70,13 +78,38 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   void initState() {
     super.initState();
     _excerpt = widget.initialExcerpt;
+    _scrollController.addListener(_onScroll);
     unawaited(_loadConfig());
   }
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _questionController.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    _stickToBottom = position.maxScrollExtent - position.pixels < 120;
+  }
+
+  /// Jumps to the newest message. A virtualized list only learns its
+  /// real extent as the bottom items build, so repeat for a few
+  /// frames until the extent stops growing.
+  void _scheduleScrollToEnd({int framesLeft = 4}) {
+    if (_scrollScheduled || framesLeft <= 0) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.maxScrollExtent > position.pixels) {
+        _scrollController.jumpTo(position.maxScrollExtent);
+        _scheduleScrollToEnd(framesLeft: framesLeft - 1);
+      }
+    });
   }
 
   Future<void> _loadConfig() async {
@@ -127,10 +160,8 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
       return;
     }
     final excerpt = _excerpt;
-    setState(() {
-      _sending = true;
-      _notice = null;
-    });
+    _stickToBottom = true;
+    setState(() => _sending = true);
     try {
       final accepted = await widget.controller.startAiChatQuestion(
         document: document,
@@ -160,7 +191,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
         .aiChatForDocument(document.id)
         ?.lastUserMessage;
     if (config == null || last == null || !_aiReady) return;
-    setState(() => _notice = null);
+    _stickToBottom = true;
     await widget.controller.startAiChatQuestion(
       document: document,
       config: config,
@@ -184,8 +215,11 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
       ),
     );
     if (chosen == null || chosen.isEmpty || !mounted) return;
-    setState(() => _notice = null);
-    final plan = await widget.controller.attachAiChatContext(
+    _stickToBottom = true;
+    // The outcome is kept by the controller (aiChatAttachPlan), so
+    // closing this window while summaries generate does not lose it:
+    // build() reads it from there, whenever the window is open.
+    await widget.controller.attachAiChatContext(
       document: document,
       config: config,
       localeTag: _localeTag,
@@ -193,21 +227,24 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
       client: widget.client,
       localEngine: widget.localEngine,
     );
-    if (!mounted || plan == null) return;
+  }
+
+  /// The attach outcome as lines for the window, or null when there
+  /// is nothing to report.
+  String? _attachNotice(AiChatContextPlan? plan) {
+    if (plan == null) return null;
     final l10n = context.l10n;
-    setState(() {
-      _notice = [
-        if (plan.attachments.isNotEmpty)
-          l10n.aiChatContextAttached(
-            plan.attachments.map((a) => a.title).join(', '),
-          ),
-        if (plan.overBudgetTitles.isNotEmpty)
-          l10n.aiChatContextOverBudget(plan.overBudgetTitles.join(', ')),
-        if (plan.unavailableTitles.isNotEmpty)
-          l10n.aiChatContextUnavailable(plan.unavailableTitles.join(', ')),
-      ].join('\n');
-      if (_notice!.isEmpty) _notice = null;
-    });
+    final notice = [
+      if (plan.attachments.isNotEmpty)
+        l10n.aiChatContextAttached(
+          plan.attachments.map((a) => a.title).join(', '),
+        ),
+      if (plan.overBudgetTitles.isNotEmpty)
+        l10n.aiChatContextOverBudget(plan.overBudgetTitles.join(', ')),
+      if (plan.unavailableTitles.isNotEmpty)
+        l10n.aiChatContextUnavailable(plan.unavailableTitles.join(', ')),
+    ].join('\n');
+    return notice.isEmpty ? null : notice;
   }
 
   Future<void> _editExcerpt() async {
@@ -255,7 +292,6 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
     );
     if (!confirmed || !mounted) return;
     await widget.controller.deleteDocumentAiChat(widget.documentId);
-    if (mounted) setState(() => _notice = null);
   }
 
   String _failureText(SummaryFailure failure) => switch (failure) {
@@ -285,65 +321,81 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
         );
         final generating = job?.state == SummaryGenerationState.running;
         final cancelled = job?.state == SummaryGenerationState.cancelled;
-        final jobError =
-            job == null || generating || cancelled || job.failure == null
+        final jobError = job == null || generating || cancelled
+            ? null
+            : job.documentChanged
+            ? l10n.aiChatDocumentChanged
+            : job.failure == null
             ? null
             : _failureText(job.failure!);
         final droppedTitles = widget.controller.aiChatDroppedContextTitles(
           widget.documentId,
         );
+        final attachNotice = _attachNotice(
+          widget.controller.aiChatAttachPlan(widget.documentId),
+        );
         final lastMessage = chat?.messages.lastOrNull;
         final awaitingAnswer =
             lastMessage?.role == AiChatRole.user ||
             lastMessage?.role == AiChatRole.context;
-        return SheetScaffold(
-          title: l10n.aiChatTitle,
-          description: document == null
-              ? null
-              : '${document.title}.${document.extension}',
-          footer: document == null
-              ? null
-              : _composer(context, document, generating: generating),
-          children: [
-            if (document == null)
-              Text(l10n.summaryEmpty)
-            else ...[
-              if (chat != null && chat.contextAttachments.isNotEmpty) ...[
-                Text(
-                  l10n.aiChatAttachedList,
-                  style: Theme.of(context).textTheme.labelLarge,
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+        // Open at the newest message and follow sends/answers while
+        // the user is at the end; never yank a reader of the history.
+        final messageCount = chat?.messages.length ?? 0;
+        if (messageCount != _seenMessageCount) {
+          final firstBuild = _seenMessageCount == -1;
+          _seenMessageCount = messageCount;
+          if (firstBuild || _stickToBottom) _scheduleScrollToEnd();
+        }
+        // Item builders, not widgets: a long chat builds only the
+        // bubbles on screen (Markdown included), not the whole
+        // conversation in the frame the sheet opens.
+        final items = <Widget Function(BuildContext)>[
+          if (document == null)
+            (_) => Text(l10n.summaryEmpty)
+          else ...[
+            if (chat != null && chat.contextAttachments.isNotEmpty)
+              (_) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final attachment in chat.contextAttachments)
-                      Chip(
-                        avatar: const Icon(
-                          Icons.description_outlined,
-                          size: 16,
-                        ),
-                        label: Text(attachment.title),
-                        visualDensity: VisualDensity.compact,
-                      ),
+                    Text(
+                      l10n.aiChatAttachedList,
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final attachment in chat.contextAttachments)
+                          Chip(
+                            avatar: const Icon(
+                              Icons.description_outlined,
+                              size: 16,
+                            ),
+                            label: Text(attachment.title),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
-              ],
-              if (chat == null || chat.messages.isEmpty)
-                Text(l10n.aiChatEmpty)
-              else
-                for (final message in chat.messages)
-                  _messageBubble(
-                    context,
-                    document,
-                    message,
-                    generating: generating,
-                  ),
-              if (generating) ...[
-                const SizedBox(height: 12),
-                Row(
+              ),
+            if (chat == null || chat.messages.isEmpty)
+              (_) => Text(l10n.aiChatEmpty)
+            else
+              for (final message in chat.messages)
+                (context) => _messageBubble(
+                  context,
+                  document,
+                  message,
+                  generating: generating,
+                ),
+            if (generating)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
                   children: [
                     const SizedBox(
                       width: 18,
@@ -377,57 +429,76 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                     ),
                   ],
                 ),
-              ],
-              if (jobError != null && jobError.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  jobError,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-                if (awaitingAnswer && _aiReady)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => _retry(document),
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: Text(l10n.aiChatRetry),
+              ),
+            if (jobError != null && jobError.isNotEmpty)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      jobError,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
-                  ),
-              ],
-              if (cancelled && awaitingAnswer) ...[
-                const SizedBox(height: 12),
-                Text(l10n.aiChatCancelled),
-                if (_aiReady)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => _retry(document),
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: Text(l10n.aiChatRetry),
-                    ),
-                  ),
-              ],
-              if (droppedTitles.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(l10n.aiChatContextDropped(droppedTitles.join(', '))),
-              ],
-              if (_notice != null) ...[
-                const SizedBox(height: 12),
-                Text(_notice!),
-              ],
-              if (_config != null && !_aiReady) ...[
-                const SizedBox(height: 16),
-                Text(l10n.aiChatAiOff),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _configure,
-                  icon: const Icon(Icons.auto_awesome_rounded),
-                  label: Text(l10n.summaryConfigureAi),
+                    if (awaitingAnswer && _aiReady)
+                      TextButton.icon(
+                        onPressed: () => _retry(document),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: Text(l10n.aiChatRetry),
+                      ),
+                  ],
                 ),
-              ],
-              if (chat != null && chat.messages.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Align(
+              ),
+            if (cancelled && awaitingAnswer)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(l10n.aiChatCancelled),
+                    if (_aiReady)
+                      TextButton.icon(
+                        onPressed: () => _retry(document),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: Text(l10n.aiChatRetry),
+                      ),
+                  ],
+                ),
+              ),
+            if (droppedTitles.isNotEmpty)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  l10n.aiChatContextDropped(droppedTitles.join(', ')),
+                ),
+              ),
+            if (attachNotice != null)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(attachNotice),
+              ),
+            if (_config != null && !_aiReady)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(l10n.aiChatAiOff),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _configure,
+                      icon: const Icon(Icons.auto_awesome_rounded),
+                      label: Text(l10n.summaryConfigureAi),
+                    ),
+                  ],
+                ),
+              ),
+            if (chat != null && chat.messages.isNotEmpty)
+              (_) => Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
                     onPressed: generating ? null : _deleteChat,
@@ -435,9 +506,20 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                     label: Text(l10n.aiChatDelete),
                   ),
                 ),
-              ],
-            ],
+              ),
           ],
+        ];
+        return SheetScaffold.list(
+          title: l10n.aiChatTitle,
+          description: document == null
+              ? null
+              : '${document.title}.${document.extension}',
+          footer: document == null
+              ? null
+              : _composer(context, document, generating: generating),
+          scrollController: _scrollController,
+          itemCount: items.length,
+          itemBuilder: (context, index) => items[index](context),
         );
       },
     );
@@ -626,12 +708,22 @@ class _AiChatContextPicker extends StatefulWidget {
   State<_AiChatContextPicker> createState() => _AiChatContextPickerState();
 }
 
+enum _PickerSummaryState { alreadyAttached, hasSummary, willGenerate }
+
 class _AiChatContextPickerState extends State<_AiChatContextPicker> {
   final _selected = <String>{};
 
+  /// Candidates and their summary state, computed once when the
+  /// picker opens: checking staleness hashes the whole document, and
+  /// doing that per row per rebuild (every checkbox tap) hashed the
+  /// entire library on the UI thread. The attach itself revalidates
+  /// against the live documents, so a snapshot here is safe.
+  late final List<LibraryDocument> _candidates;
+  late final Map<String, _PickerSummaryState> _states;
+
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
+  void initState() {
+    super.initState();
     final attachedIds = {
       for (final attachment
           in widget.controller
@@ -640,56 +732,68 @@ class _AiChatContextPickerState extends State<_AiChatContextPicker> {
               const <AiChatContextAttachment>[])
         attachment.documentId,
     };
-    final candidates = widget.controller.documents
+    _candidates = widget.controller.documents
         .where((document) => document.id != widget.documentId)
         .toList(growable: false);
-    return SheetScaffold(
+    _states = {
+      for (final document in _candidates)
+        document.id: attachedIds.contains(document.id)
+            ? _PickerSummaryState.alreadyAttached
+            : widget.controller.summaryForDocument(document.id) != null &&
+                  !widget.controller
+                      .summaryForDocument(document.id)!
+                      .isStaleFor(document)
+            ? _PickerSummaryState.hasSummary
+            : _PickerSummaryState.willGenerate,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return SheetScaffold.list(
       title: l10n.aiChatContextTitle,
       description: l10n.aiChatContextDescription,
       footer: FilledButton.icon(
         onPressed: _selected.isEmpty
             ? null
             : () => Navigator.pop(context, [
-                for (final document in candidates)
+                for (final document in _candidates)
                   if (_selected.contains(document.id)) document,
               ]),
         icon: const Icon(Icons.attach_file_rounded),
         label: Text(l10n.aiChatContextAttach),
       ),
-      children: [
-        for (final document in candidates)
-          CheckboxListTile(
-            value: attachedIds.contains(document.id)
-                ? true
-                : _selected.contains(document.id),
-            onChanged: attachedIds.contains(document.id)
-                ? null
-                : (value) => setState(() {
-                    if (value == true) {
-                      _selected.add(document.id);
-                    } else {
-                      _selected.remove(document.id);
-                    }
-                  }),
-            title: Text(
-              document.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              attachedIds.contains(document.id)
-                  ? l10n.aiChatContextAlready
-                  : widget.controller.summaryForDocument(document.id) != null &&
-                        !widget.controller
-                            .summaryForDocument(document.id)!
-                            .isStaleFor(document)
-                  ? l10n.aiChatContextHasSummary
-                  : l10n.aiChatContextWillGenerate,
-            ),
-            controlAffinity: ListTileControlAffinity.leading,
-            dense: true,
+      itemCount: _candidates.length,
+      itemBuilder: (context, index) {
+        final document = _candidates[index];
+        final state = _states[document.id]!;
+        final already = state == _PickerSummaryState.alreadyAttached;
+        return CheckboxListTile(
+          value: already ? true : _selected.contains(document.id),
+          onChanged: already
+              ? null
+              : (value) => setState(() {
+                  if (value == true) {
+                    _selected.add(document.id);
+                  } else {
+                    _selected.remove(document.id);
+                  }
+                }),
+          title: Text(
+            document.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-      ],
+          subtitle: Text(switch (state) {
+            _PickerSummaryState.alreadyAttached => l10n.aiChatContextAlready,
+            _PickerSummaryState.hasSummary => l10n.aiChatContextHasSummary,
+            _PickerSummaryState.willGenerate => l10n.aiChatContextWillGenerate,
+          }),
+          controlAffinity: ListTileControlAffinity.leading,
+          dense: true,
+        );
+      },
     );
   }
 }

@@ -90,7 +90,15 @@ class StorageService {
   SyncConfig? _cachedSyncConfig;
   Future<void> _pendingPushes = Future.value();
   final _activePushes = <Future<http.Response>>{};
-  Future<void> _pendingDocumentWrites = Future.value();
+
+  /// One write queue per collection key. Reconciliation and saves of
+  /// the same collection keep their issue order, so a sync that
+  /// re-read local state can never write an older snapshot over a
+  /// chat answer or summary saved while it was encoding.
+  final Map<String, _WriteQueue> _pendingWrites = {};
+
+  Future<T> _enqueueWrite<T>(String key, Future<T> Function() operation) =>
+      (_pendingWrites[key] ??= _WriteQueue()).run(operation);
 
   /// `true`/`false` once the server has given a definitive answer about merge
   /// writes; stays null while only transient failures (offline, server still
@@ -319,20 +327,43 @@ class StorageService {
     return _enqueuePush(() => _sendJson(path, body));
   }
 
+  /// Like [_pushJson], but keeps the response body: a merge PUT answers
+  /// with the union the server stored, which can hold records another
+  /// device pushed between our GET and this PUT.
+  Future<({bool ok, dynamic body})> _pushJsonWithBody(
+    String path,
+    Object body,
+  ) => _enqueuePush(() => _sendJsonWithBody(path, body, wantBody: true));
+
   Future<T> _enqueuePush<T>(Future<T> Function() operation) {
     final queued = _pendingPushes.then((_) => operation());
     _pendingPushes = queued.then<void>((_) {}, onError: (_, _) {});
     return queued;
   }
 
-  Future<bool> _sendJson(String path, Object body, {SyncConfig? config}) async {
+  Future<bool> _sendJson(
+    String path,
+    Object body, {
+    SyncConfig? config,
+  }) async => (await _sendJsonWithBody(path, body, config: config)).ok;
+
+  Future<({bool ok, dynamic body})> _sendJsonWithBody(
+    String path,
+    Object body, {
+    SyncConfig? config,
+
+    /// Decoding a whole-collection response on every autosave push
+    /// nobody reads would be pure cost; only the merge adoption in
+    /// [_loadMerged] asks for the body.
+    bool wantBody = false,
+  }) async {
     try {
       config ??= await loadSyncConfig();
       final generation = _connectionGeneration;
       final uri = _resolve(path, config);
-      if (uri == null) return false;
+      if (uri == null) return (ok: false, body: null);
       final encoded = await encodeStoredJson(body);
-      if (generation != _connectionGeneration) return false;
+      if (generation != _connectionGeneration) return (ok: false, body: null);
       final request = serverRequest(
         _client,
         'PUT',
@@ -344,14 +375,26 @@ class StorageService {
       final response = await request
           .whenComplete(() => _activePushes.remove(request))
           .timeout(_networkTimeout);
-      if (response.statusCode == 200) return true;
+      if (response.statusCode == 200) {
+        dynamic decoded;
+        try {
+          if (wantBody) {
+            decoded = await decodeStoredJson(utf8.decode(response.bodyBytes));
+          }
+        } catch (_) {
+          // A 200 with an unreadable body still stored our push; the
+          // caller just has no union to adopt.
+          decoded = null;
+        }
+        return (ok: true, body: decoded);
+      }
       debugPrint('sepia: PUT $path returned ${response.statusCode}');
     } catch (error) {
       // Never let one failed push poison the queue: every queued operation
       // completes even when its network request does not.
       debugPrint('sepia: PUT $path failed: $error');
     }
-    return false;
+    return (ok: false, body: null);
   }
 
   @visibleForTesting
@@ -511,28 +554,61 @@ class StorageService {
               remote.length != remoteRaw.length ||
               !unchanged(remote, merged));
       var synced = remote != null && remote.length == remoteRaw.length;
+      var result = merged;
       if (localChanged || remoteChanged) {
         final encoded = merged.map(encode).toList(growable: false);
         if (localChanged) {
           await prefs.setString(key, await encodeStoredJson(encoded));
         }
         if (remoteChanged) {
-          final push = _pushJson(path, encoded);
-          if (onSynced == null) {
-            unawaited(push);
-          } else {
-            synced = await push && synced;
+          // Awaited even without onSynced: the merge PUT answers with
+          // the union the server stored, and discarding it left this
+          // device missing whatever another device pushed between our
+          // GET and this PUT until some later sync happened to run.
+          final push = await _pushJsonWithBody(path, encoded);
+          synced = push.ok && synced;
+          if (push.ok && push.body is List) {
+            final union = _decodeList(push.body as List<dynamic>, decode);
+            List<T> combine(List<T> a, List<T> b) =>
+                merge?.call(a, b) ?? mergeById(a, b);
+            // Adopt the union by merging, never by replacing: a union
+            // that somehow omits a record must not delete it locally.
+            // Non-document collections are not behind the document
+            // write queue, so re-read local state first — an edit
+            // saved while the push was in flight is merged in too
+            // instead of being overwritten by the adopted union.
+            var base = merged;
+            if (key != _documentsKey) {
+              try {
+                final freshRaw = prefs.getString(key);
+                final fresh = freshRaw == null
+                    ? <T>[]
+                    : _decodeList(
+                        await decodeStoredJson(freshRaw) as List<dynamic>,
+                        decode,
+                      );
+                base = combine(fresh, merged);
+              } catch (_) {
+                // Unreadable fresh state: keep the snapshot we have.
+              }
+            }
+            result = purgeExpiredTombstones(combine(base, union));
+            if (!unchanged(merged, result)) {
+              await prefs.setString(
+                key,
+                await encodeStoredJson(
+                  result.map(encode).toList(growable: false),
+                ),
+              );
+            }
           }
         }
       }
       onSynced?.call(synced);
-      return merged;
+      return result;
     }
 
-    if (key != _documentsKey) return reconcile();
-    final operation = _pendingDocumentWrites.then((_) => reconcile());
-    _pendingDocumentWrites = operation.then<void>((_) {}, onError: (_, _) {});
-    return operation;
+    return _enqueueWrite(key, reconcile);
   }
 
   List<T> _decodeListRaw<T>(
@@ -725,10 +801,12 @@ class StorageService {
 
   Future<void> saveBookmarks(List<ReadingBookmark> bookmarks) async {
     final json = bookmarks.map((bookmark) => bookmark.toJson()).toList();
-    await (await SharedPreferences.getInstance()).setString(
-      _bookmarksKey,
-      jsonEncode(json),
-    );
+    await _enqueueWrite(_bookmarksKey, () async {
+      await (await SharedPreferences.getInstance()).setString(
+        _bookmarksKey,
+        jsonEncode(json),
+      );
+    });
     unawaited(_pushJson('/api/bookmarks', json));
   }
 
@@ -792,10 +870,12 @@ class StorageService {
 
   Future<void> saveSummaries(List<DocumentSummary> summaries) async {
     final json = summaries.map((summary) => summary.toJson()).toList();
-    await (await SharedPreferences.getInstance()).setString(
-      _summariesKey,
-      jsonEncode(json),
-    );
+    await _enqueueWrite(_summariesKey, () async {
+      await (await SharedPreferences.getInstance()).setString(
+        _summariesKey,
+        jsonEncode(json),
+      );
+    });
     unawaited(_pushJson('/api/summaries', json));
   }
 
@@ -849,10 +929,12 @@ class StorageService {
 
   Future<void> saveAiChats(List<DocumentAiChat> chats) async {
     final json = chats.map((chat) => chat.toJson()).toList();
-    await (await SharedPreferences.getInstance()).setString(
-      _aiChatsKey,
-      jsonEncode(json),
-    );
+    await _enqueueWrite(_aiChatsKey, () async {
+      await (await SharedPreferences.getInstance()).setString(
+        _aiChatsKey,
+        jsonEncode(json),
+      );
+    });
     unawaited(_pushJson('/api/ai-chats', json));
   }
 
@@ -893,7 +975,7 @@ class StorageService {
   /// document, but the old `records.join(',')` still copied the entire
   /// library on the main isolate every time.
   Future<void> _writeDocumentSnapshot(List<LibraryDocument> snapshot) {
-    final write = _pendingDocumentWrites.then((_) async {
+    return _enqueueWrite(_documentsKey, () async {
       final records = await _encodeDocumentRecords(snapshot);
       final encodedSize = records.fold<int>(
         2,
@@ -907,8 +989,6 @@ class StorageService {
         throw StateError('Could not write the local document snapshot');
       }
     });
-    _pendingDocumentWrites = write.then<void>((_) {}, onError: (_, _) {});
-    return write;
   }
 
   Future<void> _pushDocumentDelta(
@@ -1000,10 +1080,12 @@ class StorageService {
 
   Future<void> saveFolders(List<LibraryFolder> folders) async {
     final json = folders.map((folder) => folder.toJson()).toList();
-    await (await SharedPreferences.getInstance()).setString(
-      _foldersKey,
-      jsonEncode(json),
-    );
+    await _enqueueWrite(_foldersKey, () async {
+      await (await SharedPreferences.getInstance()).setString(
+        _foldersKey,
+        jsonEncode(json),
+      );
+    });
     unawaited(_pushJson('/api/folders', json));
   }
 
@@ -1107,4 +1189,49 @@ class StorageService {
     ]);
     return results.every((ok) => ok);
   });
+}
+
+/// Serializes operations for one collection key, in issue order.
+/// An idle queue starts its operation immediately instead of chaining
+/// futures, so a completed write never leaves a tail future behind
+/// for the next save to wait on.
+class _WriteQueue {
+  bool _busy = false;
+  final List<Future<void> Function()> _waiting = [];
+
+  Future<T> run<T>(Future<T> Function() operation) {
+    if (!_busy) {
+      _busy = true;
+      return _runNow(operation);
+    }
+    final completer = Completer<T>();
+    _waiting.add(() async {
+      try {
+        completer.complete(await operation());
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<T> _runNow<T>(Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } finally {
+      if (_waiting.isEmpty) {
+        _busy = false;
+      } else {
+        unawaited(_waiting.removeAt(0)().whenComplete(_drain));
+      }
+    }
+  }
+
+  void _drain() {
+    if (_waiting.isEmpty) {
+      _busy = false;
+    } else {
+      unawaited(_waiting.removeAt(0)().whenComplete(_drain));
+    }
+  }
 }

@@ -26,12 +26,25 @@ class SummaryException implements Exception {
   String toString() => 'SummaryException($failure)';
 }
 
-/// Cooperative cancellation between requests. A request already on the wire
-/// cannot be recalled, but its result is discarded when cancelled.
+/// Cooperative cancellation between requests. [whenCancelled] also lets
+/// an in-flight request be aborted on the wire (see the Gemini client),
+/// so cancelling frees the job at once instead of whenever the provider
+/// eventually answers.
 class SummaryCancelToken {
   bool _cancelled = false;
+  final Completer<void> _cancelledCompleter = Completer<void>();
   bool get isCancelled => _cancelled;
-  void cancel() => _cancelled = true;
+
+  /// Completes when [cancel] is called; never completes with an error,
+  /// as `AbortableRequest.abortTrigger` requires.
+  Future<void> get whenCancelled => _cancelledCompleter.future;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _cancelledCompleter.complete();
+  }
+
   void throwIfCancelled() {
     if (_cancelled) throw const SummaryException(SummaryFailure.cancelled);
   }
@@ -234,33 +247,65 @@ class GeminiSummaryClient {
       'generativelanguage.googleapis.com',
       '/v1beta/models/$model:generateContent',
     );
+    // Abortable, like the remote speech client: cancelling (or the
+    // timeout) tears the request down instead of leaving the job
+    // "running" until Google answers a question nobody wants anymore.
+    final timedOut = Completer<void>();
+    final timer = Timer(_timeout, () {
+      if (!timedOut.isCompleted) timedOut.complete();
+    });
+    final request =
+        http.AbortableRequest(
+            'POST',
+            uri,
+            abortTrigger: Future.any<void>([
+              timedOut.future,
+              ?cancelToken?.whenCancelled,
+            ]),
+          )
+          ..headers.addAll({
+            'Content-Type': 'application/json',
+            // Header, never the URL: keys in URLs end up in logs.
+            'x-goog-api-key': config.geminiApiKey.trim(),
+          })
+          ..body = jsonEncode({
+            'contents': [
+              {
+                'role': 'user',
+                'parts': [
+                  {'text': prompt},
+                ],
+              },
+            ],
+            'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 4096},
+          });
     http.Response response;
     try {
-      response = await _client
-          .post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              // Header, never the URL: keys in URLs end up in logs.
-              'x-goog-api-key': config.geminiApiKey.trim(),
-            },
-            body: jsonEncode({
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': prompt},
-                  ],
-                },
-              ],
-              'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 4096},
-            }),
-          )
-          .timeout(_timeout);
-    } on TimeoutException {
+      // Race the exchange against cancel/timeout as well as aborting
+      // it: a client that ignores the abort trigger must not hold the
+      // job hostage either. The abandoned exchange's late result (or
+      // error) is swallowed by Future.any.
+      response = await Future.any<http.Response>([
+        _client.send(request).then(http.Response.fromStream),
+        if (cancelToken != null)
+          cancelToken.whenCancelled.then<http.Response>(
+            (_) => throw const SummaryException(SummaryFailure.cancelled),
+          ),
+        timedOut.future.then<http.Response>(
+          (_) => throw const SummaryException(SummaryFailure.network),
+        ),
+      ]);
+    } on SummaryException {
+      rethrow;
+    } on http.RequestAbortedException {
+      // The abort trigger fired: which of the two it was decides the
+      // failure the window explains.
+      cancelToken?.throwIfCancelled();
       throw const SummaryException(SummaryFailure.network);
     } catch (_) {
       throw const SummaryException(SummaryFailure.network);
+    } finally {
+      timer.cancel();
     }
     cancelToken?.throwIfCancelled();
     if (response.statusCode == 401 || response.statusCode == 403) {

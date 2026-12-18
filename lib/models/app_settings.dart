@@ -1,5 +1,15 @@
 import 'package:flutter/material.dart';
 
+/// A numeric setting from storage/sync, clamped to the range its
+/// slider offers. A corrupt or hand-edited payload (font size 0 or
+/// 10000, line height negative, NaN) must not make the reader
+/// unusable or crash a slider whose value sits outside its range.
+double _clampedSetting(Object? value, double fallback, double min, double max) {
+  final number = value is num ? value.toDouble() : fallback;
+  if (!number.isFinite) return fallback;
+  return number.clamp(min, max);
+}
+
 class AppSettings {
   const AppSettings({
     this.localeCode = 'system',
@@ -249,9 +259,14 @@ class AppSettings {
       ),
       customReaderText: Color(json['customReaderText'] as int? ?? 0xFFDAD7D0),
       readerFont: json['readerFont'] as String? ?? 'Merriweather',
-      readerFontSize: (json['readerFontSize'] as num? ?? 20).toDouble(),
-      readerLineHeight: (json['readerLineHeight'] as num? ?? 1.75).toDouble(),
-      readerWidth: (json['readerWidth'] as num? ?? 760).toDouble(),
+      readerFontSize: _clampedSetting(json['readerFontSize'], 20, 14, 34),
+      readerLineHeight: _clampedSetting(
+        json['readerLineHeight'],
+        1.75,
+        1.2,
+        2.2,
+      ),
+      readerWidth: _clampedSetting(json['readerWidth'], 760, 520, 1040),
       syncEnabled: json['syncEnabled'] as bool? ?? false,
       syncServerUrl: json['syncServerUrl'] as String? ?? '',
       syncToken: json['syncToken'] as String? ?? '',
@@ -259,9 +274,9 @@ class AppSettings {
       ttsEngine: json['ttsEngine'] as String? ?? 'system',
       ttsVoiceId: json['ttsVoiceId'] as String? ?? '',
       ttsNeuralVoiceId: json['ttsNeuralVoiceId'] as String? ?? '',
-      ttsRate: (json['ttsRate'] as num? ?? 1).toDouble().clamp(0.5, 2.0),
-      ttsPitch: (json['ttsPitch'] as num? ?? 1).toDouble().clamp(0.5, 2.0),
-      uiScale: (json['uiScale'] as num? ?? 1).toDouble().clamp(0.8, 1.6),
+      ttsRate: _clampedSetting(json['ttsRate'], 1, 0.5, 2.0),
+      ttsPitch: _clampedSetting(json['ttsPitch'], 1, 0.5, 2.0),
+      uiScale: _clampedSetting(json['uiScale'], 1, 0.8, 1.6),
       checkForUpdates: json['checkForUpdates'] as bool? ?? true,
       sectionedEditing: json['sectionedEditing'] as bool? ?? true,
       settingsUpdatedAt: switch (json['settingsUpdatedAt']) {

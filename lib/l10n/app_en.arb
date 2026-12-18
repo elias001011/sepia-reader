@@ -776,6 +776,17 @@
   "aiLocalNotInstalled": "Not downloaded yet",
   "aiLocalDownload": "Download model",
   "aiLocalDelete": "Delete downloaded model",
+  "aiLocalDeleteConfirm": "Delete the downloaded model “{name}” ({size})? The file leaves the device and can be downloaded again later.",
+  "@aiLocalDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
   "aiLocalDownloading": "Downloading… {percent}%",
   "@aiLocalDownloading": {
     "placeholders": {
@@ -860,6 +871,7 @@
   "aiChatErrorEmptyDocument": "The document is empty; there is nothing to ask about.",
   "aiChatErrorGeneric": "Could not get an answer. Try again.",
   "aiChatCancelled": "Generation cancelled.",
+  "aiChatDocumentChanged": "The document changed while the answer was being generated, so the answer was not saved. Ask again to answer from the current version.",
   "aiChatContextUnavailable": "Could not attach because the document was deleted or changed while its summary was being generated: {titles}",
   "@aiChatContextUnavailable": {
     "placeholders": {

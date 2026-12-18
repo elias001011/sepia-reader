@@ -1560,6 +1560,11 @@ class AppLocalizationsPt extends AppLocalizations {
   String get aiLocalDelete => 'Apagar modelo baixado';
 
   @override
+  String aiLocalDeleteConfirm(String name, String size) {
+    return 'Apagar o modelo baixado “$name” ($size)? O arquivo sai do aparelho e pode ser baixado de novo depois.';
+  }
+
+  @override
   String aiLocalDownloading(int percent) {
     return 'Baixando… $percent%';
   }
@@ -1686,6 +1691,10 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiChatCancelled => 'Geração cancelada.';
+
+  @override
+  String get aiChatDocumentChanged =>
+      'O documento mudou enquanto a resposta era gerada, então a resposta não foi salva. Pergunte de novo para responder a partir da versão atual.';
 
   @override
   String aiChatContextUnavailable(String titles) {
