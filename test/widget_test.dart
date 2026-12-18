@@ -139,8 +139,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.byWidgetPredicate(
-          (widget) =>
-              widget is IconButton && widget.tooltip == 'Modo leitura',
+          (widget) => widget is IconButton && widget.tooltip == 'Modo leitura',
         ),
       );
       await tester.pump();

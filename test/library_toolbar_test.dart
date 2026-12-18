@@ -155,7 +155,10 @@ void main() {
       expect(origin.dx, 16);
       expect(origin.dy - tester.getBottomLeft(toolbar).dy, lessThan(25));
       expect(settingsPosition.dy, closeTo(searchButtonPosition.dy, 1));
-      expect(settingsPosition.dx - searchButtonPosition.dx, inInclusiveRange(36, 44));
+      expect(
+        settingsPosition.dx - searchButtonPosition.dx,
+        inInclusiveRange(36, 44),
+      );
 
       await tester.tap(search);
       await tester.pumpAndSettle();
