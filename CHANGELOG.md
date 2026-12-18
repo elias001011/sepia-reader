@@ -1,5 +1,10 @@
 # Histórico
 
+## 2.11.0 — 2026-12-18
+
+- **Barra de leitura inteligente**: os botões ficam no mesmo tamanho dos botões do editor e só agrupam no menu de transbordo se a tela for pequena demais para todos, medindo a largura real. A ordem de prioridade é Marcadores, Capítulos, Ouvir em voz alta, IA e Ajustes por último: agrupando, o Ajustes sai primeiro e os Marcadores nunca somem. Botão não encolhe mais para caber.
+- Correções de uma revisão completa do aplicativo e do diff da 2.10: o atualizador remoto do servidor aguenta timeout de proxy sem desistir nem duplicar o pedido, recupera o pacote web se a troca falhar no meio e o watchdog só confirma com a versão nova saudável; chat, contexto adicional e cancelamento de geração mais confiáveis (sem pergunta duplicada nem resposta perdida); a sincronização não sobrescreve alterações locais recentes com cópia mais antiga do servidor.
+
 ## 2.10.0 — 2026-12-14
 
 - **Atualização remota do servidor**: nas configurações de sincronização, o aplicativo mostra a versão do servidor conectado e, havendo versão mais nova, oferece o botão **Atualizar servidor**. O servidor baixa a release oficial do GitHub, confere o SHA-256, guarda backup da versão atual, troca o script (e o pacote web, se servido junto), reinicia sozinho e volta para a versão anterior se a nova não responder saudável. Por segurança, a atualização exige o `SEPIA_TOKEN` configurado no servidor e informado no aplicativo — sem token, ela fica desligada. Servidores anteriores a esta versão precisam de uma última atualização manual para ganhar o atualizador.

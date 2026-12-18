@@ -81,6 +81,20 @@ class SummaryGenerationManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Cancels and forgets the job at once, running or not: what it was
+  /// generating for (the chat, the summary, the document) was deleted,
+  /// so neither its progress nor its cancelled/failed state may linger
+  /// in a reopened window. The orphaned run still settles in the
+  /// background, but its token is cancelled, so its result is
+  /// discarded by the caller's checks, and [_run] only ever removes
+  /// the job it started — never a newer one for the same document.
+  void discard(String documentId) {
+    final job = _jobs.remove(documentId);
+    if (job == null) return;
+    job.cancelToken.cancel();
+    notifyListeners();
+  }
+
   Future<void> _run(
     String documentId,
     SummaryGenerationJob job,
@@ -97,15 +111,17 @@ class SummaryGenerationManager extends ChangeNotifier {
         (done, total) {
           job.progressDone = done;
           job.progressTotal = total;
-          notifyListeners();
+          // A discarded job reporting progress must not repaint a
+          // window (or a newer job) it no longer belongs to.
+          if (identical(_jobs[documentId], job)) notifyListeners();
         },
         (phase) {
           job.phase = phase;
-          notifyListeners();
+          if (identical(_jobs[documentId], job)) notifyListeners();
         },
       );
       if (saved) {
-        _jobs.remove(documentId);
+        if (identical(_jobs[documentId], job)) _jobs.remove(documentId);
       } else {
         job
           ..state = SummaryGenerationState.failed

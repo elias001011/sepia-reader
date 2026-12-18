@@ -110,11 +110,14 @@ class VoiceDownloadManager extends ChangeNotifier {
   }
 
   /// Stops a download, whether it has started or is still waiting.
+  /// On a failed job there is nothing to stop: cancelling dismisses
+  /// it, so the sheet's close button never leaves a dead job behind.
   void cancel(VoicePack pack) {
     final job = _jobs[pack.id];
     if (job == null) return;
     job.cancelRequested = true;
-    if (job.state == VoiceDownloadState.queued) {
+    if (job.state == VoiceDownloadState.queued ||
+        job.state == VoiceDownloadState.failed) {
       _queue.remove(pack.id);
       _jobs.remove(pack.id);
     }
@@ -130,6 +133,13 @@ class VoiceDownloadManager extends ChangeNotifier {
   }
 
   Future<void> remove(VoicePack pack) async {
+    // Never delete files out from under a queued/running install:
+    // the drain would finish writing into a pack just removed (and
+    // mark it installed). Cancel first, then remove. A failed job
+    // is dismissed along with the files it half-wrote.
+    final job = _jobs[pack.id];
+    if (job != null && job.state != VoiceDownloadState.failed) return;
+    if (job != null) _jobs.remove(pack.id);
     await store.remove(pack);
     _installed.remove(pack.id);
     notifyListeners();

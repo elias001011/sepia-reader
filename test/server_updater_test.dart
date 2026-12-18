@@ -107,6 +107,88 @@ void main() {
       }
     });
 
+    test(
+      '502/504 de proxy sem erro do servidor espera a versão nova',
+      () async {
+        // O download síncrono estourou o timeout do proxy, mas o
+        // servidor seguiu atualizando: não é falha, é espera. O 502
+        // com corpo de erro do próprio servidor continua rejeitado
+        // (teste acima).
+        for (final status in [502, 504]) {
+          var healthCalls = 0;
+          final updater = ServerUpdater(
+            client: MockClient((request) async {
+              if (request.url.path == '/api/server-update') {
+                return http.Response('<html>Bad Gateway</html>', status);
+              }
+              healthCalls++;
+              return _json({
+                'ok': true,
+                'version': healthCalls < 2 ? '2.9.0' : '2.10.0',
+                'self_update': true,
+              });
+            }),
+          );
+          await updater.requestUpdate(
+            'http://host',
+            token: 't',
+            version: '2.10.0',
+            ambiguousWaitTimeout: const Duration(seconds: 5),
+            waitInterval: Duration.zero,
+          );
+          expect(healthCalls, 2);
+        }
+      },
+    );
+
+    test('timeout do POST espera a versão nova em vez de falhar', () async {
+      final updater = ServerUpdater(
+        client: MockClient((request) async {
+          if (request.url.path == '/api/server-update') {
+            // O servidor ainda está baixando; a resposta não vem.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            return _json({'ok': true}, 202);
+          }
+          return _json({'ok': true, 'version': '2.10.0', 'self_update': true});
+        }),
+      );
+      await updater.requestUpdate(
+        'http://host',
+        token: 't',
+        version: '2.10.0',
+        requestTimeout: const Duration(milliseconds: 20),
+        ambiguousWaitTimeout: const Duration(seconds: 5),
+        waitInterval: Duration.zero,
+      );
+    });
+
+    test('ambíguo sem versão nova vira timeout honesto', () async {
+      final updater = ServerUpdater(
+        client: MockClient((request) async {
+          if (request.url.path == '/api/server-update') {
+            return http.Response('<html>Gateway Timeout</html>', 504);
+          }
+          return _json({'ok': true, 'version': '2.9.0'});
+        }),
+      );
+      await expectLater(
+        updater.requestUpdate(
+          'http://host',
+          token: 't',
+          version: '2.10.0',
+          ambiguousWaitTimeout: const Duration(milliseconds: 50),
+          waitInterval: const Duration(milliseconds: 10),
+        ),
+        throwsA(
+          isA<ServerUpdateException>().having(
+            (e) => e.kind,
+            'kind',
+            ServerUpdateErrorKind.timeout,
+          ),
+        ),
+      );
+    });
+
     test('espera a versão nova responder depois do reinício', () async {
       var calls = 0;
       final updater = ServerUpdater(

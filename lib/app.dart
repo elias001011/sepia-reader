@@ -78,11 +78,22 @@ class _SepiaBootstrapState extends State<SepiaBootstrap> {
                   ),
                   const SizedBox(height: 18),
                   if (failed)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 28),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
                       child: Text(
-                        'Não foi possível abrir os dados locais. '
-                        'Feche e abra o aplicativo novamente.',
+                        // The saved locale is exactly what failed to
+                        // load, so the platform language is the only
+                        // honest signal here — no l10n machinery yet.
+                        WidgetsBinding
+                                    .instance
+                                    .platformDispatcher
+                                    .locale
+                                    .languageCode ==
+                                'pt'
+                            ? 'Não foi possível abrir os dados locais. '
+                                  'Feche e abra o aplicativo novamente.'
+                            : 'Could not open the local data. '
+                                  'Close and reopen the app.',
                         textAlign: TextAlign.center,
                       ),
                     )

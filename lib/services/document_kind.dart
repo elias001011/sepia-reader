@@ -27,9 +27,6 @@ DocumentKind documentKindOf(String extension) {
   return DocumentKind.code;
 }
 
-/// Why a file could not be brought into the library.
-enum ImportRejection { unsupportedType, tooLarge, binaryContent }
-
 /// Recognisable openings of container formats that are *not* text, even
 /// though people reasonably expect a "document" app to take them. `.docx`,
 /// `.xlsx`, `.odt` and friends are all ZIP archives; the rest are here

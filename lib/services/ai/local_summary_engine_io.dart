@@ -22,8 +22,11 @@ import 'local_summary_types.dart';
 ///
 /// A job cancelled while it waits is dropped from the queue without
 /// ever running, so it never loads the model just to throw the result
-/// away. Cancellation of the running job is the job's own business
-/// (the generation watcher in the engine).
+/// away. Cancelling the running job frees its caller at once — even
+/// while the model is still loading, which has no cancel of its own —
+/// but not the queue slot: the next job only starts once the cancelled
+/// one has actually unwound (load finished, engine disposed), so two
+/// models are still never resident at once.
 @visibleForTesting
 class LocalModelGenerationQueue {
   bool _running = false;
@@ -47,7 +50,18 @@ class LocalModelGenerationQueue {
       if (_waiting.remove(entry)) entry.completeCancelled();
     });
     _pump();
-    return entry.future.then((value) => value as T);
+    final result = entry.future.then((value) => value as T);
+    if (cancelToken == null) return result;
+    // Race the caller against cancellation: during the model load
+    // nothing polls the token, so without this the job state stayed
+    // "running" for the whole load after the user cancelled. The
+    // entry itself keeps its queue slot until it really finishes.
+    return Future.any<T>([
+      result,
+      cancelToken.whenCancelled.then<T>(
+        (_) => throw const SummaryException(SummaryFailure.cancelled),
+      ),
+    ]);
   }
 
   void _pump() {
@@ -159,7 +173,16 @@ class _IoLocalSummaryEngine implements LocalSummaryEngine {
   @override
   Future<bool> isInstalled(LocalSummaryModel model) async {
     final file = await _modelFile(model);
-    return await file.exists() && await file.length() > model.approxBytes * 0.9;
+    if (!await file.exists()) return false;
+    // Size within the same plausible band the download path uses, and
+    // really a GGUF: a right-sized error page or a spliced hybrid
+    // left at the model path must read as "not installed" (offer the
+    // download again), not as a model that fails every load.
+    final length = await file.length();
+    if (length < model.approxBytes * 0.9 || length > model.approxBytes * 1.1) {
+      return false;
+    }
+    return _hasGgufMagic(file);
   }
 
   @override

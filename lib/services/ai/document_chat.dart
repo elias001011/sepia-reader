@@ -2,6 +2,9 @@ import '../../models/document_ai_chat.dart';
 import '../../models/library_document.dart';
 import 'gemini_summary_client.dart';
 
+export '../../models/document_ai_chat.dart'
+    show aiChatMaxExcerptChars, aiChatMaxQuestionChars, capAiChatText;
+
 /// Structured marker the model appends when it cannot answer from the
 /// context it was given and more documents could help. The app strips it
 /// from the saved/displayed answer and turns it into a button.
@@ -21,21 +24,6 @@ const aiChatNeedsContextMarker = '[[NEEDS_CONTEXT]]';
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .trim();
   return (text: text, needsContext: needsContext);
-}
-
-/// Longest passage reference sent with a question. A selection can be
-/// half the book; the excerpt is a pointer, not a second document.
-const aiChatMaxExcerptChars = 4000;
-
-/// Longest question sent as-is; beyond this it is cut with a marker so
-/// the prompt budget always holds.
-const aiChatMaxQuestionChars = 8000;
-
-String _capText(String text, int maxChars) {
-  if (text.length <= maxChars) return text;
-  const marker = '\n[…cut to fit the context limit…]';
-  if (maxChars <= marker.length) return text.substring(0, maxChars);
-  return text.substring(0, maxChars - marker.length) + marker;
 }
 
 /// Character budget for one chat prompt, by provider. Gemini gets the
@@ -244,13 +232,13 @@ List<AiChatMessage> capAiChatHistory(
         final room = maxChars - 32;
         final excerpt = message.excerpt == null
             ? null
-            : _capText(message.excerpt!, (room ~/ 3).clamp(0, room));
+            : capAiChatText(message.excerpt!, (room ~/ 3).clamp(0, room));
         final textRoom = room - (excerpt?.length ?? 0);
         kept.add(
           AiChatMessage(
             id: message.id,
             role: message.role,
-            text: _capText(message.text, textRoom.clamp(0, room)),
+            text: capAiChatText(message.text, textRoom.clamp(0, room)),
             excerpt: excerpt,
             needsContext: message.needsContext,
             provider: message.provider,
@@ -317,11 +305,11 @@ Future<String> answerDocumentQuestion({
   }
   final cappedExcerpt = (excerpt?.trim().isEmpty ?? true)
       ? null
-      : _capText(
+      : capAiChatText(
           excerpt!.trim(),
           aiChatMaxExcerptChars.clamp(0, (budgetChars * 0.2).round()),
         );
-  final cappedQuestion = _capText(
+  final cappedQuestion = capAiChatText(
     question.trim(),
     aiChatMaxQuestionChars.clamp(0, (budgetChars * 0.3).round()),
   );
@@ -329,7 +317,7 @@ Future<String> answerDocumentQuestion({
   // The fixed instruction/labels overhead, measured from the real
   // prompt skeleton instead of guessed, so the budget holds by
   // construction rather than by approximation.
-  final promptTitle = _capText(document.title, 200);
+  final promptTitle = capAiChatText(document.title, 200);
   final skeletonChars = aiChatPrompt(
     title: promptTitle,
     localeTag: localeTag,
@@ -468,7 +456,7 @@ Future<String> answerDocumentQuestion({
       final answer = await ask(
         joined.isEmpty
             ? '(No part of the document mentioned anything relevant.)'
-            : _capText(joined, mainBudget),
+            : capAiChatText(joined, mainBudget),
         mainIsSummary: true,
       );
       onProgress?.call(total, total);

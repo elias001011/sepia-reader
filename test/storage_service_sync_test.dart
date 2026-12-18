@@ -218,6 +218,76 @@ void main() {
     expect(requests.last.body, contains('segundo'));
   });
 
+  test('sync adota a união que o merge do servidor retorna', () async {
+    // Outro aparelho empurrou um documento entre o nosso GET e o
+    // nosso PUT: a resposta do merge traz a união, e ela tem que
+    // entrar localmente (retorno e disco), não ser descartada.
+    final mine = document('meu', DateTime.utc(2026, 8, 27, 2));
+    final stale = document('velho', DateTime.utc(2026, 8, 27, 1));
+    final theirs = LibraryDocument(
+      id: 'deles',
+      title: 'Deles',
+      content: 'chegou no meio',
+      extension: 'md',
+      createdAt: DateTime(2026),
+      updatedAt: DateTime.utc(2026, 8, 27, 3),
+    );
+    SharedPreferences.setMockInitialValues({
+      'sepia.syncconfig.v1': jsonEncode({
+        'syncEnabled': true,
+        'syncServerUrl': 'http://sync.test',
+      }),
+      'sepia.documents.v1': jsonEncode([mine.toJson()]),
+    });
+    final storage = StorageService(
+      client: MockClient((request) async {
+        if (request.method == 'PUT') {
+          return http.Response(
+            jsonEncode([mine.toJson(), theirs.toJson()]),
+            200,
+          );
+        }
+        return http.Response(jsonEncode([stale.toJson()]), 200);
+      }),
+    );
+
+    final loaded = await storage.loadDocuments();
+
+    expect(loaded.map((d) => d.id), containsAll(['d', 'deles']));
+    final prefs = await SharedPreferences.getInstance();
+    final local = jsonDecode(prefs.getString('sepia.documents.v1')!) as List;
+    expect(
+      local.map((item) => (item as Map)['id']),
+      containsAll(['d', 'deles']),
+    );
+  });
+
+  test('união vazia do servidor não apaga o local', () async {
+    // Adotar é mesclar, nunca substituir: uma resposta que omite
+    // registros não pode deletá-los neste aparelho.
+    final mine = document('meu', DateTime.utc(2026, 8, 27, 2));
+    final stale = document('velho', DateTime.utc(2026, 8, 27, 1));
+    SharedPreferences.setMockInitialValues({
+      'sepia.syncconfig.v1': jsonEncode({
+        'syncEnabled': true,
+        'syncServerUrl': 'http://sync.test',
+      }),
+      'sepia.documents.v1': jsonEncode([mine.toJson()]),
+    });
+    final storage = StorageService(
+      client: MockClient((request) async {
+        if (request.method == 'PUT') return http.Response('[]', 200);
+        return http.Response(jsonEncode([stale.toJson()]), 200);
+      }),
+    );
+
+    final loaded = await storage.loadDocuments();
+
+    expect(loaded.single.content, 'meu');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('sepia.documents.v1'), contains('meu'));
+  });
+
   test('autosave envia só o documento alterado e preserva o local', () async {
     SharedPreferences.setMockInitialValues({
       'sepia.syncconfig.v1': jsonEncode({

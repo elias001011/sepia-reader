@@ -3,6 +3,24 @@ import 'syncable.dart';
 
 enum AiChatRole { user, assistant, context }
 
+/// Longest question saved (and sent) as-is; beyond this it is cut with
+/// a marker so the prompt budget always holds and a pasted book cannot
+/// bloat the saved/synced chat forever.
+const aiChatMaxQuestionChars = 8000;
+
+/// Longest passage reference saved with a question. A selection can be
+/// half the book; the excerpt is a pointer, not a second document.
+const aiChatMaxExcerptChars = 4000;
+
+/// Cuts [text] to [maxChars] with a visible marker, so a capped
+/// question/passage never reads as if it ended there on purpose.
+String capAiChatText(String text, int maxChars) {
+  if (text.length <= maxChars) return text;
+  const marker = '\n[…cut to fit the context limit…]';
+  if (maxChars <= marker.length) return text.substring(0, maxChars);
+  return text.substring(0, maxChars - marker.length) + marker;
+}
+
 /// One message in a document's saved AI chat.
 ///
 /// `context` messages are not spoken by anyone: they record that the user
@@ -47,8 +65,14 @@ class AiChatMessage {
   Map<String, dynamic> toJson() => {
     'id': id,
     'role': role.name,
-    'text': text,
-    if (excerpt != null) 'excerpt': excerpt,
+    // Backstop for the cap the controller applies when saving: a
+    // question/passage that arrived over sync unbounded still never
+    // gets persisted (or re-synced) unbounded from here.
+    'text': role == AiChatRole.user
+        ? capAiChatText(text, aiChatMaxQuestionChars)
+        : text,
+    if (excerpt != null)
+      'excerpt': capAiChatText(excerpt!, aiChatMaxExcerptChars),
     if (needsContext) 'needsContext': true,
     if (provider != null) 'provider': provider,
     if (model != null) 'model': model,
@@ -56,25 +80,34 @@ class AiChatMessage {
     'createdAt': createdAt.toUtc().toIso8601String(),
   };
 
-  factory AiChatMessage.fromJson(Map<String, dynamic> json) => AiChatMessage(
-    id: json['id'] as String? ?? '',
-    role: AiChatRole.values.firstWhere(
+  factory AiChatMessage.fromJson(Map<String, dynamic> json) {
+    final role = AiChatRole.values.firstWhere(
       (role) => role.name == json['role'],
       orElse: () => AiChatRole.user,
-    ),
-    text: json['text'] as String? ?? '',
-    excerpt: json['excerpt'] as String?,
-    needsContext: json['needsContext'] == true,
-    provider: json['provider'] as String?,
-    model: json['model'] as String?,
-    contextTitles: [
-      for (final title in (json['contextTitles'] as List? ?? const []))
-        if (title is String) title,
-    ],
-    createdAt:
-        DateTime.tryParse(json['createdAt'] as String? ?? '') ??
-        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-  );
+    );
+    final text = json['text'] as String? ?? '';
+    final excerpt = json['excerpt'] as String?;
+    return AiChatMessage(
+      id: json['id'] as String? ?? '',
+      role: role,
+      text: role == AiChatRole.user
+          ? capAiChatText(text, aiChatMaxQuestionChars)
+          : text,
+      excerpt: excerpt == null
+          ? null
+          : capAiChatText(excerpt, aiChatMaxExcerptChars),
+      needsContext: json['needsContext'] == true,
+      provider: json['provider'] as String?,
+      model: json['model'] as String?,
+      contextTitles: [
+        for (final title in (json['contextTitles'] as List? ?? const []))
+          if (title is String) title,
+      ],
+      createdAt:
+          DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
 }
 
 /// Extra context attached to a chat: always another document's saved

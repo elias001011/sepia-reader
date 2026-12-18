@@ -81,6 +81,13 @@ class AppController extends ChangeNotifier {
   /// only: it explains one answer, it is not part of the saved chat.
   final Map<String, List<String>> _aiChatDroppedContext = {};
 
+  /// The last attach-context plan per document, kept above the chat
+  /// window like [_aiChatDroppedContext]: attaching generates missing
+  /// summaries first, so closing the window mid-attach used to lose
+  /// the outcome (attached / over-budget / unavailable) entirely.
+  /// Cleared when a new question or attach starts, and on deletion.
+  final Map<String, AiChatContextPlan> _aiChatAttachPlans = {};
+
   /// Documents with a chat question/attach between the running check
   /// and the job actually starting. Without this reservation, two
   /// rapid sends both pass the check while the first question is being
@@ -101,14 +108,29 @@ class AppController extends ChangeNotifier {
   /// deletion and reviving what the user just deleted.
   void _cancelAiJobsFor(Set<String> documentIds) {
     for (final id in documentIds) {
-      summaryGeneration.cancel(id);
-      aiChatGeneration.cancel(id);
+      // Discard, not just cancel: the document is going away, so a
+      // lingering cancelled/failed job must not greet a reopened
+      // window (or outlive the document it belonged to).
+      summaryGeneration.discard(id);
+      aiChatGeneration.discard(id);
+      _aiChatDroppedContext.remove(id);
+      _aiChatAttachPlans.remove(id);
     }
     for (final entry in _aiChatAttachInvolved.entries) {
       if (entry.value.any(documentIds.contains)) {
-        aiChatGeneration.cancel(entry.key);
+        aiChatGeneration.discard(entry.key);
       }
     }
+  }
+
+  /// Whether [document] is still exactly the version generation read.
+  /// An answer/summary for an older version is never saved silently:
+  /// the job ends as document-changed and the window says so.
+  bool _documentUnchanged(LibraryDocument document) {
+    final current = documentById(document.id);
+    return current != null &&
+        documentSummarySourceHash(current) ==
+            documentSummarySourceHash(document);
   }
 
   /// The main document's saved summary for a chat prompt, or null when
@@ -123,6 +145,11 @@ class AppController extends ChangeNotifier {
 
   List<String> aiChatDroppedContextTitles(String documentId) =>
       _aiChatDroppedContext[documentId] ?? const [];
+
+  /// The outcome of the last attach for [documentId], or null when
+  /// none ran (or a question/attach/deletion superseded it).
+  AiChatContextPlan? aiChatAttachPlan(String documentId) =>
+      _aiChatAttachPlans[documentId];
   AppSettings _settings = const AppSettings();
   bool _firstLibraryIntro = false;
   Future<SyncRunResult>? _syncInFlight;
@@ -867,7 +894,7 @@ class AppController extends ChangeNotifier {
     // saved over the tombstone when it lands. The tombstone is left
     // (or refreshed) even when no summary was saved yet, so its date
     // is what generation paths compare against their start.
-    summaryGeneration.cancel(documentId);
+    summaryGeneration.discard(documentId);
     final now = _nextMutationTime();
     final index = _summaries.indexWhere(
       (summary) => summary.documentId == documentId,
@@ -925,7 +952,9 @@ class AppController extends ChangeNotifier {
     // resurrect the conversation the user just deleted. Like the
     // summary, the tombstone is left/refreshed even with no saved
     // chat yet, so in-flight attach jobs can date-check against it.
-    aiChatGeneration.cancel(documentId);
+    aiChatGeneration.discard(documentId);
+    _aiChatDroppedContext.remove(documentId);
+    _aiChatAttachPlans.remove(documentId);
     final now = _nextMutationTime();
     final index = _aiChats.indexWhere((chat) => chat.documentId == documentId);
     if (index == -1) {
@@ -1100,6 +1129,7 @@ class AppController extends ChangeNotifier {
     LocalSummaryEngine? localEngine,
   }) async {
     _aiChatDroppedContext.remove(document.id);
+    _aiChatAttachPlans.remove(document.id);
     final chatBefore = aiChatForDocument(document.id);
     // On a retry the last saved question is the question being asked
     // again, passed separately below: leaving it in the history too
@@ -1119,8 +1149,13 @@ class AppController extends ChangeNotifier {
         AiChatMessage(
           id: _uuid.v4(),
           role: AiChatRole.user,
-          text: question.trim(),
-          excerpt: (excerpt?.trim().isEmpty ?? true) ? null : excerpt!.trim(),
+          // Capped at save time, with the prompt's own ceilings: the
+          // saved/synced chat must not carry a pasted book forever
+          // just because the prompt would have cut it anyway.
+          text: capAiChatText(question.trim(), aiChatMaxQuestionChars),
+          excerpt: (excerpt?.trim().isEmpty ?? true)
+              ? null
+              : capAiChatText(excerpt!.trim(), aiChatMaxExcerptChars),
           createdAt: _nextMutationTime(),
         ),
         reviveDeleted: true,
@@ -1157,6 +1192,10 @@ class AppController extends ChangeNotifier {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
       token.throwIfCancelled();
+      // Edited while generating: this answer describes a version
+      // that no longer exists. Discard it (the job reports
+      // document-changed and offers a retry), like a summary.
+      if (!_documentUnchanged(document)) return false;
       return _appendAiChatMessage(
         document.id,
         AiChatMessage(
@@ -1219,6 +1258,7 @@ class AppController extends ChangeNotifier {
     LocalSummaryEngine? localEngine,
   }) async {
     _aiChatDroppedContext.remove(document.id);
+    _aiChatAttachPlans.remove(document.id);
     final provider = _aiChatProvider(config);
     // Everything this job saves is date-checked against tombstones
     // newer than this stamp: deleting the chat, a chosen document or
@@ -1226,10 +1266,11 @@ class AppController extends ChangeNotifier {
     final attachStartedAt = _nextMutationTime();
     AiChatContextPlan? plan;
     aiChatGeneration.dismiss(document.id);
-    _aiChatAttachInvolved[document.id] = {
+    final involved = <String>{
       document.id,
       for (final candidate in chosen) candidate.id,
     };
+    _aiChatAttachInvolved[document.id] = involved;
     aiChatGeneration.start(document.id, (token, onProgress, onPhase) async {
       // Generate the missing summaries first, one at a time: parallel
       // local generations would fight over memory, and sequential keeps
@@ -1285,14 +1326,29 @@ class AppController extends ChangeNotifier {
         }
       }
       onPhase(null);
+      // Final revalidation, against the documents as they are now —
+      // not the picker snapshot: one edited (or deleted, or with its
+      // summary deleted) while another candidate's summary generated
+      // must not attach a summary of a version that no longer exists.
+      // It is reported unavailable, never as an over-budget problem.
+      final currentChosen = <LibraryDocument>[];
+      final freshSummaries = <String, String>{};
+      for (final candidate in chosen) {
+        final current = documentById(candidate.id);
+        final summary = summaryForDocument(candidate.id);
+        if (current == null || summary == null || summary.isStaleFor(current)) {
+          unavailableIds.add(candidate.id);
+          // Keep the snapshot in the plan so the title is reported.
+          currentChosen.add(candidate);
+        } else {
+          currentChosen.add(current);
+          freshSummaries[candidate.id] = summary.text;
+        }
+      }
       final chat = aiChatForDocument(document.id);
       plan = planAiChatContext(
-        chosen: chosen,
-        summaryTextByDocumentId: {
-          for (final candidate in chosen)
-            if (summaryForDocument(candidate.id) case final summary?)
-              candidate.id: summary.text,
-        },
+        chosen: currentChosen,
+        summaryTextByDocumentId: freshSummaries,
         alreadyAttachedIds: {
           for (final attachment
               in chat?.contextAttachments ?? const <AiChatContextAttachment>[])
@@ -1303,6 +1359,20 @@ class AppController extends ChangeNotifier {
         now: _nextMutationTime(),
         unavailableIds: unavailableIds,
       );
+      // Kept in the controller, not returned only to a possibly
+      // closed window: reopening the chat shows the outcome. Not
+      // when the document/chat was deleted meanwhile, though: that
+      // deletion already cleared the slot on purpose.
+      final chatEntry = _aiChats
+          .where((entry) => entry.documentId == document.id)
+          .firstOrNull;
+      final chatDeletedMeanwhile =
+          chatEntry != null &&
+          chatEntry.isDeleted &&
+          (chatEntry.deletedAt ?? chatEntry.updatedAt).isAfter(attachStartedAt);
+      if (documentById(document.id) != null && !chatDeletedMeanwhile) {
+        _aiChatAttachPlans[document.id] = plan!;
+      }
       if (plan!.attachments.isEmpty) return true;
       if (documentById(document.id) == null) return false;
       token.throwIfCancelled();
@@ -1391,6 +1461,10 @@ class AppController extends ChangeNotifier {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
       token.throwIfCancelled();
+      // Edited while generating: this answer describes a version
+      // that no longer exists. Discard it (the job reports
+      // document-changed and offers a retry), like a summary.
+      if (!_documentUnchanged(document)) return false;
       return _appendAiChatMessage(
         document.id,
         AiChatMessage(
@@ -1413,7 +1487,11 @@ class AppController extends ChangeNotifier {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
     } finally {
-      _aiChatAttachInvolved.remove(document.id);
+      // Only our own entry: a discarded job lets a newer attach start
+      // before this wait ends, and its entry must survive us.
+      if (identical(_aiChatAttachInvolved[document.id], involved)) {
+        _aiChatAttachInvolved.remove(document.id);
+      }
     }
     return plan;
   }

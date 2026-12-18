@@ -752,6 +752,17 @@
   "aiLocalNotInstalled": "Ainda não baixado",
   "aiLocalDownload": "Baixar modelo",
   "aiLocalDelete": "Apagar modelo baixado",
+  "aiLocalDeleteConfirm": "Apagar o modelo baixado “{name}” ({size})? O arquivo sai do aparelho e pode ser baixado de novo depois.",
+  "@aiLocalDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
   "aiLocalDownloading": "Baixando… {percent}%",
   "@aiLocalDownloading": {
     "placeholders": {
@@ -836,6 +847,7 @@
   "aiChatErrorEmptyDocument": "O documento está vazio, não há sobre o que perguntar.",
   "aiChatErrorGeneric": "Não foi possível obter a resposta. Tente de novo.",
   "aiChatCancelled": "Geração cancelada.",
+  "aiChatDocumentChanged": "O documento mudou enquanto a resposta era gerada, então a resposta não foi salva. Pergunte de novo para responder a partir da versão atual.",
   "aiChatContextUnavailable": "Não foi possível anexar porque o documento foi excluído ou alterado durante a geração do resumo: {titles}",
   "@aiChatContextUnavailable": {
     "placeholders": {

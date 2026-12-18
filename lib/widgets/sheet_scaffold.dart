@@ -148,6 +148,7 @@ class SheetScaffold extends StatelessWidget {
     this.footer,
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
+    this.scrollController,
   }) : itemCount = null,
        itemBuilder = null;
 
@@ -165,6 +166,7 @@ class SheetScaffold extends StatelessWidget {
     this.footer,
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
+    this.scrollController,
   }) : children = const [];
 
   final String title;
@@ -181,6 +183,10 @@ class SheetScaffold extends StatelessWidget {
   /// (unsaved changes, most obviously).
   final Future<void> Function()? onClose;
   final double maxWidth;
+
+  /// Lets a sheet drive its own body scroll (the chat opens at the
+  /// newest message and follows sends).
+  final ScrollController? scrollController;
 
   static const _bodyPadding = EdgeInsets.fromLTRB(18, 4, 18, 14);
 
@@ -246,6 +252,7 @@ class SheetScaffold extends StatelessWidget {
                 Flexible(
                   child: itemBuilder == null
                       ? SingleChildScrollView(
+                          controller: scrollController,
                           padding: _bodyPadding,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -253,6 +260,7 @@ class SheetScaffold extends StatelessWidget {
                           ),
                         )
                       : ListView.builder(
+                          controller: scrollController,
                           padding: _bodyPadding,
                           shrinkWrap: true,
                           itemCount: itemCount! + (intro == null ? 0 : 1),

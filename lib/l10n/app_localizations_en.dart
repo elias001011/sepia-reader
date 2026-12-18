@@ -1556,6 +1556,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aiLocalDelete => 'Delete downloaded model';
 
   @override
+  String aiLocalDeleteConfirm(String name, String size) {
+    return 'Delete the downloaded model “$name” ($size)? The file leaves the device and can be downloaded again later.';
+  }
+
+  @override
   String aiLocalDownloading(int percent) {
     return 'Downloading… $percent%';
   }
@@ -1682,6 +1687,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiChatCancelled => 'Generation cancelled.';
+
+  @override
+  String get aiChatDocumentChanged =>
+      'The document changed while the answer was being generated, so the answer was not saved. Ask again to answer from the current version.';
 
   @override
   String aiChatContextUnavailable(String titles) {
