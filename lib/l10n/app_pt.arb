@@ -734,6 +734,165 @@
   "summaryErrorProvider": "O Gemini recusou a solicitação. Tente novamente ou confira o modelo configurado.",
   "summaryErrorEmptyResult": "O Gemini não devolveu um resumo. Nada foi salvo.",
   "summaryErrorLocalStuck": "A geração local travou. Feche e reabra o app para tentar de novo.",
+  "summaryQueued": "Na fila, aguardando a geração anterior terminar.",
+  "summaryBatchAction": "Resumir selecionados",
+  "summaryBatchTitle": "Resumir vários documentos",
+  "summaryBatchTotal": "{count, plural, =1{1 documento na seleção, pastas incluídas} other{{count} documentos na seleção, pastas incluídas}}",
+  "@summaryBatchTotal": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchNew": "{count, plural, =1{1 sem resumo — gera} other{{count} sem resumo — geram}}",
+  "@summaryBatchNew": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchStaleToggle": "Regenerar os desatualizados ({count})",
+  "@summaryBatchStaleToggle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchStaleOn": "Ligado: entram neste lote.",
+  "summaryBatchStaleOff": "Desligado: ficam como estão.",
+  "summaryBatchSkipUpToDate": "{count, plural, =1{1 já atualizado — pula} other{{count} já atualizados — pulam}}",
+  "@summaryBatchSkipUpToDate": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchSkipActive": "{count, plural, =1{1 já gerando — pula} other{{count} já gerando — pulam}}",
+  "@summaryBatchSkipActive": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchSkipEmpty": "{count, plural, =1{1 vazio — pula, sem gastar chamada} other{{count} vazios — pulam, sem gastar chamadas}}",
+  "@summaryBatchSkipEmpty": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchGeminiLine": "Gemini: cerca de {calls, plural, =1{1 chamada} other{{calls} chamadas}} à API com a sua chave — uma por documento, mais nos muito longos. O custo depende do modelo escolhido nas configurações.",
+  "@summaryBatchGeminiLine": {
+    "placeholders": {
+      "calls": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchLocalLine": "Neste aparelho: cerca de {parts, plural, =1{1 parte} other{{parts} partes}} no total, um documento por vez. Pode demorar e gastar bateria; nada sai do aparelho.",
+  "@summaryBatchLocalLine": {
+    "placeholders": {
+      "parts": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchCap": "Seriam {count} para gerar, acima do máximo de {max} por lote. Selecione menos documentos para continuar — nada foi cortado da lista.",
+  "@summaryBatchCap": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchGenerate": "{count, plural, =1{Gerar 1 resumo} other{Gerar {count} resumos}}",
+  "@summaryBatchGenerate": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchNothing": "Nada para gerar nesta seleção.",
+  "summaryBatchNoKey": "O Gemini está escolhido, mas falta a chave da API.",
+  "summaryBatchNoConsent": "Ainda falta autorizar o envio dos documentos ao Google (Gemini).",
+  "summaryBatchLocalMissing": "O modelo local ainda não foi baixado neste aparelho.",
+  "summaryBatchAlreadyRunning": "Já há um lote de resumos em andamento. Um por vez, para a fila ficar previsível.",
+  "summaryBatchOpenDetail": "Ver o lote em andamento",
+  "summaryBatchDetailTitle": "Resumos em lote",
+  "summaryBatchProgress": "{done} de {total} prontos",
+  "@summaryBatchProgress": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchQueued": "Na fila",
+  "summaryBatchRunning": "Gerando…",
+  "summaryBatchRunningPart": "Gerando · parte {done} de {total}",
+  "@summaryBatchRunningPart": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchDone": "Pronto",
+  "summaryBatchFailed": "Falhou",
+  "summaryBatchCancelled": "Cancelado",
+  "summaryBatchSkippedUpToDate": "Pulado · já estava atualizado",
+  "summaryBatchSkippedStale": "Pulado · desatualizado, ficou como está",
+  "summaryBatchSkippedActive": "Pulado · já estava gerando",
+  "summaryBatchSkippedEmpty": "Pulado · documento vazio",
+  "summaryBatchCancelBatch": "Cancelar lote",
+  "summaryBatchCancelOne": "Cancelar este resumo",
+  "summaryBatchRetryFailed": "Tentar de novo os que falharam ({count})",
+  "@summaryBatchRetryFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchDismiss": "Limpar",
+  "summaryBatchStopped": "O lote parou aqui para a mesma falha não se repetir em todos os documentos restantes. Os que já ficaram prontos continuam prontos.",
+  "summaryBatchCardTitle": "Resumindo {done} de {total}",
+  "@summaryBatchCardTitle": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "summaryBatchCardDone": "Resumos prontos",
+  "summaryBatchCardHint": "Toque para ver o lote inteiro",
+  "summaryBatchCardQueuedMore": "+{count} na fila · toque para ver tudo",
+  "@summaryBatchCardQueuedMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "aiSection": "IA de resumo",
   "aiSectionDescription": "Resume um documento e responde perguntas sobre ele em um chat salvo. Resumo e conversa sincronizam com o servidor; abrir as janelas de novo não envia nada.",
   "aiMode": "Modo",

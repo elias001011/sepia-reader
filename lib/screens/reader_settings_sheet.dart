@@ -105,16 +105,10 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
         title: context.l10n.readerSettings,
         description: context.l10n.readerSettingsDescription,
         onClose: _requestClose,
-        footer: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _applying ? null : _apply,
-            icon: const Icon(Icons.check_rounded),
-            label: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(context.l10n.applyReading),
-            ),
-          ),
+        footer: SheetPrimaryFooter(
+          label: context.l10n.applyReading,
+          icon: Icons.check_rounded,
+          onPressed: _applying ? null : _apply,
         ),
         children: [
           const SizedBox(height: 10),

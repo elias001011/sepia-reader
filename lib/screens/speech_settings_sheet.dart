@@ -42,9 +42,9 @@ class _SpeechSettingsSheetState extends State<SpeechSettingsSheet> {
   Widget build(BuildContext context) => SheetScaffold(
     title: context.l10n.ttsSpeechTitle,
     description: context.l10n.ttsSpeechSettingsHint,
-    footer: FilledButton(
+    footer: SheetPrimaryFooter(
+      label: context.l10n.apply,
       onPressed: _saving ? null : _apply,
-      child: Text(context.l10n.apply),
     ),
     children: [
       SpeechControls(

@@ -23,12 +23,16 @@ import '../services/tts/reading_voice_engines.dart';
 import '../services/tts/remote_speech_client.dart';
 import '../services/tts/tts_playback.dart';
 import '../state/app_controller.dart';
+import '../theme/sepia_motion.dart';
+import '../theme/sepia_theme.dart';
 import '../widgets/document_search_bar.dart';
 import '../widgets/markdown_search_highlight.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/primary_shortcut.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
+import '../widgets/summary_batch_card.dart';
+import '../widgets/top_bar.dart';
 import 'bookmarks_sheet.dart';
 import 'chapter_navigation_sheet.dart';
 import 'document_ai_chat_sheet.dart';
@@ -662,12 +666,16 @@ class _EditorScreenState extends State<EditorScreen>
           position.itemLeadingEdge < 0.85,
     );
     if (onScreen) return;
-    _itemScrollController.scrollTo(
-      index: target,
-      alignment: 0.18,
-      duration: const Duration(milliseconds: 400),
-      curve: Curves.easeOut,
-    );
+    if (context.reducedMotion) {
+      _itemScrollController.jumpTo(index: target, alignment: 0.18);
+    } else {
+      _itemScrollController.scrollTo(
+        index: target,
+        alignment: 0.18,
+        duration: SepiaMotion.slow,
+        curve: SepiaMotion.curve,
+      );
+    }
   }
 
   /// Shows the "voice failed" message once per distinct error. Called both
@@ -932,11 +940,15 @@ class _EditorScreenState extends State<EditorScreen>
     if (!_itemScrollController.isAttached) return;
     final chunks = chunksForDocument(_readerDocument);
     final target = index.clamp(0, chunks.length - 1).toInt();
+    if (context.reducedMotion) {
+      _itemScrollController.jumpTo(index: target, alignment: alignment);
+      return;
+    }
     await _itemScrollController.scrollTo(
       index: target,
       alignment: alignment,
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOut,
+      duration: SepiaMotion.slow,
+      curve: SepiaMotion.curve,
     );
   }
 
@@ -956,7 +968,17 @@ class _EditorScreenState extends State<EditorScreen>
         skipTraversal: true,
         child: ValueListenableBuilder<bool>(
           valueListenable: _dirty,
-          child: _readingMode ? _readerOnly(context) : _editorScaffold(context),
+          // Crossfade of the shell only: both scaffolds keep their own
+          // scroll/focus state, the document is never rebuilt by the
+          // animation itself.
+          child: SepiaSwitcher(
+            child: KeyedSubtree(
+              key: ValueKey(_readingMode ? 'reading' : 'editing'),
+              child: _readingMode
+                  ? _readerOnly(context)
+                  : _editorScaffold(context),
+            ),
+          ),
           builder: (context, dirty, child) => PopScope(
             canPop: !dirty && _findTarget == null,
             onPopInvokedWithResult: (didPop, _) {
@@ -1269,168 +1291,310 @@ class _EditorScreenState extends State<EditorScreen>
 
   Widget _editorScaffold(BuildContext context) {
     return Scaffold(
-      appBar: _findTarget == null
-          ? _editorAppBar(context)
-          : AppBar(
-              automaticallyImplyLeading: false,
-              titleSpacing: 8,
-              title: _toolbarIsland(context, child: _findBar()),
-            ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 900;
-          return Column(
-            children: [
-              if (!wide && !_showPreview || wide)
-                _editorToolbar(
-                  context,
-                  includeMarkdownTools: _stored!.isMarkdown,
+      appBar: _editorAppBar(context),
+      // The batch card floats over the editor too, so a batch started
+      // in the library stays reachable while writing; it steps aside
+      // for the keyboard, and reading mode never shows it at all.
+      body: Stack(
+        children: [
+          Positioned.fill(child: _editorBody(context)),
+          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.paddingOf(context).bottom + 44,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: SummaryBatchCard(controller: widget.controller),
                 ),
-              if (_sectioned) _sectionBar(context),
-              if (!wide) _mobileTabs(context),
-              Expanded(
-                child: wide
-                    ? _wideEditor(context)
-                    : _showPreview
-                    ? _preview(context)
-                    : _editor(context),
               ),
-              _statusBar(context),
-            ],
-          );
-        },
+            ),
+        ],
       ),
     );
   }
 
-  PreferredSizeWidget _editorAppBar(BuildContext context) => AppBar(
-    leading: IconButton(
-      onPressed: _close,
-      icon: const Icon(Icons.arrow_back_rounded),
-    ),
-    titleSpacing: 0,
-    title: _title(context),
-    actions: [
-      IconButton(
-        tooltip: _findTooltip,
-        onPressed: _toggleFind,
-        icon: const Icon(Icons.search_rounded),
-      ),
-      if (MediaQuery.sizeOf(context).width >= 620)
-        ValueListenableBuilder<bool>(
-          valueListenable: _dirty,
-          builder: (context, dirty, _) => AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            child: _reportedSaveFailure
-                ? IconButton(
-                    key: const ValueKey('save-failed'),
-                    tooltip: context.l10n.saveFailed,
-                    icon: const Icon(Icons.error_outline_rounded),
-                    onPressed: _save,
-                  )
-                : dirty
-                ? const Padding(
-                    key: ValueKey('saving'),
-                    padding: EdgeInsets.symmetric(horizontal: 8),
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                : Padding(
-                    key: const ValueKey('saved'),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Icon(
-                      Icons.cloud_done_outlined,
-                      size: 20,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+  Widget _editorBody(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 900;
+        // The secondary chrome is one floating card under the top bar
+        // (3.0), not three full-width bands with three backgrounds:
+        // formatting tools, the section row and the mobile edit/preview
+        // tabs are rows of the same card, split by hairlines.
+        final chromeRows = <Widget>[
+          if (wide || !_showPreview)
+            _editorToolbar(context, includeMarkdownTools: _stored!.isMarkdown),
+          if (_sectioned) _sectionBar(context),
+          if (!wide) _mobileTabs(context),
+        ];
+        return Column(
+          children: [
+            if (chromeRows.isNotEmpty)
+              _editorCard(
+                context,
+                cardKey: const ValueKey('editor-chrome-card'),
+                margin: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                // Rows come and go (preview hides the tools on mobile);
+                // the card resizing smoothly keeps the text below from
+                // jumping. The child itself is never duplicated, so the
+                // field's focus and scroll state are untouched.
+                child: AnimatedSize(
+                  duration: context.motionDuration(SepiaMotion.standard),
+                  curve: SepiaMotion.curve,
+                  alignment: Alignment.topCenter,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < chromeRows.length; i++) ...[
+                        if (i > 0)
+                          const Divider(height: 1, indent: 12, endIndent: 12),
+                        chromeRows[i],
+                      ],
+                    ],
                   ),
-          ),
-        ),
-      if (MediaQuery.sizeOf(context).width < 620)
-        Builder(
-          builder: (context) => IconButton(
-            tooltip: context.l10n.adjustments,
-            icon: const Icon(Icons.more_vert_rounded),
-            onPressed: () async {
-              final value = await showSheetChoices<String>(
-                context: context,
-                title: context.l10n.adjustments,
-                choices: [
-                  SheetChoice(
-                    value: 'reader-settings',
-                    label: context.l10n.readingSettings,
-                    icon: Icons.text_fields_rounded,
-                  ),
-                  if (_sectionable)
-                    SheetChoice(
-                      value: 'chapter-separator',
-                      label: context.l10n.chapterSeparatorToggle,
-                      icon: widget.controller.settings.sectionedEditing
-                          ? Icons.toggle_on_rounded
-                          : Icons.toggle_off_rounded,
-                    ),
-                  SheetChoice(
-                    value: 'export',
-                    label: context.l10n.exportLabel,
-                    icon: Icons.download_rounded,
-                  ),
-                ],
-              );
-              if (!mounted) return;
-              switch (value) {
-                case 'reader-settings':
-                  _openReaderSettings();
-                case 'export':
-                  await _export();
-                case 'chapter-separator':
-                  await _toggleChapterSeparator();
-              }
-            },
-          ),
-        )
-      else ...[
-        IconButton(
-          tooltip: context.l10n.readingSettings,
-          onPressed: _openReaderSettings,
-          icon: const Icon(Icons.text_fields_rounded),
-        ),
-        if (_sectionable)
-          IconButton(
-            tooltip: context.l10n.chapterSeparatorToggle,
-            onPressed: _toggleChapterSeparator,
-            icon: Icon(
-              widget.controller.settings.sectionedEditing
-                  ? Icons.toggle_on_rounded
-                  : Icons.toggle_off_rounded,
-            ),
-          ),
-        IconButton(
-          tooltip: context.l10n.exportLabel,
-          onPressed: _export,
-          icon: const Icon(Icons.download_rounded),
-        ),
-      ],
-      Padding(
-        padding: const EdgeInsets.only(right: 12),
-        child: MediaQuery.sizeOf(context).width < 620
-            ? IconButton.filledTonal(
-                tooltip: context.l10n.readingMode,
-                onPressed: _enterReadingMode,
-                icon: const Icon(Icons.menu_book_rounded),
-              )
-            : FilledButton.tonalIcon(
-                onPressed: _enterReadingMode,
-                icon: const Icon(Icons.menu_book_rounded),
-                label: Text(context.l10n.readingMode),
+                ),
               ),
-      ),
-    ],
-  );
+            Expanded(
+              child: wide
+                  ? _wideEditor(context)
+                  : SepiaSwitcher(
+                      child: KeyedSubtree(
+                        key: ValueKey(_showPreview ? 'preview' : 'edit'),
+                        child: _showPreview
+                            ? _preview(context)
+                            : _editor(context),
+                      ),
+                    ),
+            ),
+            _statusBar(context),
+          ],
+        );
+      },
+    );
+  }
 
-  /// Bar shown while a long document is being edited a section at a time.
+  /// The editor's top bar is the shared floating card (3.0), same as the
+  /// library's; searching swaps the card's contents for the find bar
+  /// instead of bringing a third shape. The [AppBar] is only the host
+  /// that reserves the space and the status-bar inset — it paints nothing.
+  PreferredSizeWidget _editorAppBar(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 620;
+    return AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      toolbarHeight: SepiaTopBar.height + 12,
+      titleSpacing: 0,
+      title: SepiaTopBar(
+        cardKey: const ValueKey('editor-toolbar'),
+        child: SepiaSwitcher(
+          child: _findTarget == null
+              ? KeyedSubtree(
+                  key: const ValueKey('editor-bar-normal'),
+                  child: Row(
+                    children: [
+                      SepiaTopBarButton(
+                        tooltip: context.l10n.backToLibrary,
+                        onPressed: _close,
+                        icon: Icons.arrow_back_rounded,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(child: _title(context)),
+                      SepiaTopBarButton(
+                        tooltip: _findTooltip,
+                        onPressed: _toggleFind,
+                        icon: Icons.search_rounded,
+                      ),
+                      if (wide)
+                        ValueListenableBuilder<bool>(
+                          valueListenable: _dirty,
+                          builder: (context, dirty, _) => AnimatedSwitcher(
+                            duration: context.motionDuration(
+                              SepiaMotion.standard,
+                            ),
+                            child: _reportedSaveFailure
+                                ? SepiaTopBarButton(
+                                    key: const ValueKey('save-failed'),
+                                    tooltip: context.l10n.saveFailed,
+                                    icon: Icons.error_outline_rounded,
+                                    onPressed: _save,
+                                  )
+                                : dirty
+                                ? const Padding(
+                                    key: ValueKey('saving'),
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                : Padding(
+                                    key: const ValueKey('saved'),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: Icon(
+                                      Icons.cloud_done_outlined,
+                                      size: 20,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      if (!wide)
+                        Builder(
+                          builder: (context) => SepiaTopBarButton(
+                            tooltip: context.l10n.adjustments,
+                            icon: Icons.more_vert_rounded,
+                            onPressed: () async {
+                              final value = await showSheetChoices<String>(
+                                context: context,
+                                title: context.l10n.adjustments,
+                                choices: [
+                                  SheetChoice(
+                                    value: 'reader-settings',
+                                    label: context.l10n.readingSettings,
+                                    icon: Icons.text_fields_rounded,
+                                  ),
+                                  if (_sectionable)
+                                    SheetChoice(
+                                      value: 'chapter-separator',
+                                      label:
+                                          context.l10n.chapterSeparatorToggle,
+                                      icon:
+                                          widget
+                                              .controller
+                                              .settings
+                                              .sectionedEditing
+                                          ? Icons.toggle_on_rounded
+                                          : Icons.toggle_off_rounded,
+                                    ),
+                                  SheetChoice(
+                                    value: 'export',
+                                    label: context.l10n.exportLabel,
+                                    icon: Icons.download_rounded,
+                                  ),
+                                ],
+                              );
+                              if (!mounted) return;
+                              switch (value) {
+                                case 'reader-settings':
+                                  _openReaderSettings();
+                                case 'export':
+                                  await _export();
+                                case 'chapter-separator':
+                                  await _toggleChapterSeparator();
+                              }
+                            },
+                          ),
+                        )
+                      else ...[
+                        SepiaTopBarButton(
+                          tooltip: context.l10n.readingSettings,
+                          onPressed: _openReaderSettings,
+                          icon: Icons.text_fields_rounded,
+                        ),
+                        if (_sectionable)
+                          SepiaTopBarButton(
+                            tooltip: context.l10n.chapterSeparatorToggle,
+                            onPressed: _toggleChapterSeparator,
+                            icon: widget.controller.settings.sectionedEditing
+                                ? Icons.toggle_on_rounded
+                                : Icons.toggle_off_rounded,
+                          ),
+                        SepiaTopBarButton(
+                          tooltip: context.l10n.exportLabel,
+                          onPressed: _export,
+                          icon: Icons.download_rounded,
+                        ),
+                      ],
+                      const SizedBox(width: 4),
+                      if (!wide)
+                        IconButton.filledTonal(
+                          tooltip: context.l10n.readingMode,
+                          onPressed: _enterReadingMode,
+                          iconSize: SepiaTopBar.iconSize,
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size.square(
+                              SepiaTopBar.buttonSize,
+                            ),
+                            minimumSize: const Size.square(
+                              SepiaTopBar.buttonSize,
+                            ),
+                            maximumSize: const Size.square(
+                              SepiaTopBar.buttonSize,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: EdgeInsets.zero,
+                          ),
+                          icon: const Icon(Icons.menu_book_rounded),
+                        )
+                      else
+                        FilledButton.tonalIcon(
+                          onPressed: _enterReadingMode,
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, SepiaTopBar.buttonSize),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: const Icon(Icons.menu_book_rounded),
+                          label: Text(context.l10n.readingMode),
+                        ),
+                    ],
+                  ),
+                )
+              : KeyedSubtree(
+                  key: const ValueKey('editor-bar-search'),
+                  child: _findBar(),
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// A floating card in the top bar's measure and style (3.0): same
+  /// 12 px side margins, same 1180 cap, same surface, radius and border
+  /// as [SepiaTopBar], so the editor's secondary chrome and its status
+  /// bar read as part of the same family instead of edge-to-edge bands.
+  Widget _editorCard(
+    BuildContext context, {
+    required Key cardKey,
+    required EdgeInsets margin,
+    required Widget child,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: margin,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1180),
+          child: Material(
+            key: cardKey,
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(SepiaRadii.large),
+              side: BorderSide(color: scheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Row shown while a long document is being edited a section at a time.
   Widget _sectionBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final section = _editSections[_editSectionIndex];
@@ -1439,10 +1603,8 @@ class _EditorScreenState extends State<EditorScreen>
         : RegExp(r'^\d+$').hasMatch(section.title)
         ? context.l10n.editSectionPart(section.title)
         : section.title;
-    return Container(
-      width: double.infinity,
-      color: scheme.surfaceContainerHigh,
-      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
       child: Row(
         children: [
           Tooltip(
@@ -1568,22 +1730,38 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
+  // Pane headers are just quiet labels on the page (3.0) — no band of
+  // their own competing with the cards above; the divider between the
+  // panes already says where one side ends.
+  Widget _paneHeader(BuildContext context, String label, {Widget? trailing}) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 40,
+      child: Row(
+        children: [
+          const SizedBox(width: 20),
+          Expanded(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                letterSpacing: 1.2,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+
   Widget _wideEditor(BuildContext context) => Row(
     children: [
       Expanded(
         child: Column(
           children: [
-            Container(
-              height: 40,
-              alignment: AlignmentDirectional.centerStart,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              color: Theme.of(context).colorScheme.surfaceContainerLow,
-              child: Text(
-                context.l10n.editorLabel,
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(letterSpacing: 1.2),
-              ),
-            ),
+            _paneHeader(context, context.l10n.editorLabel),
             Expanded(child: _editor(context)),
           ],
         ),
@@ -1592,32 +1770,18 @@ class _EditorScreenState extends State<EditorScreen>
       Expanded(
         child: Column(
           children: [
-            SizedBox(
-              height: 40,
-              child: ColoredBox(
-                color: Theme.of(context).colorScheme.surfaceContainerLow,
-                child: Row(
-                  children: [
-                    const SizedBox(width: 20),
-                    Expanded(
-                      child: Text(
-                        context.l10n.readingLabel,
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(letterSpacing: 1.2),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: context.l10n.documentSearch,
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 40,
-                        height: 40,
-                      ),
-                      onPressed: () => _toggleFind(target: _FindTarget.preview),
-                      icon: const Icon(Icons.search_rounded, size: 18),
-                    ),
-                  ],
+            _paneHeader(
+              context,
+              context.l10n.readingLabel,
+              trailing: IconButton(
+                tooltip: context.l10n.documentSearch,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 40,
                 ),
+                onPressed: () => _toggleFind(target: _FindTarget.preview),
+                icon: const Icon(Icons.search_rounded, size: 18),
               ),
             ),
             Expanded(child: _preview(context)),
@@ -1689,10 +1853,8 @@ class _EditorScreenState extends State<EditorScreen>
           ),
   );
 
-  Widget _mobileTabs(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-    color: Theme.of(context).colorScheme.surfaceContainerLow,
+  Widget _mobileTabs(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
     child: SegmentedButton<bool>(
       showSelectedIcon: false,
       segments: [
@@ -1791,63 +1953,70 @@ class _EditorScreenState extends State<EditorScreen>
         ),
       ],
     ];
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      child: SizedBox(
-        height: 52,
-        child: ListView.separated(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          scrollDirection: Axis.horizontal,
-          itemCount: actions.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 4),
-          itemBuilder: (context, index) => IconButton.outlined(
-            tooltip: actions[index].label,
-            onPressed: actions[index].onTap,
-            icon: Icon(actions[index].icon, size: 19),
-          ),
+    return SizedBox(
+      height: 48,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        scrollDirection: Axis.horizontal,
+        itemCount: actions.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 4),
+        itemBuilder: (context, index) => IconButton.outlined(
+          tooltip: actions[index].label,
+          onPressed: actions[index].onTap,
+          icon: Icon(actions[index].icon, size: 19),
         ),
       ),
     );
   }
 
-  Widget _statusBar(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+  /// The counters sit in the same floating card as the rest of the
+  /// editor chrome (3.0) instead of a band glued to the bottom edge.
+  /// The bottom margin keeps the gesture area clear; with the keyboard
+  /// up the inset takes over and the margin is just the breathing room.
+  Widget _statusBar(BuildContext context) => _editorCard(
+    context,
+    cardKey: const ValueKey('editor-status-card'),
+    margin: EdgeInsets.fromLTRB(
+      12,
+      4,
+      12,
+      6 + MediaQuery.paddingOf(context).bottom,
     ),
-    child: ValueListenableBuilder<({int words, int minutes})>(
-      valueListenable: _stats,
-      builder: (context, stats, _) => Row(
-        children: [
-          if (MediaQuery.sizeOf(context).width < 620)
-            Expanded(
-              child: Text(
-                '${context.l10n.wordCount(stats.words)} · '
-                '${context.l10n.readingMinutes(stats.minutes)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: ValueListenableBuilder<({int words, int minutes})>(
+        valueListenable: _stats,
+        builder: (context, stats, _) => Row(
+          children: [
+            if (MediaQuery.sizeOf(context).width < 620)
+              Expanded(
+                child: Text(
+                  '${context.l10n.wordCount(stats.words)} · '
+                  '${context.l10n.readingMinutes(stats.minutes)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              )
+            else ...[
+              Text(
+                context.l10n.wordCount(stats.words),
                 style: Theme.of(context).textTheme.labelSmall,
               ),
-            )
-          else ...[
+              const SizedBox(width: 16),
+              Text(
+                context.l10n.readingMinutes(stats.minutes),
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+              const Spacer(),
+            ],
+            const SizedBox(width: 12),
             Text(
-              context.l10n.wordCount(stats.words),
+              '.${_stored?.extension ?? 'md'}',
               style: Theme.of(context).textTheme.labelSmall,
             ),
-            const SizedBox(width: 16),
-            Text(
-              context.l10n.readingMinutes(stats.minutes),
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
-            const Spacer(),
           ],
-          const SizedBox(width: 12),
-          Text(
-            '.${_stored?.extension ?? 'md'}',
-            style: Theme.of(context).textTheme.labelSmall,
-          ),
-        ],
+        ),
       ),
     ),
   );
@@ -1947,8 +2116,18 @@ class _EditorScreenState extends State<EditorScreen>
                         child: Material(
                           color: Theme.of(context)
                               .colorScheme
-                              .surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(14),
+                              .surfaceContainerLow,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              SepiaRadii.large,
+                            ),
+                            side: BorderSide(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .outlineVariant,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
                           child: _findBar(),
                         ),
                       ),
@@ -1983,12 +2162,12 @@ class _EditorScreenState extends State<EditorScreen>
                     left: compact ? 10 : 16,
                     right: compact ? 10 : 16,
                     child: AnimatedSlide(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut,
+                      duration: context.motionDuration(SepiaMotion.standard),
+                      curve: SepiaMotion.curve,
                       offset: visible ? Offset.zero : const Offset(0, -.7),
                       child: AnimatedOpacity(
                         key: const ValueKey('reader-controls'),
-                        duration: const Duration(milliseconds: 160),
+                        duration: context.motionDuration(SepiaMotion.fast),
                         opacity: visible ? 1 : 0,
                         child: ExcludeFocus(
                           excluding: !visible,
@@ -2009,20 +2188,28 @@ class _EditorScreenState extends State<EditorScreen>
             if (_tts case final speech?)
               ListenableBuilder(
                 listenable: speech,
-                builder: (context, _) => speech.isActive
-                    ? Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: compact ? 0 : 12,
-                        child: Align(
-                          alignment: Alignment.bottomCenter,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 520),
-                            child: _playerBar(context, compact),
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(),
+                builder: (context, _) => Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: compact ? 0 : 12,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: SepiaSwitcher(
+                        slideOffset: const Offset(0, .18),
+                        child: speech.isActive
+                            ? KeyedSubtree(
+                                key: const ValueKey('tts-player'),
+                                child: _playerBar(context, compact),
+                              )
+                            : const SizedBox.shrink(
+                                key: ValueKey('tts-player-hidden'),
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
           ],
         );
@@ -2065,9 +2252,15 @@ class _EditorScreenState extends State<EditorScreen>
     final preparing = controller.state == TtsPlaybackState.preparing;
     final canControl = controller.canChangePlayback;
     return Material(
-      color: scheme.surfaceContainerHighest,
+      color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(compact ? 0 : 16),
+        // The standard card radius; flush to the bottom edge when compact,
+        // so only the top corners round there.
+        borderRadius: compact
+            ? const BorderRadius.vertical(
+                top: Radius.circular(SepiaRadii.large),
+              )
+            : BorderRadius.circular(SepiaRadii.large),
         side: BorderSide(color: scheme.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
@@ -2079,7 +2272,7 @@ class _EditorScreenState extends State<EditorScreen>
             LinearProgressIndicator(
               value: preparing ? null : controller.progress,
               minHeight: 2,
-              backgroundColor: scheme.surfaceContainerHighest,
+              backgroundColor: scheme.surfaceContainerLow,
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
@@ -2136,10 +2329,16 @@ class _EditorScreenState extends State<EditorScreen>
                         : controller.isPlaying
                         ? controller.pause
                         : controller.resume,
-                    icon: Icon(
-                      controller.isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
+                    icon: SepiaSwitcher(
+                      duration: SepiaMotion.fast,
+                      slideOffset: Offset.zero,
+                      scaleBegin: .8,
+                      child: Icon(
+                        controller.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        key: ValueKey(controller.isPlaying),
+                      ),
                     ),
                   ),
                   IconButton(
@@ -2160,16 +2359,6 @@ class _EditorScreenState extends State<EditorScreen>
           ],
         ),
       ),
-    );
-  }
-
-  Widget _toolbarIsland(BuildContext context, {required Widget child}) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerHigh,
-      shape: StadiumBorder(side: BorderSide(color: scheme.outlineVariant)),
-      clipBehavior: Clip.antiAlias,
-      child: child,
     );
   }
 

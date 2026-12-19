@@ -21,6 +21,7 @@ import '../services/ai/gemini_summary_client.dart';
 import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_model_download_manager.dart';
 import '../services/ai/local_summary_engine.dart';
+import '../services/ai/summary_batch.dart';
 import '../services/ai/summary_generation_manager.dart';
 import '../services/storage_service.dart';
 import '../services/tts/voice_download_manager.dart';
@@ -40,6 +41,25 @@ const welcomeDocumentId = 'sepia.welcome.v1';
 /// Outcome of a user-triggered sync, so the library can say what actually
 /// happened instead of just spinning and stopping.
 enum SyncRunResult { done, partial, failed, disabled }
+
+/// Outcome of asking for a batch of summaries, so the confirmation
+/// sheet can say why nothing started instead of failing silently.
+enum SummaryBatchStartResult {
+  started,
+
+  /// More documents to generate than the batch cap: select fewer,
+  /// nothing was truncated to fit.
+  overCap,
+
+  /// One batch at a time; the running one's detail is the way back.
+  alreadyRunning,
+
+  /// Everything selected would be skipped.
+  nothingToGenerate,
+
+  /// The AI is off, or Gemini has no key or no consent.
+  notReady,
+}
 
 class AppController extends ChangeNotifier {
   AppController({StorageService? storage, UpdateChecker? updateChecker})
@@ -298,7 +318,16 @@ class AppController extends ChangeNotifier {
       folderId: folderId,
     );
     _documents.add(document);
-    await _persistDocument(document);
+    try {
+      await _persistDocument(document);
+    } catch (_) {
+      // The write never landed: keeping the document in memory would
+      // show it in the library unsaved, and a later save would
+      // persist a creation the user was told had failed.
+      _documents.remove(document);
+      _visibleDocuments = null;
+      rethrow;
+    }
     notifyListeners();
     return document;
   }
@@ -323,7 +352,16 @@ class AppController extends ChangeNotifier {
       _documents.add(document);
       created.add(document);
     }
-    await _persistDocuments(changed: created);
+    try {
+      await _persistDocuments(changed: created);
+    } catch (_) {
+      // Same rollback as createDocument, for the whole batch: a
+      // failed import must not leave its files in the library
+      // unsaved, to surface (and persist) on the next save.
+      _documents.removeWhere(created.contains);
+      _visibleDocuments = null;
+      rethrow;
+    }
     notifyListeners();
     return files.length;
   }
@@ -823,12 +861,21 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Stores a freshly generated summary. Returns false without saving when
-  /// the document was deleted or edited while generation ran, so a summary
-  /// is never attached to a version it did not read.
+  /// How many summaries may generate at once for [config]: the
+  /// on-device model is one resident model (memory), Gemini gets two
+  /// — its chunks are already sequential, and more only walks towards
+  /// the 429 this app does not retry.
+  static int _summaryParallelLimit(AiSummaryConfig config) =>
+      config.mode == AiSummaryMode.local ? 1 : 2;
+
+  static bool _summaryConfigReady(AiSummaryConfig config) =>
+      config.geminiReady || config.mode == AiSummaryMode.local;
+
   /// Starts generating [document]'s summary in the background. Safe to
   /// call while one is already running for the same document: the
-  /// running job wins and no second AI call is made.
+  /// running job wins and no second AI call is made. During a batch
+  /// it joins the same queue behind the batch (3.0) instead of
+  /// running alongside it.
   void startSummaryGeneration({
     required LibraryDocument document,
     required AiSummaryConfig config,
@@ -836,14 +883,199 @@ class AppController extends ChangeNotifier {
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) {
+    summaryGeneration.start(
+      document.id,
+      _summaryRun(
+        document: document,
+        config: config,
+        localeTag: localeTag,
+        client: client,
+        localEngine: localEngine,
+        inBatch: false,
+      ),
+      parallelLimit: _summaryParallelLimit(config),
+      title: document.title,
+    );
+  }
+
+  /// Classifies [documents] for a batch against the library as it is
+  /// now. The confirmation sheet shows this; [startSummaryBatch]
+  /// recomputes it, so a document deleted or summarized while the
+  /// sheet was open is never generated on the sheet's stale word.
+  SummaryBatchPlan summaryBatchPlan(
+    List<LibraryDocument> documents, {
+    required bool includeStale,
+  }) => planSummaryBatch(
+    documents,
+    includeStale: includeStale,
+    summaryFor: summaryForDocument,
+    isGenerating: summaryGeneration.isActive,
+  );
+
+  /// Starts a batch of summaries for the expanded selection (3.0).
+  /// The plan is recomputed here and the cap enforced here: over
+  /// [summaryBatchCap] documents to generate, nothing starts and
+  /// nothing is truncated — the sheet asks for a smaller selection.
+  SummaryBatchStartResult startSummaryBatch({
+    required List<LibraryDocument> documents,
+    required bool includeStale,
+    required AiSummaryConfig config,
+    required String localeTag,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) {
+    if (summaryGeneration.hasActiveBatch) {
+      return SummaryBatchStartResult.alreadyRunning;
+    }
+    if (!_summaryConfigReady(config)) {
+      return SummaryBatchStartResult.notReady;
+    }
+    final plan = summaryBatchPlan(documents, includeStale: includeStale);
+    if (plan.overCap) return SummaryBatchStartResult.overCap;
+    if (plan.generateCount == 0) {
+      return SummaryBatchStartResult.nothingToGenerate;
+    }
+    final started = summaryGeneration.startBatch([
+      for (final entry in plan.entries)
+        if (entry.category.generates)
+          SummaryBatchEntry.generate(
+            documentId: entry.document.id,
+            title: entry.document.title,
+            run: _summaryRun(
+              document: entry.document,
+              config: config,
+              localeTag: localeTag,
+              client: client,
+              localEngine: localEngine,
+              inBatch: true,
+            ),
+          )
+        else
+          SummaryBatchEntry.skipped(
+            documentId: entry.document.id,
+            title: entry.document.title,
+            skipReason: entry.category.skipReason!,
+          ),
+    ], parallelLimit: _summaryParallelLimit(config));
+    return started
+        ? SummaryBatchStartResult.started
+        : SummaryBatchStartResult.alreadyRunning;
+  }
+
+  /// Retries the finished batch's failed lines from the documents as
+  /// they are now. A line whose document gained a fresh summary, was
+  /// emptied or is already generating settles as skipped; a deleted
+  /// document's line settles as cancelled. Returns false when there
+  /// is nothing retryable or the AI is not configured — the sheet
+  /// sends the user to the settings instead of generating.
+  bool retrySummaryBatch({
+    required AiSummaryConfig config,
+    required String localeTag,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) {
+    final batch = summaryGeneration.batch;
+    if (batch == null || batch.isActive || batch.failedCount == 0) {
+      return false;
+    }
+    if (!_summaryConfigReady(config)) return false;
+    final runs = <String, SummaryRun>{};
+    final skips = <String, SummarySkipReason>{};
+    for (final item in batch.items) {
+      if (item.state != SummaryGenerationState.failed) continue;
+      final document = documentById(item.documentId);
+      if (document == null) continue;
+      final plan = summaryBatchPlan([document], includeStale: true);
+      final entry = plan.entries.single;
+      if (entry.category.generates) {
+        runs[document.id] = _summaryRun(
+          document: document,
+          config: config,
+          localeTag: localeTag,
+          client: client,
+          localEngine: localEngine,
+          inBatch: true,
+        );
+      } else {
+        skips[document.id] = entry.category.skipReason!;
+      }
+    }
+    return summaryGeneration.retryBatch(
+      runs: runs,
+      skips: skips,
+      parallelLimit: _summaryParallelLimit(config),
+    );
+  }
+
+  /// One summary generation, shared by the individual path and every
+  /// batch line. [document] is the snapshot the user confirmed; what
+  /// is revalidated when the job actually starts (it may have waited
+  /// in the queue):
+  ///
+  /// - the document still exists — deleted meanwhile settles as
+  ///   cancelled, and the save checks keep a tombstone from reviving;
+  /// - a batch line whose document gained a fresh summary meanwhile
+  ///   is done without a call;
+  /// - a document edited since the snapshot fails as changed without
+  ///   spending a call on a version whose summary would be discarded
+  ///   at save time anyway;
+  /// - the AI config is still ready in the same mode — consent
+  ///   revoked, key removed or mode switched while queued stops the
+  ///   job as not-configured, which a batch treats as fatal for its
+  ///   pending lines. An individual job that starts at once keeps the
+  ///   config its window just loaded, as before; only a job that
+  ///   waited (batch lines always) reloads it.
+  SummaryRun _summaryRun({
+    required LibraryDocument document,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required bool inBatch,
+    GeminiSummaryClient? client,
+    LocalSummaryEngine? localEngine,
+  }) {
+    // Stamped when the user asked, not when the queue reaches it: a
+    // summary tombstone newer than this (deleted while queued, here
+    // or synced from another device) discards the result at save.
     final generationStartedAt = _nextMutationTime();
-    summaryGeneration.start(document.id, (token, onProgress, _) async {
+    return (token, onProgress, _) async {
+      token.throwIfCancelled();
+      final current = documentById(document.id);
+      if (current == null) {
+        throw const SummaryException(SummaryFailure.cancelled);
+      }
+      if (inBatch) {
+        final summary = summaryForDocument(document.id);
+        if (summary != null && !summary.isStaleFor(current)) return true;
+      }
+      if (documentSummarySourceHash(current) !=
+          documentSummarySourceHash(document)) {
+        return false;
+      }
+      var effective = config;
+      final waited =
+          summaryGeneration.jobFor(document.id)?.waitedInQueue ?? false;
+      if (inBatch || waited) {
+        effective = await aiSummaryConfig.load();
+        if (effective.mode != config.mode || !_summaryConfigReady(effective)) {
+          throw const SummaryException(SummaryFailure.notConfigured);
+        }
+        token.throwIfCancelled();
+      }
       final String text;
       final String provider;
       final String model;
-      if (config.mode == AiSummaryMode.local) {
-        final localModel = localSummaryModelById(config.localModelId);
-        text = await (localEngine ?? createLocalSummaryEngine()).summarize(
+      if (effective.mode == AiSummaryMode.local) {
+        final localModel = localSummaryModelById(effective.localModelId);
+        final engine = localEngine ?? createLocalSummaryEngine();
+        if (inBatch || waited) {
+          // The model deleted mid-batch is a configuration loss, not
+          // twenty per-document failures.
+          if (!await engine.isInstalled(localModel)) {
+            throw const SummaryException(SummaryFailure.notConfigured);
+          }
+          token.throwIfCancelled();
+        }
+        text = await engine.summarize(
           document,
           model: localModel,
           localeTag: localeTag,
@@ -855,13 +1087,13 @@ class AppController extends ChangeNotifier {
       } else {
         text = await (client ?? GeminiSummaryClient()).summarize(
           document,
-          config: config,
+          config: effective,
           localeTag: localeTag,
           cancelToken: token,
           onProgress: onProgress,
         );
         provider = 'gemini';
-        model = config.geminiModel.trim();
+        model = effective.geminiModel.trim();
       }
       token.throwIfCancelled();
       return saveDocumentSummary(
@@ -872,7 +1104,7 @@ class AppController extends ChangeNotifier {
         model: model,
         generationStartedAt: generationStartedAt,
       );
-    });
+    };
   }
 
   /// [generationStartedAt] is when the generation that produced [text]

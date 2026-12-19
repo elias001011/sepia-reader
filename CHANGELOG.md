@@ -1,5 +1,14 @@
 # Histórico
 
+## 3.0.0-beta.1 — 2026-12-19 (pre-release)
+
+- **Beta da 3.0, só para teste**: não é oferecida pela atualização automática do aplicativo nem pelo atualizador do servidor; a 2.11.0 segue sendo a versão estável.
+- **Visual unificado**: barra de cima em cartão flutuante igual na biblioteca, na leitura, no editor e nas folhas, com os mesmos componentes em todo o aplicativo.
+- **Animações discretas** entre estados da interface, respeitando a configuração de reduzir movimento do sistema.
+- **Resumos em lote**: selecionar vários documentos e gerar os resumos de uma vez, com cartãozinho flutuante mostrando o progresso em segundo plano, cancelar e detalhe por item.
+- **Editor mais integrado** ao visual do restante do aplicativo.
+- Correções: exportar no Android não sai mais com 0 B (testar no aparelho); importar faz rollback se falhar no meio; gerenciadores de download e de geração de resumo mais confiáveis.
+
 ## 2.11.0 — 2026-12-18
 
 - **Barra de leitura inteligente**: os botões ficam no mesmo tamanho dos botões do editor e só agrupam no menu de transbordo se a tela for pequena demais para todos, medindo a largura real. A ordem de prioridade é Marcadores, Capítulos, Ouvir em voz alta, IA e Ajustes por último: agrupando, o Ajustes sai primeiro e os Marcadores nunca somem. Botão não encolhe mais para caber.

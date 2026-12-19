@@ -19,20 +19,24 @@ import '../services/document_io.dart';
 import '../services/folder_importer.dart';
 import '../services/update_checker.dart';
 import '../state/app_controller.dart';
+import '../theme/sepia_motion.dart';
 import '../widgets/name_entry_sheet.dart';
 import '../widgets/primary_shortcut.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
+import '../widgets/summary_batch_card.dart';
+import '../widgets/top_bar.dart';
 import '../widgets/voice_download_banner.dart';
 import 'editor_screen.dart';
 import 'folder_destination_sheet.dart';
 import 'document_summary_sheet.dart';
+import 'summary_batch_sheet.dart';
 import 'settings_sheet.dart';
 
 const _libraryMaxWidth = 1180.0;
 const _libraryGutter = 16.0;
 const _libraryCardGap = 12.0;
-const _libraryToolbarHeight = 56.0;
+const _libraryToolbarHeight = SepiaTopBar.height;
 
 /// Searches multi-megabyte documents without lowercasing and retaining a
 /// second copy of the whole library. On native platforms [compute] runs this
@@ -409,105 +413,116 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     // The spinner drops in below the floating header, not under it.
                     edgeOffset: headerSpace,
                     onRefresh: _forceSync,
-                    child: CustomScrollView(
-                      controller: _libraryScroll,
-                      key: PageStorageKey(
-                        'library-${widget.controller.settings.libraryLayout}',
-                      ),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        // Reserve the room the pinned header floats in; the library
-                        // scrolls under it.
-                        SliverToBoxAdapter(
-                          child: SizedBox(height: headerSpace),
+                    child: SepiaContentFade(
+                      // Entering a folder or switching grid/list fades the
+                      // incoming content in; the scroll view itself is
+                      // never duplicated, so its position survives.
+                      changeKey:
+                          '${_currentFolderId ?? ''}|'
+                          '${widget.controller.settings.libraryLayout}',
+                      child: CustomScrollView(
+                        controller: _libraryScroll,
+                        key: PageStorageKey(
+                          'library-${widget.controller.settings.libraryLayout}',
                         ),
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: _libraryGutter,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          // Reserve the room the pinned header floats in; the library
+                          // scrolls under it.
+                          SliverToBoxAdapter(
+                            child: SizedBox(height: headerSpace),
                           ),
-                          sliver: SliverToBoxAdapter(
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: _libraryMaxWidth,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (showIntro) ...[
-                                      _libraryIntro(
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: _libraryGutter,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: _libraryMaxWidth,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (showIntro) ...[
+                                        _libraryIntro(
+                                          context,
+                                          dismissible:
+                                              !settings.showLibraryIntro,
+                                        ),
+                                        const SizedBox(height: 12),
+                                      ],
+                                      _sectionHeader(
                                         context,
-                                        dismissible: !settings.showLibraryIntro,
+                                        documentCount: documents.length,
+                                        folderCount: folders.length,
                                       ),
-                                      const SizedBox(height: 12),
+                                      const SizedBox(height: 16),
+                                      if (_searchRunning)
+                                        const LinearProgressIndicator()
+                                      else if (documents.isEmpty &&
+                                          folders.isEmpty)
+                                        _emptyState(context),
                                     ],
-                                    _sectionHeader(
-                                      context,
-                                      documentCount: documents.length,
-                                      folderCount: folders.length,
-                                    ),
-                                    const SizedBox(height: 16),
-                                    if (_searchRunning)
-                                      const LinearProgressIndicator()
-                                    else if (documents.isEmpty &&
-                                        folders.isEmpty)
-                                      _emptyState(context),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        // Marks where the grid starts, so the section chips can
-                        // scroll to the folders or the files.
-                        SliverToBoxAdapter(
-                          key: _gridAnchorKey,
-                          child: const SizedBox.shrink(),
-                        ),
-                        if (documents.isNotEmpty || folders.isNotEmpty)
-                          SliverLayoutBuilder(
-                            builder: (context, constraints) {
-                              final grid = _libraryGridMetrics(
-                                context,
-                                constraints.crossAxisExtent,
-                              );
-                              return SliverPadding(
-                                padding: EdgeInsets.fromLTRB(
-                                  grid.side,
-                                  0,
-                                  grid.side,
-                                  48,
-                                ),
-                                sliver: SliverGrid(
-                                  gridDelegate:
-                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: grid.columns,
-                                        mainAxisExtent: grid.mainAxisExtent,
-                                        crossAxisSpacing: _libraryCardGap,
-                                        mainAxisSpacing: _libraryCardGap,
-                                      ),
-                                  delegate: SliverChildBuilderDelegate(
-                                    (context, index) => _libraryCard(
-                                      index: index,
-                                      folders: folders,
-                                      documents: documents,
-                                      searching: searching,
-                                      folderById: folderById,
-                                      folderDocumentCounts:
-                                          folderDocumentCounts,
-                                      childFolderCounts: childFolderCounts,
-                                    ),
-                                    childCount:
-                                        folders.length + documents.length,
+                          // Marks where the grid starts, so the section chips can
+                          // scroll to the folders or the files.
+                          SliverToBoxAdapter(
+                            key: _gridAnchorKey,
+                            child: const SizedBox.shrink(),
+                          ),
+                          if (documents.isNotEmpty || folders.isNotEmpty)
+                            SliverLayoutBuilder(
+                              builder: (context, constraints) {
+                                final grid = _libraryGridMetrics(
+                                  context,
+                                  constraints.crossAxisExtent,
+                                );
+                                return SliverPadding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    grid.side,
+                                    0,
+                                    grid.side,
+                                    48,
                                   ),
-                                ),
-                              );
-                            },
-                          )
-                        else
-                          const SliverToBoxAdapter(child: SizedBox(height: 48)),
-                      ],
+                                  sliver: SliverGrid(
+                                    gridDelegate:
+                                        SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: grid.columns,
+                                          mainAxisExtent: grid.mainAxisExtent,
+                                          crossAxisSpacing: _libraryCardGap,
+                                          mainAxisSpacing: _libraryCardGap,
+                                        ),
+                                    delegate: SliverChildBuilderDelegate(
+                                      (context, index) => _libraryCard(
+                                        index: index,
+                                        folders: folders,
+                                        documents: documents,
+                                        searching: searching,
+                                        folderById: folderById,
+                                        folderDocumentCounts:
+                                            folderDocumentCounts,
+                                        childFolderCounts: childFolderCounts,
+                                      ),
+                                      childCount:
+                                          folders.length + documents.length,
+                                    ),
+                                  ),
+                                );
+                              },
+                            )
+                          else
+                            const SliverToBoxAdapter(
+                              child: SizedBox(height: 48),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -534,17 +549,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 child: _floatingHeader(context),
               ),
             ),
+            // The batch card floats over the library while summaries
+            // generate in the background; on a narrow screen it sits
+            // above the FAB instead of covering it.
+            Positioned(
+              left: _libraryGutter,
+              right: _libraryGutter,
+              bottom:
+                  MediaQuery.paddingOf(context).bottom +
+                  (MediaQuery.sizeOf(context).width < 620 ? 92 : 20),
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: SummaryBatchCard(controller: widget.controller),
+                ),
+              ),
+            ),
             if (_isDraggingFiles) _dropOverlay(context),
           ],
         ),
-        floatingActionButton:
-            MediaQuery.sizeOf(context).width < 620 && !_selecting
-            ? FloatingActionButton.extended(
-                onPressed: _showLibraryActions,
-                icon: const Icon(Icons.add_rounded),
-                label: Text(context.l10n.newLabel),
-              )
-            : null,
+        floatingActionButton: SepiaSwitcher(
+          slideOffset: const Offset(0, .25),
+          child: MediaQuery.sizeOf(context).width < 620 && !_selecting
+              ? FloatingActionButton.extended(
+                  key: const ValueKey('library-fab'),
+                  // The switcher keeps the outgoing FAB for a frame; a
+                  // shared hero tag would collide with itself.
+                  heroTag: null,
+                  onPressed: _showLibraryActions,
+                  icon: const Icon(Icons.add_rounded),
+                  label: Text(context.l10n.newLabel),
+                )
+              : const SizedBox.shrink(key: ValueKey('library-fab-hidden')),
+        ),
       ),
     );
     return _withShortcuts(screen);
@@ -677,13 +715,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final trailing = _selecting
         ? const SizedBox(width: 48, height: 48)
         : _EntryMenu(actions: actions);
-    final leading = Icon(
-      selected && _selecting ? Icons.check_circle : icon,
-      color: selected && _selecting ? scheme.primary : iconColor,
+    final leading = SepiaSwitcher(
+      scaleBegin: .8,
+      child: Icon(
+        selected && _selecting ? Icons.check_circle : icon,
+        key: ValueKey(selected && _selecting),
+        color: selected && _selecting ? scheme.primary : iconColor,
+      ),
     );
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: selected ? scheme.secondaryContainer : null,
+    return _AnimatedCard(
+      selected: selected,
       child: _EntryHitTarget(
         selecting: _selecting,
         selected: selected,
@@ -835,26 +876,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   context,
                   child: _selecting ? _selectionBar(context) : _topBar(context),
                 ),
-                if (_currentFolderId != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      _libraryGutter,
-                      6,
-                      _libraryGutter,
-                      0,
-                    ),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: _libraryMaxWidth,
+                AnimatedSize(
+                  duration: context.motionDuration(SepiaMotion.standard),
+                  curve: SepiaMotion.emphasizedCurve,
+                  alignment: Alignment.topCenter,
+                  child: _currentFolderId == null
+                      ? const SizedBox(width: double.infinity)
+                      : Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            _libraryGutter,
+                            6,
+                            _libraryGutter,
+                            0,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                maxWidth: _libraryMaxWidth,
+                              ),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: SepiaSwitcher(
+                                  child: KeyedSubtree(
+                                    key: ValueKey(
+                                      'breadcrumbs-$_currentFolderId',
+                                    ),
+                                    child: _breadcrumbs(context),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: _breadcrumbs(context),
-                        ),
-                      ),
-                    ),
-                  ),
+                ),
                 Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
@@ -905,31 +959,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget _toolbar(BuildContext context, {required Widget child}) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: _libraryMaxWidth),
-          child: Material(
-            key: const ValueKey('library-toolbar'),
-            color: _selecting
-                ? scheme.surfaceContainerHigh
-                : scheme.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(
-                color: _selecting ? scheme.primary : scheme.outlineVariant,
-              ),
-            ),
-            child: SizedBox(
-              height: _libraryToolbarHeight,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: child,
-              ),
-            ),
-          ),
+    return SepiaTopBar(
+      cardKey: const ValueKey('library-toolbar'),
+      maxWidth: _libraryMaxWidth,
+      highlighted: _selecting,
+      child: SepiaSwitcher(
+        child: KeyedSubtree(
+          key: ValueKey(_selecting ? 'selection-bar' : 'top-bar'),
+          child: child,
         ),
       ),
     );
@@ -938,37 +975,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
   double _libraryHeaderSpace(BuildContext context) => _headerHeight > 0
       ? _headerHeight
       : MediaQuery.paddingOf(context).top + _libraryToolbarHeight + 20;
-
-  static const _barButtonSize = 40.0;
-
-  Widget _barIconButton({
-    required String tooltip,
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) => SizedBox.square(
-    dimension: _barButtonSize,
-    child: IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      icon: Icon(icon, size: 22),
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.standard,
-      alignment: Alignment.center,
-      constraints: const BoxConstraints.tightFor(
-        width: _barButtonSize,
-        height: _barButtonSize,
-      ),
-      style: IconButton.styleFrom(
-        fixedSize: const Size.square(_barButtonSize),
-        minimumSize: const Size.square(_barButtonSize),
-        maximumSize: const Size.square(_barButtonSize),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: EdgeInsets.zero,
-        visualDensity: VisualDensity.standard,
-        alignment: Alignment.center,
-      ),
-    ),
-  );
 
   Widget _topBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -1004,24 +1010,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
         ],
-        if (_searchOpen) ...[
-          const SizedBox(width: 8),
-          Expanded(child: _searchField(context, compact: !wide)),
-        ] else
-          const Spacer(),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SepiaSwitcher(
+            child: _searchOpen
+                ? KeyedSubtree(
+                    key: const ValueKey('library-search-open'),
+                    child: _searchField(context, compact: !wide),
+                  )
+                : const SizedBox.shrink(key: ValueKey('library-search-closed')),
+          ),
+        ),
         TextFieldTapRegion(
           groupId: _searchFocus,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _barIconButton(
+              SepiaTopBarButton(
                 tooltip: _searchOpen
                     ? MaterialLocalizations.of(context).closeButtonLabel
                     : l10n.searchHint,
                 icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
                 onPressed: _searchOpen ? _clearSearch : _openSearch,
               ),
-              _barIconButton(
+              SepiaTopBarButton(
                 tooltip: l10n.appearance,
                 icon: Icons.settings_rounded,
                 onPressed: _openSettings,
@@ -1316,13 +1328,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
       0.0,
       _libraryScroll.position.maxScrollExtent,
     );
-    unawaited(
-      _libraryScroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOutCubic,
-      ),
-    );
+    if (context.reducedMotion) {
+      _libraryScroll.jumpTo(target);
+    } else {
+      unawaited(
+        _libraryScroll.animateTo(
+          target,
+          duration: SepiaMotion.slow,
+          curve: SepiaMotion.emphasizedCurve,
+        ),
+      );
+    }
   }
 
   void _clearSelection() => setState(() {
@@ -1359,10 +1375,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final l10n = context.l10n;
     return Row(
       children: [
-        IconButton(
+        SepiaTopBarButton(
           tooltip: l10n.clearSelection,
           onPressed: _clearSelection,
-          icon: const Icon(Icons.close_rounded),
+          icon: Icons.close_rounded,
         ),
         const SizedBox(width: 4),
         Expanded(
@@ -1374,21 +1390,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
-        IconButton(
+        SepiaTopBarButton(
           tooltip: l10n.moveSelection,
           onPressed: _moveSelection,
-          icon: const Icon(Icons.drive_file_move_outline),
+          icon: Icons.drive_file_move_outline,
         ),
         if (hasDocuments)
-          IconButton(
+          SepiaTopBarButton(
+            tooltip: l10n.summaryBatchAction,
+            onPressed: _summarizeSelection,
+            icon: Icons.auto_awesome_rounded,
+          ),
+        if (hasDocuments)
+          SepiaTopBarButton(
             tooltip: l10n.exportLabel,
             onPressed: _exportSelection,
-            icon: const Icon(Icons.download_rounded),
+            icon: Icons.download_rounded,
           ),
-        IconButton(
+        SepiaTopBarButton(
           tooltip: l10n.delete,
           onPressed: _deleteSelection,
-          icon: const Icon(Icons.delete_outline_rounded),
+          icon: Icons.delete_outline_rounded,
         ),
       ],
     );
@@ -1488,6 +1510,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (fallbackFolderId != _currentFolderId) {
       setState(() => _currentFolderId = fallbackFolderId);
     }
+  }
+
+  /// Opens the batch confirmation for the selection, folders expanded
+  /// to their whole subtree — the same expansion the export uses, so
+  /// the confirmation's total is the real one. The selection clears
+  /// only once a batch actually starts.
+  void _summarizeSelection() {
+    final documents = widget.controller.documentsForSelection(
+      folderIds: _selectedFolderIds,
+      documentIds: _selectedDocIds,
+    );
+    showAppSheet<void>(
+      context: context,
+      builder: (_) => SummaryBatchSheet(
+        controller: widget.controller,
+        documents: documents,
+        onBatchStarted: () {
+          if (mounted) _clearSelection();
+        },
+      ),
+    );
   }
 
   Future<void> _exportSelection() async {
@@ -1700,12 +1743,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Do not rebuild the hidden library for every editor autosave.
     widget.controller.removeListener(_refresh);
     try {
+      final duration = context.motionDuration(SepiaMotion.slow);
       await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => EditorScreen(
+        PageRouteBuilder<void>(
+          transitionDuration: duration,
+          reverseTransitionDuration: duration,
+          pageBuilder: (_, _, _) => EditorScreen(
             controller: widget.controller,
             documentId: document.id,
           ),
+          transitionsBuilder: (_, animation, _, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: SepiaMotion.emphasizedCurve,
+              reverseCurve: SepiaMotion.curve,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, .015),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: child,
+              ),
+            );
+          },
         ),
       );
     } finally {
@@ -1939,6 +2002,47 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 }
 
+/// A library card whose selected state (fill + border) animates instead
+/// of swapping dry. Still a [Card], with the theme's radius and resting
+/// border; only the selection emphasis moves.
+class _AnimatedCard extends StatelessWidget {
+  const _AnimatedCard({required this.selected, required this.child});
+
+  final bool selected;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: selected ? 1 : 0),
+      duration: context.motionDuration(SepiaMotion.standard),
+      curve: SepiaMotion.curve,
+      child: child,
+      builder: (context, value, child) => Card(
+        clipBehavior: Clip.antiAlias,
+        color: Color.lerp(
+          scheme.surfaceContainerLow,
+          scheme.secondaryContainer,
+          value,
+        ),
+        shape: RoundedRectangleBorder(
+          side: BorderSide(
+            color: Color.lerp(
+              scheme.outlineVariant.withValues(alpha: .55),
+              scheme.primary,
+              value,
+            )!,
+            width: 1 + value,
+          ),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// Identical action order, icon spacing and hit targets in every layout.
 class _EntryMenu extends StatelessWidget {
   const _EntryMenu({required this.actions});
@@ -2033,15 +2137,8 @@ class _FolderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: selected ? scheme.secondaryContainer : null,
-      shape: selected
-          ? RoundedRectangleBorder(
-              side: BorderSide(color: scheme.primary, width: 2),
-              borderRadius: BorderRadius.circular(20),
-            )
-          : null,
+    return _AnimatedCard(
+      selected: selected,
       child: _EntryHitTarget(
         selecting: selecting,
         selected: selected,
@@ -2061,10 +2158,14 @@ class _FolderCard extends StatelessWidget {
                       color: scheme.primaryContainer,
                       borderRadius: BorderRadius.circular(16),
                     ),
-                    child: Icon(
-                      selected ? Icons.check_rounded : Icons.folder_rounded,
-                      size: 30,
-                      color: scheme.onPrimaryContainer,
+                    child: SepiaSwitcher(
+                      scaleBegin: .8,
+                      child: Icon(
+                        selected ? Icons.check_rounded : Icons.folder_rounded,
+                        key: ValueKey(selected),
+                        size: 30,
+                        color: scheme.onPrimaryContainer,
+                      ),
                     ),
                   ),
                   const Spacer(),
@@ -2163,15 +2264,8 @@ class _DocumentCard extends StatelessWidget {
       preview = preview.replaceAll(RegExp(r'[#*_>`\[\]()]'), '');
     }
     preview = preview.replaceAll(RegExp(r'\s+'), ' ').trim();
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: selected ? scheme.secondaryContainer : null,
-      shape: selected
-          ? RoundedRectangleBorder(
-              side: BorderSide(color: scheme.primary, width: 2),
-              borderRadius: BorderRadius.circular(20),
-            )
-          : null,
+    return _AnimatedCard(
+      selected: selected,
       child: _EntryHitTarget(
         selecting: selecting,
         selected: selected,
@@ -2204,11 +2298,15 @@ class _DocumentCard extends StatelessWidget {
                     SizedBox(
                       width: 48,
                       height: 48,
-                      child: Icon(
-                        selected
-                            ? Icons.check_circle_rounded
-                            : Icons.circle_outlined,
-                        color: selected ? scheme.primary : scheme.outline,
+                      child: SepiaSwitcher(
+                        scaleBegin: .8,
+                        child: Icon(
+                          selected
+                              ? Icons.check_circle_rounded
+                              : Icons.circle_outlined,
+                          key: ValueKey(selected),
+                          color: selected ? scheme.primary : scheme.outline,
+                        ),
                       ),
                     )
                   else ...[

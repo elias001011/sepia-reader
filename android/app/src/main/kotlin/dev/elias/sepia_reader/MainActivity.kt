@@ -22,42 +22,68 @@ class MainActivity : FlutterActivity() {
     // success is reported back to Dart.
     private var pendingResult: MethodChannel.Result? = null
     private var pendingBytes: ByteArray? = null
+    private var exportChannel: MethodChannel? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EXPORT_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                if (call.method != "saveFile") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                if (pendingResult != null) {
-                    result.error("export_in_progress", "an export is already open", null)
-                    return@setMethodCallHandler
-                }
-                val fileName = call.argument<String>("fileName")
-                val mimeType = call.argument<String>("mimeType")
-                val bytes = call.argument<ByteArray>("bytes")
-                if (fileName.isNullOrEmpty() || mimeType.isNullOrEmpty() || bytes == null) {
-                    result.error("export_bad_args", "fileName, mimeType and bytes are required", null)
-                    return@setMethodCallHandler
-                }
-                pendingResult = result
-                pendingBytes = bytes
-                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = mimeType
-                    putExtra(Intent.EXTRA_TITLE, fileName)
-                }
-                try {
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(intent, EXPORT_REQUEST)
-                } catch (error: Exception) {
-                    finishWithError("export_no_picker", error.message)
-                }
+        val channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EXPORT_CHANNEL)
+        exportChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            if (call.method != "saveFile") {
+                result.notImplemented()
+                return@setMethodCallHandler
             }
+            if (pendingResult != null) {
+                result.error("export_in_progress", "an export is already open", null)
+                return@setMethodCallHandler
+            }
+            val fileName = call.argument<String>("fileName")
+            val mimeType = call.argument<String>("mimeType")
+            val bytes = call.argument<ByteArray>("bytes")
+            if (fileName.isNullOrEmpty() || mimeType.isNullOrEmpty() || bytes == null) {
+                result.error("export_bad_args", "fileName, mimeType and bytes are required", null)
+                return@setMethodCallHandler
+            }
+            pendingResult = result
+            pendingBytes = bytes
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mimeType
+                putExtra(Intent.EXTRA_TITLE, fileName)
+            }
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, EXPORT_REQUEST)
+            } catch (error: Throwable) {
+                finishWithError("export_no_picker", error.message)
+            }
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // The engine is going away (activity destroyed with the
+        // picker still open, say): drop the handler so it cannot
+        // keep this activity alive through the channel, and answer
+        // the pending export with an error instead of leaving the
+        // Dart future — and the export UI awaiting it — hanging.
+        exportChannel?.setMethodCallHandler(null)
+        exportChannel = null
+        try {
+            finishWithError("export_interrupted", "the export was interrupted")
+        } catch (_: Throwable) {
+            // The messenger may already be gone; nothing else to do.
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        // A write already running still finishes; the idle thread
+        // does not outlive the activity.
+        ioExecutor.shutdown()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -79,14 +105,43 @@ class MainActivity : FlutterActivity() {
             result.error("export_no_uri", "the picker returned no file", null)
             return
         }
-        ioExecutor.execute {
-            try {
-                val written = writeAndVerify(uri, bytes)
-                mainHandler.post { result.success(written) }
-            } catch (error: Exception) {
-                mainHandler.post {
-                    result.error("export_failed", error.message ?: error.toString(), null)
+        try {
+            ioExecutor.execute {
+                try {
+                    val written = writeAndVerify(uri, bytes)
+                    answer { result.success(written) }
+                } catch (error: Throwable) {
+                    // Throwable, not just Exception: an Error (OOM on
+                    // a huge document) must still answer the Dart
+                    // future instead of killing the executor thread
+                    // and leaving the export hanging.
+                    answer {
+                        result.error(
+                            "export_failed",
+                            error.message ?: error.toString(),
+                            null
+                        )
+                    }
                 }
+            }
+        } catch (error: Throwable) {
+            // Executor already shut down (activity destroyed): the
+            // result still gets its one answer.
+            result.error("export_failed", error.message ?: error.toString(), null)
+        }
+    }
+
+    /// Posts a result answer to the main thread, swallowing a dead
+    /// messenger: the activity can be destroyed (and the engine
+    /// detached) while a write is still running, and answering into
+    /// the void must not crash the main thread for a file that was
+    /// already written.
+    private fun answer(block: () -> Unit) {
+        mainHandler.post {
+            try {
+                block()
+            } catch (_: Throwable) {
+                // Engine gone; the Dart side is gone with it.
             }
         }
     }

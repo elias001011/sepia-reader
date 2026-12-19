@@ -333,15 +333,15 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
     return SheetScaffold(
       title: l10n.remoteTitle,
       description: l10n.remotePrivacy,
-      footer: FilledButton(
+      footer: SheetPrimaryFooter(
+        label: l10n.apply,
         onPressed: _ready && !_busy ? _save : null,
-        child: Text(l10n.apply),
       ),
       children: [
         if (!_ready && _error == null)
           const Center(child: CircularProgressIndicator()),
         if (_ready) ...[
-          Text(l10n.remoteWhere, style: Theme.of(context).textTheme.titleSmall),
+          SheetSectionTitle(l10n.remoteWhere),
           const SizedBox(height: 8),
           SheetChoiceField<String>(
             label: l10n.remoteProvider,

@@ -84,7 +84,7 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet>
   }) async {
     final config = aiConfig;
     if (config == null ||
-        widget.controller.summaryGeneration.isRunning(document.id)) {
+        widget.controller.summaryGeneration.isActive(document.id)) {
       return;
     }
     if (again) {
@@ -143,7 +143,11 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet>
         final job = widget.controller.summaryGeneration.jobFor(
           widget.documentId,
         );
-        final generating = job?.state == SummaryGenerationState.running;
+        // Queued behind a batch counts as generating here: the window
+        // shows the wait and the same cancel, instead of offering to
+        // generate a second time.
+        final generating = job?.isActive ?? false;
+        final queued = job?.state == SummaryGenerationState.queued;
         final jobError =
             job == null ||
                 generating ||
@@ -166,6 +170,13 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet>
           description: document == null
               ? null
               : '${document.title}.${document.extension}',
+          contentChangeKey: generating
+              ? 'generating'
+              : summary != null
+              ? 'summary'
+              : config == null
+              ? 'loading'
+              : 'empty',
           children: [
             if (document != null) ...[
               Align(
@@ -194,7 +205,9 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet>
               const SizedBox(height: 16),
               Center(
                 child: Text(
-                  job!.progressTotal > 1
+                  queued
+                      ? context.l10n.summaryQueued
+                      : job!.progressTotal > 1
                       ? context.l10n.summaryGeneratingPart(
                           job.progressDone + 1 > job.progressTotal
                               ? job.progressTotal

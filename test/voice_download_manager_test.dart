@@ -17,6 +17,11 @@ class FakeStore implements VoiceStorage {
   bool supported = true;
   bool removeThrows = false;
 
+  /// When set, the next installedPacks() waits on it and answers
+  /// with whatever it completes with — a slow disk read whose
+  /// snapshot predates a download landing meanwhile.
+  Completer<List<VoicePack>>? installedGate;
+
   @override
   bool get isSupported => supported;
 
@@ -24,8 +29,16 @@ class FakeStore implements VoiceStorage {
   Future<bool> isInstalled(VoicePack pack) async => installed.contains(pack.id);
 
   @override
-  Future<List<VoicePack>> installedPacks() async =>
-      voicePacks.where((pack) => installed.contains(pack.id)).toList();
+  Future<List<VoicePack>> installedPacks() {
+    final gate = installedGate;
+    if (gate != null) {
+      installedGate = null;
+      return gate.future;
+    }
+    return Future.value(
+      voicePacks.where((pack) => installed.contains(pack.id)).toList(),
+    );
+  }
 
   Future<int> installedSize(VoicePack pack) async => 0;
 
@@ -240,6 +253,32 @@ void main() {
     expect(manager.jobFor(packAt(0)), isNull);
     expect(store.installOrder, [packAt(0).id, packAt(1).id]);
     store.finish(packAt(1).id);
+  });
+
+  test('refresh lento não desinstala download que terminou no meio', () async {
+    final store = FakeStore();
+    final manager = VoiceDownloadManager(store: store);
+    await manager.refreshInstalled();
+
+    manager.enqueue(packAt(0));
+    await Future<void>.delayed(Duration.zero);
+    expect(store.isRunning(packAt(0).id), isTrue);
+
+    // The refresh starts reading the disk before the download
+    // lands; its snapshot says "nothing installed".
+    final gate = Completer<List<VoicePack>>();
+    store.installedGate = gate;
+    final refresh = manager.refreshInstalled();
+
+    store.finish(packAt(0).id);
+    await Future<void>.delayed(Duration.zero);
+    expect(manager.isInstalled(packAt(0)), isTrue);
+
+    gate.complete(const []);
+    await refresh;
+    // The stale snapshot was discarded and re-read, not applied
+    // over the download that finished during the read.
+    expect(manager.isInstalled(packAt(0)), isTrue);
   });
 
   test('o progresso do download em curso fica visível', () async {

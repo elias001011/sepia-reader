@@ -2495,6 +2495,258 @@ abstract class AppLocalizations {
   /// **'Local generation got stuck. Close and reopen the app to try again.'**
   String get summaryErrorLocalStuck;
 
+  /// No description provided for @summaryQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting in the queue for the generation ahead of it to finish.'**
+  String get summaryQueued;
+
+  /// No description provided for @summaryBatchAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarize selected'**
+  String get summaryBatchAction;
+
+  /// No description provided for @summaryBatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarize several documents'**
+  String get summaryBatchTitle;
+
+  /// No description provided for @summaryBatchTotal.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 document in the selection, folders included} other{{count} documents in the selection, folders included}}'**
+  String summaryBatchTotal(int count);
+
+  /// No description provided for @summaryBatchNew.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 without a summary — will generate} other{{count} without a summary — will generate}}'**
+  String summaryBatchNew(int count);
+
+  /// No description provided for @summaryBatchStaleToggle.
+  ///
+  /// In en, this message translates to:
+  /// **'Regenerate outdated summaries ({count})'**
+  String summaryBatchStaleToggle(int count);
+
+  /// No description provided for @summaryBatchStaleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On: they join this batch.'**
+  String get summaryBatchStaleOn;
+
+  /// No description provided for @summaryBatchStaleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off: they stay as they are.'**
+  String get summaryBatchStaleOff;
+
+  /// No description provided for @summaryBatchSkipUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 already up to date — skipped} other{{count} already up to date — skipped}}'**
+  String summaryBatchSkipUpToDate(int count);
+
+  /// No description provided for @summaryBatchSkipActive.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 already generating — skipped} other{{count} already generating — skipped}}'**
+  String summaryBatchSkipActive(int count);
+
+  /// No description provided for @summaryBatchSkipEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 empty — skipped, no call spent} other{{count} empty — skipped, no calls spent}}'**
+  String summaryBatchSkipEmpty(int count);
+
+  /// No description provided for @summaryBatchGeminiLine.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini: about {calls, plural, =1{1 API call} other{{calls} API calls}} with your key — one per document, more for very long ones. What it costs depends on the model chosen in the settings.'**
+  String summaryBatchGeminiLine(int calls);
+
+  /// No description provided for @summaryBatchLocalLine.
+  ///
+  /// In en, this message translates to:
+  /// **'On this device: about {parts, plural, =1{1 part} other{{parts} parts}} in total, one document at a time. It can take a while and use battery; nothing leaves the device.'**
+  String summaryBatchLocalLine(int parts);
+
+  /// No description provided for @summaryBatchCap.
+  ///
+  /// In en, this message translates to:
+  /// **'That would be {count} to generate, above the maximum of {max} per batch. Select fewer documents to continue — nothing was cut from the list.'**
+  String summaryBatchCap(int count, int max);
+
+  /// No description provided for @summaryBatchGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Generate 1 summary} other{Generate {count} summaries}}'**
+  String summaryBatchGenerate(int count);
+
+  /// No description provided for @summaryBatchNothing.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing to generate in this selection.'**
+  String get summaryBatchNothing;
+
+  /// No description provided for @summaryBatchNoKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini is chosen, but the API key is missing.'**
+  String get summaryBatchNoKey;
+
+  /// No description provided for @summaryBatchNoConsent.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending the documents to Google (Gemini) still needs your permission.'**
+  String get summaryBatchNoConsent;
+
+  /// No description provided for @summaryBatchLocalMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The on-device model has not been downloaded on this device yet.'**
+  String get summaryBatchLocalMissing;
+
+  /// No description provided for @summaryBatchAlreadyRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'A batch of summaries is already running. One at a time, so the queue stays predictable.'**
+  String get summaryBatchAlreadyRunning;
+
+  /// No description provided for @summaryBatchOpenDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'See the running batch'**
+  String get summaryBatchOpenDetail;
+
+  /// No description provided for @summaryBatchDetailTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Summaries in a batch'**
+  String get summaryBatchDetailTitle;
+
+  /// No description provided for @summaryBatchProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'{done} of {total} ready'**
+  String summaryBatchProgress(int done, int total);
+
+  /// No description provided for @summaryBatchQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'In the queue'**
+  String get summaryBatchQueued;
+
+  /// No description provided for @summaryBatchRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating…'**
+  String get summaryBatchRunning;
+
+  /// No description provided for @summaryBatchRunningPart.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating · part {done} of {total}'**
+  String summaryBatchRunningPart(int done, int total);
+
+  /// No description provided for @summaryBatchDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get summaryBatchDone;
+
+  /// No description provided for @summaryBatchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get summaryBatchFailed;
+
+  /// No description provided for @summaryBatchCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get summaryBatchCancelled;
+
+  /// No description provided for @summaryBatchSkippedUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped · already up to date'**
+  String get summaryBatchSkippedUpToDate;
+
+  /// No description provided for @summaryBatchSkippedStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped · outdated, left as it is'**
+  String get summaryBatchSkippedStale;
+
+  /// No description provided for @summaryBatchSkippedActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped · already generating'**
+  String get summaryBatchSkippedActive;
+
+  /// No description provided for @summaryBatchSkippedEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped · empty document'**
+  String get summaryBatchSkippedEmpty;
+
+  /// No description provided for @summaryBatchCancelBatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel batch'**
+  String get summaryBatchCancelBatch;
+
+  /// No description provided for @summaryBatchCancelOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel this summary'**
+  String get summaryBatchCancelOne;
+
+  /// No description provided for @summaryBatchRetryFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry the ones that failed ({count})'**
+  String summaryBatchRetryFailed(int count);
+
+  /// No description provided for @summaryBatchDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get summaryBatchDismiss;
+
+  /// No description provided for @summaryBatchStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'The batch stopped here so the same failure would not repeat on every remaining document. The ones already ready stay ready.'**
+  String get summaryBatchStopped;
+
+  /// No description provided for @summaryBatchCardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarizing {done} of {total}'**
+  String summaryBatchCardTitle(int done, int total);
+
+  /// No description provided for @summaryBatchCardDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Summaries ready'**
+  String get summaryBatchCardDone;
+
+  /// No description provided for @summaryBatchCardHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to see the whole batch'**
+  String get summaryBatchCardHint;
+
+  /// No description provided for @summaryBatchCardQueuedMore.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} in the queue · tap to see everything'**
+  String summaryBatchCardQueuedMore(int count);
+
   /// No description provided for @aiSection.
   ///
   /// In en, this message translates to:

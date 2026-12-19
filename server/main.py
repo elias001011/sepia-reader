@@ -42,7 +42,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "2.11.0"
+VERSION = "3.0.0-beta.1"
 # Auxiliary bundle interface versions (server_tts.py / tts_manager.py
 # declare API_VERSION; the updater swaps only this script + web/, so
 # an old bundle can sit next to a new main.py). AUXILIARY_API is the
