@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sepia_reader/models/document_ai_chat.dart';
+import 'package:sepia_reader/models/library_document.dart';
 import 'package:sepia_reader/models/document_summary.dart';
 import 'package:sepia_reader/services/ai/document_chat.dart';
 import 'package:sepia_reader/services/storage_service.dart';
@@ -41,6 +42,21 @@ DocumentSummary summary(String documentId, String text) => DocumentSummary(
   updatedAt: DateTime.utc(2026, 8, 27, 1),
 );
 
+/// Document writes fail, as a full disk would make them.
+class _FailingDocumentStorage extends StorageService {
+  @override
+  Future<void> saveDocument(
+    List<LibraryDocument> documents,
+    LibraryDocument changed,
+  ) => Future.error(StateError('disk full'));
+
+  @override
+  Future<void> saveDocuments(
+    List<LibraryDocument> documents, {
+    List<LibraryDocument>? changed,
+  }) => Future.error(StateError('disk full'));
+}
+
 void syncOn() {
   SharedPreferences.setMockInitialValues({
     'sepia.syncconfig.v1': jsonEncode({
@@ -75,6 +91,32 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final saved = jsonDecode(prefs.getString('sepia.documents.v1')!) as List;
       expect(saved, hasLength(controller.documents.length));
+    });
+
+    test('escrita falhando não deixa o lote na biblioteca', () async {
+      final controller = AppController(
+        storage: _FailingDocumentStorage(),
+        updateChecker: offlineUpdateChecker(),
+      );
+      await controller.initialize();
+      final before = controller.documents.length;
+
+      await expectLater(
+        controller.importDocuments([
+          (title: 'Um', extension: 'md', content: 'a'),
+          (title: 'Dois', extension: 'md', content: 'b'),
+        ]),
+        throwsStateError,
+      );
+      // Rolled back: nothing unsaved lingers in memory to surface
+      // (and persist) on the next save.
+      expect(controller.documents, hasLength(before));
+
+      await expectLater(
+        controller.createDocument(title: 'Três'),
+        throwsStateError,
+      );
+      expect(controller.documents, hasLength(before));
     });
 
     test('lote vazio não escreve nem notifica', () async {

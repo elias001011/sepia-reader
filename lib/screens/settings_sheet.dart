@@ -13,6 +13,7 @@ import '../services/tts/tts_engine.dart';
 import '../services/tts/voice_catalog.dart';
 import '../services/update_checker.dart';
 import '../state/app_controller.dart';
+import '../theme/sepia_motion.dart';
 import '../widgets/color_field.dart';
 import '../widgets/sheet_choices.dart';
 import '../widgets/sheet_scaffold.dart';
@@ -94,7 +95,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
         Scrollable.ensureVisible(
           target,
           alignment: 0.05,
-          duration: const Duration(milliseconds: 250),
+          duration: context.motionDuration(SepiaMotion.slow),
         );
       });
     }
@@ -292,16 +293,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
         title: context.l10n.appAppearance,
         description: context.l10n.appAppearanceDescription,
         onClose: _requestClose,
-        footer: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _saving ? null : _save,
-            icon: const Icon(Icons.check_rounded),
-            label: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(context.l10n.saveAppearance),
-            ),
-          ),
+        footer: SheetPrimaryFooter(
+          label: context.l10n.saveAppearance,
+          icon: Icons.check_rounded,
+          onPressed: _saving ? null : _save,
         ),
         children: [
           _sectionTitle(context, context.l10n.appearanceSection),
@@ -572,11 +567,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
     );
   }
 
-  Widget _sectionTitle(BuildContext context, String text) => Text(
-    text,
-    style: Theme.of(context).textTheme.titleMedium
-        ?.copyWith(fontWeight: FontWeight.w700),
-  );
+  Widget _sectionTitle(BuildContext context, String text) =>
+      SheetSectionTitle(text);
 
   Widget _interfaceScale(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,

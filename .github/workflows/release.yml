@@ -57,11 +57,19 @@ jobs:
               exit 1
             fi
           fi
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
             echo "::error::Invalid release tag: $RELEASE_TAG"
             exit 1
           fi
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          # A -beta.N suffix publishes as a GitHub pre-release, so the
+          # in-app updater (which reads /releases/latest) never offers it
+          # to stable installs. Plain tags stay regular releases.
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            echo "PRERELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "PRERELEASE=false" >> "$GITHUB_ENV"
+          fi
 
       - name: Verify tag and package version
         shell: bash
@@ -264,16 +272,26 @@ jobs:
             dist/sepia-*-cli.py
             dist/SHA256SUMS.txt
           )
+          prerelease_args=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            prerelease_args=(--prerelease)
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Retrying a validated release must repair/replace its assets
             # instead of failing after all builds have completed.
             gh release upload "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
+            if [[ "$PRERELEASE" == "true" ]]; then
+              gh release edit "$RELEASE_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --prerelease
+            fi
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Sépia $RELEASE_TAG" \
               --notes-file "docs/RELEASE-${RELEASE_TAG#v}.md" \
-              --verify-tag
+              --verify-tag \
+              "${prerelease_args[@]}"
           fi

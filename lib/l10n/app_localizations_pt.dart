@@ -1500,6 +1500,217 @@ class AppLocalizationsPt extends AppLocalizations {
       'A geração local travou. Feche e reabra o app para tentar de novo.';
 
   @override
+  String get summaryQueued =>
+      'Na fila, aguardando a geração anterior terminar.';
+
+  @override
+  String get summaryBatchAction => 'Resumir selecionados';
+
+  @override
+  String get summaryBatchTitle => 'Resumir vários documentos';
+
+  @override
+  String summaryBatchTotal(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count documentos na seleção, pastas incluídas',
+      one: '1 documento na seleção, pastas incluídas',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchNew(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sem resumo — geram',
+      one: '1 sem resumo — gera',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchStaleToggle(int count) {
+    return 'Regenerar os desatualizados ($count)';
+  }
+
+  @override
+  String get summaryBatchStaleOn => 'Ligado: entram neste lote.';
+
+  @override
+  String get summaryBatchStaleOff => 'Desligado: ficam como estão.';
+
+  @override
+  String summaryBatchSkipUpToDate(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count já atualizados — pulam',
+      one: '1 já atualizado — pula',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchSkipActive(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count já gerando — pulam',
+      one: '1 já gerando — pula',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchSkipEmpty(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count vazios — pulam, sem gastar chamadas',
+      one: '1 vazio — pula, sem gastar chamada',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchGeminiLine(int calls) {
+    String _temp0 = intl.Intl.pluralLogic(
+      calls,
+      locale: localeName,
+      other: '$calls chamadas',
+      one: '1 chamada',
+    );
+    return 'Gemini: cerca de $_temp0 à API com a sua chave — uma por documento, mais nos muito longos. O custo depende do modelo escolhido nas configurações.';
+  }
+
+  @override
+  String summaryBatchLocalLine(int parts) {
+    String _temp0 = intl.Intl.pluralLogic(
+      parts,
+      locale: localeName,
+      other: '$parts partes',
+      one: '1 parte',
+    );
+    return 'Neste aparelho: cerca de $_temp0 no total, um documento por vez. Pode demorar e gastar bateria; nada sai do aparelho.';
+  }
+
+  @override
+  String summaryBatchCap(int count, int max) {
+    return 'Seriam $count para gerar, acima do máximo de $max por lote. Selecione menos documentos para continuar — nada foi cortado da lista.';
+  }
+
+  @override
+  String summaryBatchGenerate(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Gerar $count resumos',
+      one: 'Gerar 1 resumo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get summaryBatchNothing => 'Nada para gerar nesta seleção.';
+
+  @override
+  String get summaryBatchNoKey =>
+      'O Gemini está escolhido, mas falta a chave da API.';
+
+  @override
+  String get summaryBatchNoConsent =>
+      'Ainda falta autorizar o envio dos documentos ao Google (Gemini).';
+
+  @override
+  String get summaryBatchLocalMissing =>
+      'O modelo local ainda não foi baixado neste aparelho.';
+
+  @override
+  String get summaryBatchAlreadyRunning =>
+      'Já há um lote de resumos em andamento. Um por vez, para a fila ficar previsível.';
+
+  @override
+  String get summaryBatchOpenDetail => 'Ver o lote em andamento';
+
+  @override
+  String get summaryBatchDetailTitle => 'Resumos em lote';
+
+  @override
+  String summaryBatchProgress(int done, int total) {
+    return '$done de $total prontos';
+  }
+
+  @override
+  String get summaryBatchQueued => 'Na fila';
+
+  @override
+  String get summaryBatchRunning => 'Gerando…';
+
+  @override
+  String summaryBatchRunningPart(int done, int total) {
+    return 'Gerando · parte $done de $total';
+  }
+
+  @override
+  String get summaryBatchDone => 'Pronto';
+
+  @override
+  String get summaryBatchFailed => 'Falhou';
+
+  @override
+  String get summaryBatchCancelled => 'Cancelado';
+
+  @override
+  String get summaryBatchSkippedUpToDate => 'Pulado · já estava atualizado';
+
+  @override
+  String get summaryBatchSkippedStale =>
+      'Pulado · desatualizado, ficou como está';
+
+  @override
+  String get summaryBatchSkippedActive => 'Pulado · já estava gerando';
+
+  @override
+  String get summaryBatchSkippedEmpty => 'Pulado · documento vazio';
+
+  @override
+  String get summaryBatchCancelBatch => 'Cancelar lote';
+
+  @override
+  String get summaryBatchCancelOne => 'Cancelar este resumo';
+
+  @override
+  String summaryBatchRetryFailed(int count) {
+    return 'Tentar de novo os que falharam ($count)';
+  }
+
+  @override
+  String get summaryBatchDismiss => 'Limpar';
+
+  @override
+  String get summaryBatchStopped =>
+      'O lote parou aqui para a mesma falha não se repetir em todos os documentos restantes. Os que já ficaram prontos continuam prontos.';
+
+  @override
+  String summaryBatchCardTitle(int done, int total) {
+    return 'Resumindo $done de $total';
+  }
+
+  @override
+  String get summaryBatchCardDone => 'Resumos prontos';
+
+  @override
+  String get summaryBatchCardHint => 'Toque para ver o lote inteiro';
+
+  @override
+  String summaryBatchCardQueuedMore(int count) {
+    return '+$count na fila · toque para ver tudo';
+  }
+
+  @override
   String get aiSection => 'IA de resumo';
 
   @override

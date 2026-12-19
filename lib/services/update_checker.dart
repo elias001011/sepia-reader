@@ -41,18 +41,49 @@ bool _isPlainVersion(String value) {
 }
 
 int compareVersions(String a, String b) {
-  List<int> parts(String value) => value
-      .split(RegExp(r'[.+\-]'))
-      .map((part) => int.tryParse(part) ?? 0)
-      .toList();
-  final left = parts(a);
-  final right = parts(b);
-  for (var i = 0; i < left.length || i < right.length; i++) {
-    final l = i < left.length ? left[i] : 0;
-    final r = i < right.length ? right[i] : 0;
+  // A pre-release suffix makes its version older than the plain
+  // release of the same numbers (3.0.0-beta.1 < 3.0.0), never newer:
+  // splitting on '-' and comparing the suffix numbers as extra parts
+  // got that backwards, and a beta build would never be offered the
+  // final release. The build number still counts, after the suffix.
+  ({List<int> core, List<String>? pre, int build}) parse(String value) {
+    final plus = value.indexOf('+');
+    final build = plus < 0 ? 0 : int.tryParse(value.substring(plus + 1)) ?? 0;
+    final rest = plus < 0 ? value : value.substring(0, plus);
+    final dash = rest.indexOf('-');
+    final core = (dash < 0 ? rest : rest.substring(0, dash))
+        .split('.')
+        .map((part) => int.tryParse(part) ?? 0)
+        .toList();
+    final pre = dash < 0 ? null : rest.substring(dash + 1).split('.');
+    return (core: core, pre: pre, build: build);
+  }
+
+  final left = parse(a);
+  final right = parse(b);
+  for (var i = 0; i < left.core.length || i < right.core.length; i++) {
+    final l = i < left.core.length ? left.core[i] : 0;
+    final r = i < right.core.length ? right.core[i] : 0;
     if (l != r) return l.compareTo(r);
   }
-  return 0;
+  if ((left.pre == null) != (right.pre == null)) {
+    return left.pre == null ? 1 : -1;
+  }
+  final leftPre = left.pre;
+  final rightPre = right.pre;
+  if (leftPre != null && rightPre != null) {
+    for (var i = 0; i < leftPre.length || i < rightPre.length; i++) {
+      if (i >= leftPre.length) return -1;
+      if (i >= rightPre.length) return 1;
+      final l = int.tryParse(leftPre[i]);
+      final r = int.tryParse(rightPre[i]);
+      final order = l != null && r != null
+          ? l.compareTo(r)
+          : leftPre[i].compareTo(rightPre[i]);
+      if (order != 0) return order;
+    }
+  }
+  return left.build.compareTo(right.build);
 }
 
 /// Asks GitHub whether there is a newer release.

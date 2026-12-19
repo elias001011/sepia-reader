@@ -156,17 +156,12 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
     return SheetScaffold(
       title: context.l10n.aiSection,
       description: context.l10n.aiSectionDescription,
-      footer: SizedBox(
-        width: double.infinity,
-        child: FilledButton.icon(
-          onPressed: _ready ? _save : null,
-          icon: const Icon(Icons.check_rounded),
-          label: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(context.l10n.aiSave),
-          ),
-        ),
+      footer: SheetPrimaryFooter(
+        label: context.l10n.aiSave,
+        icon: Icons.check_rounded,
+        onPressed: _ready ? _save : null,
       ),
+      contentChangeKey: _ready,
       children: [
         if (!_ready)
           const Center(child: CircularProgressIndicator())

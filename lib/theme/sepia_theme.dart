@@ -2,6 +2,17 @@ import 'package:flutter/material.dart';
 
 import '../models/app_settings.dart';
 
+/// The radius scale (3.0). Every rounded corner in the app picks from
+/// here instead of inventing its own: small controls, fields, the top
+/// bar/player card, content cards, sheets.
+abstract final class SepiaRadii {
+  static const small = 12.0;
+  static const medium = 16.0;
+  static const large = 18.0;
+  static const extraLarge = 20.0;
+  static const sheet = 24.0;
+}
+
 VisualDensity _densityFor(double uiScale) {
   final base = VisualDensity.adaptivePlatformDensity;
   final offset = (uiScale - 1) * 4;
@@ -76,18 +87,18 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .55)),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(SepiaRadii.extraLarge),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: scheme.surfaceContainerLow,
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(SepiaRadii.medium),
         borderSide: BorderSide.none,
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(SepiaRadii.medium),
         borderSide: BorderSide(
           color: scheme.outlineVariant.withValues(alpha: .6),
         ),
@@ -99,7 +110,9 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       // notification reads as something laid over the app rather than stuck
       // to the very bottom of the screen.
       insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(SepiaRadii.small),
+      ),
     ),
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant.withValues(alpha: .6),
@@ -107,6 +120,37 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
     dialogTheme: DialogThemeData(
       backgroundColor: scheme.surfaceContainer,
       surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(SepiaRadii.extraLarge),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SepiaRadii.small),
+        ),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SepiaRadii.small),
+        ),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SepiaRadii.small),
+        ),
+      ),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(SepiaRadii.small),
+        ),
+      ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: scheme.surfaceContainerLow,
@@ -127,6 +171,9 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(SepiaRadii.medium),
+      ),
     ),
   );
 }

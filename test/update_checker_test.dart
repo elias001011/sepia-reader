@@ -58,6 +58,16 @@ void main() {
       expect(compareVersions('2.0', '2.0.0'), 0);
       expect(compareVersions('2.0.0+11', '2.0.0+10'), greaterThan(0));
     });
+
+    test('pre-release é mais velha que a final dos mesmos números', () {
+      // Sem isto, quem instalou a 3.0.0-beta.1 nunca seria avisado da
+      // 3.0.0 final: o sufixo contava como partes numéricas a mais.
+      expect(compareVersions('3.0.0', '3.0.0-beta.1'), greaterThan(0));
+      expect(compareVersions('3.0.0-beta.1', '3.0.0'), lessThan(0));
+      expect(compareVersions('3.0.0-beta.2', '3.0.0-beta.1'), greaterThan(0));
+      expect(compareVersions('3.0.0-beta.1', '2.11.0'), greaterThan(0));
+      expect(compareVersions('3.0.0-beta.1+47', '3.0.0+48'), lessThan(0));
+    });
   });
 
   test('uma release mais nova é reportada', () async {

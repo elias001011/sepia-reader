@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
+import '../theme/sepia_motion.dart';
+import '../theme/sepia_theme.dart';
 
 /// The widest the content of a panel gets, however wide the window is.
 const double kSheetContentMaxWidth = 880;
@@ -44,7 +46,9 @@ Future<T?> showAppSheet<T>({
     // in the middle of a wide screen. What is capped is the content inside
     // (see SheetScaffold), so it never stretches across an enormous window.
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(SepiaRadii.sheet),
+      ),
     ),
     constraints: BoxConstraints(
       maxWidth: double.infinity,
@@ -124,15 +128,72 @@ class SheetPrompt extends StatelessWidget {
   Widget build(BuildContext context) => SheetScaffold(
     title: title,
     description: description,
-    footer: actions.isEmpty
-        ? null
-        : OverflowBar(
-            alignment: MainAxisAlignment.end,
-            spacing: 8,
-            overflowSpacing: 8,
-            children: actions,
-          ),
+    footer: actions.isEmpty ? null : _SheetActionsFooter(actions: actions),
     children: [content],
+  );
+}
+
+/// The one primary-action footer for sheets (3.0): full width, same
+/// height and shape everywhere, instead of each sheet sizing its own
+/// button. Sheets with a cancel/confirm pair use [SheetPrompt]'s actions;
+/// the chat composer is the only footer that is not an action.
+class SheetPrimaryFooter extends StatelessWidget {
+  const SheetPrimaryFooter({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Text(this.label),
+    );
+    return SizedBox(
+      width: double.infinity,
+      child: icon == null
+          ? FilledButton(onPressed: onPressed, child: label)
+          : FilledButton.icon(
+              onPressed: onPressed,
+              icon: Icon(icon),
+              label: label,
+            ),
+    );
+  }
+}
+
+class _SheetActionsFooter extends StatelessWidget {
+  const _SheetActionsFooter({required this.actions});
+
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) => OverflowBar(
+    alignment: MainAxisAlignment.end,
+    spacing: 8,
+    overflowSpacing: 8,
+    children: actions,
+  );
+}
+
+/// The one section title for sheets (3.0): a heading only where it groups
+/// the controls below it, always in this style. Row labels keep their own.
+class SheetSectionTitle extends StatelessWidget {
+  const SheetSectionTitle(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    text,
+    style: Theme.of(context).textTheme.titleMedium
+        ?.copyWith(fontWeight: FontWeight.w700),
   );
 }
 
@@ -149,6 +210,7 @@ class SheetScaffold extends StatelessWidget {
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
+    this.contentChangeKey,
   }) : itemCount = null,
        itemBuilder = null;
 
@@ -167,6 +229,7 @@ class SheetScaffold extends StatelessWidget {
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
+    this.contentChangeKey,
   }) : children = const [];
 
   final String title;
@@ -188,6 +251,10 @@ class SheetScaffold extends StatelessWidget {
   /// newest message and follows sends).
   final ScrollController? scrollController;
 
+  /// When this changes, the body fades in (loading → ready in the AI
+  /// sheets) without duplicating it, so scroll position survives.
+  final Object? contentChangeKey;
+
   static const _bodyPadding = EdgeInsets.fromLTRB(18, 4, 18, 14);
 
   @override
@@ -199,7 +266,9 @@ class SheetScaffold extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 12),
             child: Text(
               description,
-              style: Theme.of(context).textTheme.bodySmall,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           );
     // Escape closes on a desktop keyboard. The modal barrier is the pointer
@@ -250,26 +319,29 @@ class SheetScaffold extends StatelessWidget {
                   ),
                 ),
                 Flexible(
-                  child: itemBuilder == null
-                      ? SingleChildScrollView(
-                          controller: scrollController,
-                          padding: _bodyPadding,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [?intro, ...children],
+                  child: SepiaContentFade(
+                    changeKey: contentChangeKey,
+                    child: itemBuilder == null
+                        ? SingleChildScrollView(
+                            controller: scrollController,
+                            padding: _bodyPadding,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [?intro, ...children],
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: scrollController,
+                            padding: _bodyPadding,
+                            shrinkWrap: true,
+                            itemCount: itemCount! + (intro == null ? 0 : 1),
+                            itemBuilder: intro == null
+                                ? itemBuilder!
+                                : (context, index) => index == 0
+                                      ? intro
+                                      : itemBuilder!(context, index - 1),
                           ),
-                        )
-                      : ListView.builder(
-                          controller: scrollController,
-                          padding: _bodyPadding,
-                          shrinkWrap: true,
-                          itemCount: itemCount! + (intro == null ? 0 : 1),
-                          itemBuilder: intro == null
-                              ? itemBuilder!
-                              : (context, index) => index == 0
-                                    ? intro
-                                    : itemBuilder!(context, index - 1),
-                        ),
+                  ),
                 ),
                 if (footer != null)
                   Padding(

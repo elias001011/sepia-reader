@@ -217,9 +217,9 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
           autofocus: true,
           minLines: 3,
           maxLines: 8,
+          // No border override: the theme's filled, radius-16 field.
           decoration: InputDecoration(
             hintText: sheetContext.l10n.aiChatExcerptHint,
-            border: const OutlineInputBorder(),
           ),
         ),
         actions: [
@@ -311,10 +311,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      l10n.aiChatAttachedList,
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
+                    SheetSectionTitle(l10n.aiChatAttachedList),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 6,
@@ -470,6 +467,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
               ? null
               : _composer(context, document, generating: generating),
           scrollController: _scrollController,
+          contentChangeKey: aiConfig == null ? 'loading' : 'ready',
           itemCount: items.length,
           itemBuilder: (context, index) => items[index](context),
         );
@@ -536,7 +534,6 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
                     : (_) => _send(document),
                 decoration: InputDecoration(
                   hintText: l10n.aiChatHint,
-                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
               ),
@@ -706,15 +703,15 @@ class _AiChatContextPickerState extends State<_AiChatContextPicker> {
     return SheetScaffold.list(
       title: l10n.aiChatContextTitle,
       description: l10n.aiChatContextDescription,
-      footer: FilledButton.icon(
+      footer: SheetPrimaryFooter(
+        label: l10n.aiChatContextAttach,
+        icon: Icons.attach_file_rounded,
         onPressed: _selected.isEmpty
             ? null
             : () => Navigator.pop(context, [
                 for (final document in _candidates)
                   if (_selected.contains(document.id)) document,
               ]),
-        icon: const Icon(Icons.attach_file_rounded),
-        label: Text(l10n.aiChatContextAttach),
       ),
       itemCount: _candidates.length,
       itemBuilder: (context, index) {

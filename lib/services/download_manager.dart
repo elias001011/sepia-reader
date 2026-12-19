@@ -46,6 +46,14 @@ abstract class DownloadManager<T, J extends DownloadJob>
   bool _loadedInstalled = false;
   bool _disposed = false;
 
+  /// Bumped whenever this manager itself changes what is installed
+  /// (a download landing, a removal, a cancelled cleanup), so a
+  /// [refreshInstalled] whose disk read started before the change
+  /// can tell its snapshot is stale instead of applying it over
+  /// the newer state.
+  int _installedGeneration = 0;
+  int _refreshSequence = 0;
+
   @override
   void dispose() {
     // A download in flight keeps reporting progress after the owner is
@@ -114,12 +122,24 @@ abstract class DownloadManager<T, J extends DownloadJob>
       notifyListeners();
       return;
     }
-    final installed = await loadInstalledIds();
-    _installed
-      ..clear()
-      ..addAll(installed);
-    _loadedInstalled = true;
-    notifyListeners();
+    final sequence = ++_refreshSequence;
+    while (true) {
+      final generation = _installedGeneration;
+      final installed = await loadInstalledIds();
+      // A newer refresh owns the answer now; applying this older
+      // snapshot after it would rewind the installed set.
+      if (sequence != _refreshSequence) return;
+      // A download landed (or a removal finished) while the disk
+      // was being read: the snapshot predates it, so read again
+      // instead of un-installing what just finished.
+      if (generation != _installedGeneration) continue;
+      _installed
+        ..clear()
+        ..addAll(installed);
+      _loadedInstalled = true;
+      notifyListeners();
+      return;
+    }
   }
 
   /// Queues an item. Asking twice is a no-op rather than a second
@@ -167,6 +187,7 @@ abstract class DownloadManager<T, J extends DownloadJob>
     if (job != null) _jobs.remove(idOf(item));
     await performRemove(item);
     _installed.remove(idOf(item));
+    _installedGeneration++;
     notifyListeners();
   }
 
@@ -183,6 +204,7 @@ abstract class DownloadManager<T, J extends DownloadJob>
         try {
           await performDownload(job);
           _installed.add(id);
+          _installedGeneration++;
           _jobs.remove(id);
         } on DownloadCancelled {
           try {
@@ -193,6 +215,9 @@ abstract class DownloadManager<T, J extends DownloadJob>
             // away and the downloads behind it still run.
             debugPrint('sepia: cleaning up cancelled $id failed: $error');
           }
+          // The cleanup took files back; a refresh snapshot from
+          // before it must not resurrect the pack as installed.
+          _installedGeneration++;
           _jobs.remove(id);
         } catch (error) {
           debugPrint('sepia: downloading $id failed: $error');

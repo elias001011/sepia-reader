@@ -1497,6 +1497,216 @@ class AppLocalizationsEn extends AppLocalizations {
       'Local generation got stuck. Close and reopen the app to try again.';
 
   @override
+  String get summaryQueued =>
+      'Waiting in the queue for the generation ahead of it to finish.';
+
+  @override
+  String get summaryBatchAction => 'Summarize selected';
+
+  @override
+  String get summaryBatchTitle => 'Summarize several documents';
+
+  @override
+  String summaryBatchTotal(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count documents in the selection, folders included',
+      one: '1 document in the selection, folders included',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchNew(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count without a summary — will generate',
+      one: '1 without a summary — will generate',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchStaleToggle(int count) {
+    return 'Regenerate outdated summaries ($count)';
+  }
+
+  @override
+  String get summaryBatchStaleOn => 'On: they join this batch.';
+
+  @override
+  String get summaryBatchStaleOff => 'Off: they stay as they are.';
+
+  @override
+  String summaryBatchSkipUpToDate(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count already up to date — skipped',
+      one: '1 already up to date — skipped',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchSkipActive(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count already generating — skipped',
+      one: '1 already generating — skipped',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchSkipEmpty(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count empty — skipped, no calls spent',
+      one: '1 empty — skipped, no call spent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String summaryBatchGeminiLine(int calls) {
+    String _temp0 = intl.Intl.pluralLogic(
+      calls,
+      locale: localeName,
+      other: '$calls API calls',
+      one: '1 API call',
+    );
+    return 'Gemini: about $_temp0 with your key — one per document, more for very long ones. What it costs depends on the model chosen in the settings.';
+  }
+
+  @override
+  String summaryBatchLocalLine(int parts) {
+    String _temp0 = intl.Intl.pluralLogic(
+      parts,
+      locale: localeName,
+      other: '$parts parts',
+      one: '1 part',
+    );
+    return 'On this device: about $_temp0 in total, one document at a time. It can take a while and use battery; nothing leaves the device.';
+  }
+
+  @override
+  String summaryBatchCap(int count, int max) {
+    return 'That would be $count to generate, above the maximum of $max per batch. Select fewer documents to continue — nothing was cut from the list.';
+  }
+
+  @override
+  String summaryBatchGenerate(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Generate $count summaries',
+      one: 'Generate 1 summary',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get summaryBatchNothing => 'Nothing to generate in this selection.';
+
+  @override
+  String get summaryBatchNoKey =>
+      'Gemini is chosen, but the API key is missing.';
+
+  @override
+  String get summaryBatchNoConsent =>
+      'Sending the documents to Google (Gemini) still needs your permission.';
+
+  @override
+  String get summaryBatchLocalMissing =>
+      'The on-device model has not been downloaded on this device yet.';
+
+  @override
+  String get summaryBatchAlreadyRunning =>
+      'A batch of summaries is already running. One at a time, so the queue stays predictable.';
+
+  @override
+  String get summaryBatchOpenDetail => 'See the running batch';
+
+  @override
+  String get summaryBatchDetailTitle => 'Summaries in a batch';
+
+  @override
+  String summaryBatchProgress(int done, int total) {
+    return '$done of $total ready';
+  }
+
+  @override
+  String get summaryBatchQueued => 'In the queue';
+
+  @override
+  String get summaryBatchRunning => 'Generating…';
+
+  @override
+  String summaryBatchRunningPart(int done, int total) {
+    return 'Generating · part $done of $total';
+  }
+
+  @override
+  String get summaryBatchDone => 'Ready';
+
+  @override
+  String get summaryBatchFailed => 'Failed';
+
+  @override
+  String get summaryBatchCancelled => 'Cancelled';
+
+  @override
+  String get summaryBatchSkippedUpToDate => 'Skipped · already up to date';
+
+  @override
+  String get summaryBatchSkippedStale => 'Skipped · outdated, left as it is';
+
+  @override
+  String get summaryBatchSkippedActive => 'Skipped · already generating';
+
+  @override
+  String get summaryBatchSkippedEmpty => 'Skipped · empty document';
+
+  @override
+  String get summaryBatchCancelBatch => 'Cancel batch';
+
+  @override
+  String get summaryBatchCancelOne => 'Cancel this summary';
+
+  @override
+  String summaryBatchRetryFailed(int count) {
+    return 'Retry the ones that failed ($count)';
+  }
+
+  @override
+  String get summaryBatchDismiss => 'Dismiss';
+
+  @override
+  String get summaryBatchStopped =>
+      'The batch stopped here so the same failure would not repeat on every remaining document. The ones already ready stay ready.';
+
+  @override
+  String summaryBatchCardTitle(int done, int total) {
+    return 'Summarizing $done of $total';
+  }
+
+  @override
+  String get summaryBatchCardDone => 'Summaries ready';
+
+  @override
+  String get summaryBatchCardHint => 'Tap to see the whole batch';
+
+  @override
+  String summaryBatchCardQueuedMore(int count) {
+    return '+$count in the queue · tap to see everything';
+  }
+
+  @override
   String get aiSection => 'Summary AI';
 
   @override
