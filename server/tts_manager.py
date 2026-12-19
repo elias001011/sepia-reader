@@ -12,6 +12,9 @@ import threading
 
 import server_tts as backend
 
+# See server_tts.API_VERSION: checked by main.py before use.
+API_VERSION = 1
+
 
 @lru_cache(maxsize=1)
 def manager(data_dir):

@@ -14,7 +14,6 @@ def prepare_fonts(assets: Path) -> None:
         "Roboto",
         "Roboto Mono",
         "MaterialIcons",
-        "packages/cupertino_icons/CupertinoIcons",
     }
     eager = []
     lazy = {}

@@ -17,6 +17,11 @@ enum SummaryFailure {
   network,
   provider,
   emptyResult,
+
+  /// The on-device generation queue wedged (native call never came
+  /// back) and is poisoned until the app restarts; see the watchdog
+  /// in LocalModelGenerationQueue.
+  localStuck,
 }
 
 class SummaryException implements Exception {
@@ -99,7 +104,7 @@ String summaryPrompt({
   return '''
 $task Write the summary in the language identified by the BCP 47 tag "$localeTag", even if the document is in another language. Be faithful: do not invent facts, keep names, dates and numbers exact, and skip meta commentary about the summary itself. Use simple Markdown: a short opening paragraph, then bullet points only if they genuinely help.
 
-Document title: $title
+Document title: ${title.length > 200 ? title.substring(0, 200) : title}
 
 ---
 $body''';

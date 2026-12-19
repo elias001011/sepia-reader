@@ -788,6 +788,74 @@ class ServerSelfUpdateTest(unittest.TestCase):
         self.assertEqual(outcome, "confirmed")
         self.assertFalse(os.path.exists(marker))
 
+    def test_watchdog_needs_consecutive_healthy_answers(self):
+        # One healthy healthz from a build that then dies must not
+        # confirm the update and drop the rollback marker.
+        marker = self._marker()
+        answers = iter([
+            {"ok": True, "version": "2.10.0"},
+            None,
+            {"ok": True, "version": "2.10.0"},
+            {"ok": True, "version": "2.10.0"},
+            {"ok": True, "version": "2.10.0"},
+        ])
+        outcome = main.run_update_watchdog(
+            marker, timeout=5, poll=0,
+            fetch_health=lambda port, host=None: next(answers),
+            sleep=lambda _: None,
+        )
+        self.assertEqual(outcome, "confirmed")
+        # The flap reset the count: all five answers were consumed.
+        with self.assertRaises(StopIteration):
+            next(answers)
+
+    def test_auxiliary_manifest_gates_incompatible_bundles(self):
+        import types
+        legacy = types.SimpleNamespace()  # No API_VERSION marker.
+        current = types.SimpleNamespace(API_VERSION=1)
+        future = types.SimpleNamespace(API_VERSION=99)
+        self.assertTrue(main._auxiliary_compatible("server_tts", legacy))
+        self.assertTrue(main._auxiliary_compatible("server_tts", current))
+        self.assertFalse(main._auxiliary_compatible("server_tts", future))
+        # The real bundle next to main.py declares a compatible API
+        # and /healthz reports it.
+        status = main._auxiliary_status()
+        self.assertEqual(status["server_tts"],
+                         {"present": True, "api": 1, "compatible": True})
+        self.assertEqual(status["tts_manager"],
+                         {"present": True, "api": 1, "compatible": True})
+        self.assertEqual(health_payload()["auxiliaries"], status)
+
+    def test_incompatible_tts_bundle_degrades_to_unavailable(self):
+        import types
+        fake = types.SimpleNamespace(API_VERSION=99)
+        with patch.dict(sys.modules, {"server_tts": fake}):
+            self.assertIsNone(main.tts_backend())
+            caps = main.tts_capabilities()
+        self.assertFalse(caps["available"])
+        self.assertEqual(caps["reason"], "incompatible-runtime")
+
+    def test_download_hashes_incrementally(self):
+        class Response:
+            def geturl(self):
+                return "https://github.com/x"
+            def __init__(self):
+                self.chunks = iter([b"abc", b"def", b""])
+            def read(self, _size):
+                return next(self.chunks)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+        hasher = hashlib.sha256()
+        data = main._fetch_bytes(
+            "https://github.com/x", 1024,
+            opener=lambda request, timeout: Response(), digest=hasher,
+        )
+        self.assertEqual(data, b"abcdef")
+        self.assertEqual(hasher.hexdigest(),
+                         hashlib.sha256(b"abcdef").hexdigest())
+
     def test_watchdog_rolls_back_an_unhealthy_update(self):
         # Simulate the swapped-in broken version plus its backups.
         with open(self.script, "w") as handle:
@@ -874,7 +942,8 @@ class ServerSelfUpdateTest(unittest.TestCase):
             sleep=lambda _: None,
         )
         self.assertEqual(outcome, "confirmed")
-        self.assertEqual(probed, [(8888, "192.0.2.10")])
+        # Three consecutive confirmations, all on the marker host.
+        self.assertEqual(probed, [(8888, "192.0.2.10")] * 3)
         # Wildcards dial their loopback; a specific host dials itself,
         # IPv6 bracketed.
         urls = []

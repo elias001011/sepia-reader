@@ -27,19 +27,20 @@ class ReaderSettingsSheet extends StatefulWidget {
 
 class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   late AppSettings _draft;
+  late AppSettings _base;
   late bool _darkPresets;
 
   @override
   void initState() {
     super.initState();
-    _draft = widget.controller.settings;
+    _base = widget.controller.settings;
+    _draft = _base;
     _darkPresets = _draft.readerBackground.computeLuminance() < .5;
   }
 
   /// Whether anything here differs from what is stored.
   bool get _isDirty =>
-      jsonEncode(_draft.toJson()) !=
-      jsonEncode(widget.controller.settings.toJson());
+      jsonEncode(_draft.toJson()) != jsonEncode(_base.toJson());
 
   /// Kept after a success so a second tap cannot pop twice; see the settings
   /// sheet for why only a failure re-enables the button.
@@ -49,7 +50,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     if (_applying) return;
     setState(() => _applying = true);
     try {
-      await widget.controller.updateSettings(_draft);
+      await widget.controller.updateSettingsDraft(_draft, base: _base);
     } catch (_) {
       if (mounted) setState(() => _applying = false);
       rethrow;

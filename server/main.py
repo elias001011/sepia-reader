@@ -43,6 +43,18 @@ PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
 VERSION = "2.11.0"
+# Auxiliary bundle interface versions (server_tts.py / tts_manager.py
+# declare API_VERSION; the updater swaps only this script + web/, so
+# an old bundle can sit next to a new main.py). AUXILIARY_API is the
+# newest interface this script knows how to call; the minimum is the
+# oldest it still calls compatibly. A bundle with no marker predates
+# the manifest and counts as interface 0, which this script still
+# speaks — so updating main.py alone never breaks a working TTS
+# bundle. When a call signature here changes, raise the minimum:
+# unmarked/incompatible bundles then degrade to "TTS unavailable"
+# (and show in /healthz) instead of exploding inside a route.
+AUXILIARY_API = {"server_tts": 1, "tts_manager": 1}
+AUXILIARY_API_MINIMUM = {"server_tts": 0, "tts_manager": 0}
 # Old clients omitted the timezone. Operators can explicitly select the
 # legacy client timezone; the host's local zone is the compatibility default.
 LEGACY_TIMEZONE = os.environ.get("SEPIA_LEGACY_TIMEZONE", "")
@@ -166,6 +178,9 @@ def health_payload():
         # explain why instead of letting the request fail.
         "self_update_enabled": bool(TOKEN),
         "update_pending": os.path.exists(_update_marker_path(_script_path())),
+        # Which optional auxiliaries sit next to this script and
+        # whether this script can still call them (see AUXILIARY_API).
+        "auxiliaries": _auxiliary_status(),
     }
 
 
@@ -384,20 +399,56 @@ def configure_cli(enabled):
     _write_json_atomic("server-config.json", config)
 
 
+def _auxiliary_compatible(name, module):
+    api = getattr(module, "API_VERSION", None)
+    if not isinstance(api, int) or isinstance(api, bool):
+        api = 0  # Unmarked bundle: the legacy interface.
+    return AUXILIARY_API_MINIMUM[name] <= api <= AUXILIARY_API[name]
+
+
+def _auxiliary_status():
+    """Presence/interface of each optional auxiliary, for /healthz.
+
+    Importing is cached by the interpreter after the first call, and
+    a bundle that fails to import at all (syntax error, missing
+    dependency of its own) reads as absent instead of taking
+    /healthz down with it.
+    """
+    status = {}
+    for name in AUXILIARY_API:
+        try:
+            module = __import__(name)
+        except Exception:
+            status[name] = {"present": False, "api": None,
+                            "compatible": False}
+            continue
+        api = getattr(module, "API_VERSION", None)
+        if not isinstance(api, int) or isinstance(api, bool):
+            api = None
+        status[name] = {
+            "present": True,
+            "api": api,
+            "compatible": _auxiliary_compatible(name, module),
+        }
+    return status
+
+
 def tts_backend():
     try:
         import server_tts
-        return server_tts
-    except ImportError:
+    except Exception:
         return None
+    return server_tts if _auxiliary_compatible("server_tts", server_tts) else None
 
 
 def tts_manager():
     try:
-        from tts_manager import manager
-        return manager(DATA_DIR)
-    except ImportError:
+        import tts_manager as module
+    except Exception:
         return None
+    if not _auxiliary_compatible("tts_manager", module):
+        return None
+    return module.manager(DATA_DIR)
 
 
 def tts_source():
@@ -411,7 +462,11 @@ def tts_source():
 def tts_capabilities():
     backend = tts_backend()
     if backend is None:
-        return {"enabled": False, "available": False, "reason": "missing-runtime", "voices": []}
+        aux = _auxiliary_status()["server_tts"]
+        reason = ("incompatible-runtime"
+                  if aux["present"] and not aux["compatible"]
+                  else "missing-runtime")
+        return {"enabled": False, "available": False, "reason": reason, "voices": []}
     model, directory = tts_source()
     if model is None:  # Also supports the optional backend from older bundles.
         return backend.capabilities(directory, server_config()["ttsEnabled"])
@@ -752,11 +807,13 @@ class _UpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _fetch_bytes(url, max_bytes, timeout=60, deadline=_DOWNLOAD_DEADLINE,
-                 opener=None, now=time.monotonic):
+                 opener=None, now=time.monotonic, digest=None):
     """Download from GitHub only, with size and total-time caps.
 
     The socket timeout alone does not bound a slow-drip response, so the
-    whole download also has a deadline.
+    whole download also has a deadline. When ``digest`` (a hashlib
+    object) is given it is updated chunk by chunk as bytes arrive, so
+    verifying a large asset needs no second pass over it in memory.
     """
     initial = urllib.parse.urlsplit(url)
     if initial.scheme != "https" or initial.hostname not in _UPDATE_HOSTS:
@@ -790,6 +847,8 @@ def _fetch_bytes(url, max_bytes, timeout=60, deadline=_DOWNLOAD_DEADLINE,
                     raise CliError(
                         "downloaded file is larger than expected", 502
                     )
+                if digest is not None:
+                    digest.update(chunk)
                 chunks.append(chunk)
             data = b"".join(chunks)
     except CliError:
@@ -839,8 +898,16 @@ def _verified_asset(version, name, sums, fetch, max_bytes):
     expected = sums.get(name)
     if expected is None:
         raise CliError(f"release has no checksum for {name}", 502)
-    data = fetch(_release_asset_url(version, name), max_bytes)
-    digest = hashlib.sha256(data).hexdigest()
+    if fetch is _fetch_bytes:
+        # Hash while downloading instead of re-reading the whole
+        # asset (up to _MAX_WEB_BYTES) from memory afterwards.
+        hasher = hashlib.sha256()
+        data = fetch(_release_asset_url(version, name), max_bytes,
+                     digest=hasher)
+        digest = hasher.hexdigest()
+    else:
+        data = fetch(_release_asset_url(version, name), max_bytes)
+        digest = hashlib.sha256(data).hexdigest()
     if not hmac.compare_digest(digest, expected):
         raise CliError(f"checksum mismatch for {name}; nothing was changed", 502)
     return data
@@ -1575,13 +1642,26 @@ def perform_server_update(
         if not defer_restart:
             restart(script)
         restarting = True
-        return {
+        result = {
             "ok": True,
             "from": current,
             "to": target,
             "restarting": True,
             "web_updated": serves_web,
+            "auxiliaries": _auxiliary_status(),
         }
+        incompatible = [name for name, aux in result["auxiliaries"].items()
+                        if aux["present"] and not aux["compatible"]]
+        if incompatible:
+            # The update itself is fine (sync never depends on the
+            # auxiliaries), but say so instead of letting TTS vanish
+            # silently after the restart.
+            result["warning"] = (
+                "auxiliary bundle incompatible with this server: "
+                + ", ".join(sorted(incompatible))
+                + "; update the TTS bundle manually"
+            )
+        return result
     finally:
         if restarting:
             # Success: keep the flock fd open until the re-exec. It is
@@ -1932,6 +2012,11 @@ def run_update_watchdog(
         return health if isinstance(health, dict) else None
 
     deadline = now() + timeout
+    # Three consecutive healthy answers, not one: a single healthz
+    # can come from a new build that is about to crash again, and
+    # confirming on it would remove the marker (and the rollback)
+    # for an update that is not actually serving.
+    consecutive = 0
     while now() < deadline:
         if not unchanged():
             return "superseded"
@@ -1939,8 +2024,12 @@ def run_update_watchdog(
         if health and health.get("ok") and health.get("version") == marker["to"]:
             if not unchanged():
                 return "superseded"
-            _remove_quietly(marker_path)
-            return "confirmed"
+            consecutive += 1
+            if consecutive >= 3:
+                _remove_quietly(marker_path)
+                return "confirmed"
+        else:
+            consecutive = 0
         sleep(poll)
 
     if not unchanged():
@@ -2009,10 +2098,15 @@ def run_update_watchdog(
         # A supervisor (systemd Restart=on-failure) may already have
         # brought the restored old version up; only spawn our own copy
         # if the port stays dead, so two servers never fight over it.
+        consecutive = 0
         for _ in range(20):
             health = safe_health()
             if health and health.get("ok") and health.get("version") == marker["from"]:
-                return True
+                consecutive += 1
+                if consecutive >= 2:
+                    return True
+            else:
+                consecutive = 0
             sleep(0.5)
         return False
 

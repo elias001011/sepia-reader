@@ -165,7 +165,7 @@ String aiChatPrompt({
       ..writeln()
       ..writeln(
         '--- Summary of another document the user attached: '
-        '"${attachment.title}" ---',
+        '"${capAiChatText(attachment.title, 200)}" ---',
       )
       ..writeln(attachment.summaryText);
   }
@@ -185,7 +185,7 @@ String aiChatPrompt({
         case AiChatRole.context:
           buffer.writeln(
             '(The user attached summaries of: '
-            '${message.contextTitles.join(', ')}.)',
+            '${_contextTitlesText(message.contextTitles)}.)',
           );
       }
     }
@@ -205,6 +205,34 @@ String aiChatPrompt({
   return buffer.toString();
 }
 
+/// Attached titles as they appear in the prompt: each one capped like
+/// the main and attachment titles, so a giant imported name cannot eat
+/// the history budget (or escape it) through a context note.
+String _contextTitlesText(List<String> titles) =>
+    titles.map((title) => capAiChatText(title, 200)).join(', ');
+
+/// [titles] cut so their joined prompt form fits [maxChars]: whole
+/// titles first, the last one truncated, the rest dropped. Only the
+/// prompt copy is cut; the saved chat keeps the full titles.
+List<String> _capContextTitles(List<String> titles, int maxChars) {
+  if (maxChars <= 0) return const [];
+  final kept = <String>[];
+  var used = 0;
+  for (final title in titles) {
+    final capped = capAiChatText(title, 200);
+    final separator = kept.isEmpty ? 0 : 2;
+    if (used + separator + capped.length <= maxChars) {
+      kept.add(capped);
+      used += separator + capped.length;
+      continue;
+    }
+    final room = maxChars - used - separator;
+    if (room > 0) kept.add(capAiChatText(capped, room));
+    break;
+  }
+  return kept;
+}
+
 /// Keeps the most recent history that fits [maxChars], oldest first.
 /// A long chat must not push the document itself out of the prompt —
 /// not even through a single message with a giant referenced passage:
@@ -217,9 +245,9 @@ List<AiChatMessage> capAiChatHistory(
 }) {
   if (maxChars <= 0) return const [];
   int sizeOf(AiChatMessage message) =>
-      message.text.length +
+      (message.role == AiChatRole.context ? 0 : message.text.length) +
       (message.excerpt?.length ?? 0) +
-      message.contextTitles.join(', ').length +
+      _contextTitlesText(message.contextTitles).length +
       32;
   var used = 0;
   final kept = <AiChatMessage>[];
@@ -228,12 +256,19 @@ List<AiChatMessage> capAiChatHistory(
     if (used + size > maxChars) {
       if (kept.isEmpty) {
         // Keep the newest message, cut to fit: excerpt first (it is a
-        // pointer into the document), then the text itself.
-        final room = maxChars - 32;
+        // pointer into the document), then the attached titles and
+        // the text share what is left — the titles used to ride
+        // along whole and blow the cap this function promises.
+        final room = (maxChars - 32).clamp(0, maxChars);
         final excerpt = message.excerpt == null
             ? null
             : capAiChatText(message.excerpt!, (room ~/ 3).clamp(0, room));
-        final textRoom = room - (excerpt?.length ?? 0);
+        final afterExcerpt = room - (excerpt?.length ?? 0);
+        final titles = _capContextTitles(
+          message.contextTitles,
+          message.contextTitles.isEmpty ? 0 : afterExcerpt ~/ 2,
+        );
+        final textRoom = afterExcerpt - _contextTitlesText(titles).length;
         kept.add(
           AiChatMessage(
             id: message.id,
@@ -243,7 +278,7 @@ List<AiChatMessage> capAiChatHistory(
             needsContext: message.needsContext,
             provider: message.provider,
             model: message.model,
-            contextTitles: message.contextTitles,
+            contextTitles: titles,
             createdAt: message.createdAt,
           ),
         );
@@ -251,7 +286,27 @@ List<AiChatMessage> capAiChatHistory(
       break;
     }
     used += size;
-    kept.add(message);
+    // A kept note carries its titles capped, like the prompt renders
+    // them: the raw titles escaping in the returned history is what
+    // let them blow the budget downstream.
+    kept.add(
+      message.contextTitles.any((title) => title.length > 200)
+          ? AiChatMessage(
+              id: message.id,
+              role: message.role,
+              text: message.text,
+              excerpt: message.excerpt,
+              needsContext: message.needsContext,
+              provider: message.provider,
+              model: message.model,
+              contextTitles: [
+                for (final title in message.contextTitles)
+                  capAiChatText(title, 200),
+              ],
+              createdAt: message.createdAt,
+            )
+          : message,
+    );
   }
   return kept.reversed.toList(growable: false);
 }
@@ -329,14 +384,16 @@ Future<String> answerDocumentQuestion({
   ).length;
 
   int attachmentChars(AiChatContextAttachment attachment) =>
-      attachment.summaryText.length + attachment.title.length + 80;
+      attachment.summaryText.length +
+      capAiChatText(attachment.title, 200).length +
+      80;
   int historyChars(List<AiChatMessage> messages) => messages.fold(
     0,
     (total, message) =>
         total +
-        message.text.length +
+        (message.role == AiChatRole.context ? 0 : message.text.length) +
         (message.excerpt?.length ?? 0) +
-        message.contextTitles.join(', ').length +
+        _contextTitlesText(message.contextTitles).length +
         48,
   );
 

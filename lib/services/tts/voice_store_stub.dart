@@ -3,9 +3,10 @@ import 'package:http/http.dart' as http;
 import 'voice_catalog.dart';
 import 'voice_store_types.dart';
 
-/// Web stand-in: neural voices need native inference and a filesystem, so on
-/// the web this reports "unsupported" and the reader stays on the platform
-/// voice.
+/// Stand-in for the web build and for Lite (which drops the neural stack
+/// on every platform): neural voices need native inference and a
+/// filesystem, so this reports "unsupported" and the reader stays on the
+/// platform voice.
 class VoiceStore implements VoiceStorage {
   VoiceStore({http.Client? client});
 

@@ -6,15 +6,13 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../l10n/l10n.dart';
 import '../models/document_ai_chat.dart';
 import '../models/library_document.dart';
-import '../services/ai/ai_config.dart';
 import '../services/ai/document_chat.dart';
 import '../services/ai/gemini_summary_client.dart';
-import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_summary_engine.dart';
 import '../services/ai/summary_generation_manager.dart';
 import '../state/app_controller.dart';
 import '../widgets/sheet_scaffold.dart';
-import 'ai_settings_sheet.dart';
+import 'ai_sheet_support.dart';
 
 /// The saved mini-chat about one document.
 ///
@@ -46,9 +44,8 @@ class DocumentAiChatSheet extends StatefulWidget {
   State<DocumentAiChatSheet> createState() => _DocumentAiChatSheetState();
 }
 
-class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
-  AiSummaryConfig? _config;
-  bool _localInstalled = false;
+class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
+    with AiSheetSupport {
   String? _excerpt;
   bool _sending = false;
   final _questionController = TextEditingController();
@@ -61,15 +58,11 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   int _seenMessageCount = -1;
   bool _scrollScheduled = false;
 
-  LocalSummaryEngine get _localEngine =>
-      widget.localEngine ?? createLocalSummaryEngine();
+  @override
+  AppController get aiController => widget.controller;
 
-  bool get _aiReady {
-    final config = _config;
-    if (config == null) return false;
-    return config.geminiReady ||
-        (config.mode == AiSummaryMode.local && _localInstalled);
-  }
+  @override
+  LocalSummaryEngine? get aiLocalEngine => widget.localEngine;
 
   String get _localeTag =>
       WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
@@ -79,7 +72,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
     super.initState();
     _excerpt = widget.initialExcerpt;
     _scrollController.addListener(_onScroll);
-    unawaited(_loadConfig());
+    unawaited(loadAiConfig());
   }
 
   @override
@@ -112,49 +105,15 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
     });
   }
 
-  Future<void> _loadConfig() async {
-    AiSummaryConfig config;
-    try {
-      config = await widget.controller.aiSummaryConfig.load();
-    } catch (_) {
-      if (mounted) setState(() => _config = const AiSummaryConfig());
-      return;
-    }
-    var installed = false;
-    if (config.mode == AiSummaryMode.local) {
-      installed = await _localEngine.isInstalled(
-        localSummaryModelById(config.localModelId),
-      );
-    }
-    if (mounted) {
-      setState(() {
-        _config = config;
-        _localInstalled = installed;
-      });
-    }
-  }
-
-  Future<void> _configure() async {
-    await showAppSheet<void>(
-      context: context,
-      enableDrag: false,
-      builder: (_) => AiSettingsSheet(
-        store: widget.controller.aiSummaryConfig,
-        downloads: widget.controller.localModelDownloads,
-      ),
-    );
-    await _loadConfig();
-  }
-
   Future<void> _send(LibraryDocument document) async {
-    final config = _config;
+    final config = aiConfig;
     final question = _questionController.text.trim();
     // Never eat the typed question: while an answer is generating (or
     // a send is already in flight) the text stays in the field, and
     // it is only cleared once the question was actually accepted.
     if (config == null ||
         question.isEmpty ||
-        !_aiReady ||
+        !aiReady ||
         _sending ||
         widget.controller.aiChatGeneration.isRunning(document.id)) {
       return;
@@ -186,11 +145,11 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   }
 
   Future<void> _retry(LibraryDocument document) async {
-    final config = _config;
+    final config = aiConfig;
     final last = widget.controller
         .aiChatForDocument(document.id)
         ?.lastUserMessage;
-    if (config == null || last == null || !_aiReady) return;
+    if (config == null || last == null || !aiReady) return;
     _stickToBottom = true;
     await widget.controller.startAiChatQuestion(
       document: document,
@@ -205,8 +164,8 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
   }
 
   Future<void> _attachContext(LibraryDocument document) async {
-    final config = _config;
-    if (config == null || !_aiReady) return;
+    final config = aiConfig;
+    if (config == null || !aiReady) return;
     final chosen = await showAppSheet<List<LibraryDocument>>(
       context: context,
       builder: (_) => _AiChatContextPicker(
@@ -294,17 +253,6 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
     await widget.controller.deleteDocumentAiChat(widget.documentId);
   }
 
-  String _failureText(SummaryFailure failure) => switch (failure) {
-    SummaryFailure.notConfigured => context.l10n.summaryErrorNotConfigured,
-    SummaryFailure.emptyDocument => context.l10n.aiChatErrorEmptyDocument,
-    SummaryFailure.authentication => context.l10n.summaryErrorAuthentication,
-    SummaryFailure.quota => context.l10n.summaryErrorQuota,
-    SummaryFailure.network => context.l10n.summaryErrorNetwork,
-    SummaryFailure.provider => context.l10n.summaryErrorProvider,
-    SummaryFailure.emptyResult => context.l10n.aiChatErrorGeneric,
-    SummaryFailure.cancelled => '',
-  };
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -327,7 +275,11 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
             ? l10n.aiChatDocumentChanged
             : job.failure == null
             ? null
-            : _failureText(job.failure!);
+            : aiFailureText(
+                job.failure!,
+                emptyDocument: context.l10n.aiChatErrorEmptyDocument,
+                emptyResult: context.l10n.aiChatErrorGeneric,
+              );
         final droppedTitles = widget.controller.aiChatDroppedContextTitles(
           widget.documentId,
         );
@@ -442,7 +394,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
-                    if (awaitingAnswer && _aiReady)
+                    if (awaitingAnswer && aiReady)
                       TextButton.icon(
                         onPressed: () => _retry(document),
                         icon: const Icon(Icons.refresh_rounded),
@@ -458,7 +410,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(l10n.aiChatCancelled),
-                    if (_aiReady)
+                    if (aiReady)
                       TextButton.icon(
                         onPressed: () => _retry(document),
                         icon: const Icon(Icons.refresh_rounded),
@@ -479,7 +431,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(attachNotice),
               ),
-            if (_config != null && !_aiReady)
+            if (aiConfig != null && !aiReady)
               (_) => Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: Column(
@@ -488,7 +440,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                     Text(l10n.aiChatAiOff),
                     const SizedBox(height: 12),
                     FilledButton.icon(
-                      onPressed: _configure,
+                      onPressed: configureAi,
                       icon: const Icon(Icons.auto_awesome_rounded),
                       label: Text(l10n.summaryConfigureAi),
                     ),
@@ -570,12 +522,12 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
             IconButton(
               tooltip: l10n.aiChatAttachExcerpt,
               icon: const Icon(Icons.format_quote_rounded),
-              onPressed: _aiReady ? _editExcerpt : null,
+              onPressed: aiReady ? _editExcerpt : null,
             ),
             Expanded(
               child: TextField(
                 controller: _questionController,
-                enabled: _aiReady && !generating && !_sending,
+                enabled: aiReady && !generating && !_sending,
                 minLines: 1,
                 maxLines: 4,
                 textInputAction: TextInputAction.send,
@@ -591,7 +543,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
             ),
             const SizedBox(width: 8),
             FilledButton.icon(
-              onPressed: _aiReady && !generating && !_sending
+              onPressed: aiReady && !generating && !_sending
                   ? () => _send(document)
                   : null,
               icon: const Icon(Icons.send_rounded, size: 18),
@@ -679,7 +631,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet> {
                 // Attaching while an answer generates would be refused
                 // by the controller; say so by disabling, not by
                 // silently doing nothing after the picker.
-                onPressed: _aiReady && !generating
+                onPressed: aiReady && !generating
                     ? () => _attachContext(document)
                     : null,
                 icon: const Icon(Icons.attach_file_rounded, size: 18),

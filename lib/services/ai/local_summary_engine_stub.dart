@@ -3,6 +3,9 @@ import 'gemini_summary_client.dart';
 import 'local_model_catalog.dart';
 import 'local_summary_types.dart';
 
+/// Stand-in for the web build and for Lite (which ships no on-device
+/// runtime on any platform): reports unsupported, so only Gemini is
+/// offered there.
 class _UnsupportedLocalSummaryEngine implements LocalSummaryEngine {
   const _UnsupportedLocalSummaryEngine();
 

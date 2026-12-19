@@ -52,8 +52,25 @@ class SyncConfig {
   );
 }
 
+/// Why a "test connection" failed, as a code the interface localizes.
+/// [SyncTestResult.errorDetail] carries the language-neutral remainder
+/// (an HTTP status, a raw exception) for the cases that have one.
+enum SyncTestError {
+  missingAddress,
+  invalidUrl,
+  unexpectedResponse,
+  timeout,
+  httpStatus,
+  unknown,
+}
+
 /// Outcome of an explicit "test connection" from the settings screen.
-typedef SyncTestResult = ({bool ok, int? documentCount, String? error});
+typedef SyncTestResult = ({
+  bool ok,
+  int? documentCount,
+  SyncTestError? error,
+  String? errorDetail,
+});
 
 class StorageService {
   StorageService({http.Client? client}) : _client = client ?? http.Client();
@@ -90,6 +107,14 @@ class StorageService {
   SyncConfig? _cachedSyncConfig;
   Future<void> _pendingPushes = Future.value();
   final _activePushes = <Future<http.Response>>{};
+
+  /// Pushes waiting out their coalescing window, by path. A burst of
+  /// summary saves (a batch generating one after another) used to PUT
+  /// the whole collection per save; now the first save opens a short
+  /// window and later saves just replace the queued snapshot, which
+  /// is always a superset of the earlier ones.
+  final Map<String, _CoalescedPush> _coalescedPushes = {};
+  static const _coalesceWindow = Duration(seconds: 2);
 
   /// One write queue per collection key. Reconciliation and saves of
   /// the same collection keep their issue order, so a sync that
@@ -397,8 +422,64 @@ class StorageService {
     return (ok: false, body: null);
   }
 
+  /// Queues [body] for [path] behind the coalescing window, replacing
+  /// any snapshot still waiting there. The window is fixed from the
+  /// first save, not sliding, so a long burst still pushes regularly
+  /// instead of only at the end.
+  Future<bool> _pushJsonCoalesced(String path, Object body) {
+    // Sync known to be off: scheduling a timer just to discover that
+    // at flush time would also leave it pending in widget tests.
+    if (_cachedSyncConfig?.enabled == false) return Future.value(false);
+    final existing = _coalescedPushes[path];
+    if (existing != null) {
+      existing
+        ..body = body
+        ..generation = _connectionGeneration;
+      return existing.done.future;
+    }
+    final pending = _CoalescedPush(body, _connectionGeneration);
+    _coalescedPushes[path] = pending;
+    pending.timer = Timer(_coalesceWindow, () => _flushCoalescedPush(path));
+    return pending.done.future;
+  }
+
+  void _flushCoalescedPush(String path) {
+    final pending = _coalescedPushes.remove(path);
+    if (pending == null) return;
+    pending.timer?.cancel();
+    // The connection changed while this waited (sync turned off, a
+    // different server): the snapshot was meant for the old one, and
+    // pushing it now could resurrect data the user just erased from
+    // the server. The next reconcile converges the new connection.
+    if (pending.generation != _connectionGeneration) {
+      pending.done.complete(false);
+      return;
+    }
+    unawaited(
+      _pushJson(path, pending.body).then(
+        pending.done.complete,
+        onError: (_) => pending.done.complete(false),
+      ),
+    );
+  }
+
+  void _dropCoalescedPushes() {
+    for (final pending in _coalescedPushes.values) {
+      pending.timer?.cancel();
+      pending.done.complete(false);
+    }
+    _coalescedPushes.clear();
+  }
+
   @visibleForTesting
-  Future<void> waitForPendingSync() => _pendingPushes;
+  Future<void> waitForPendingSync() async {
+    // A coalesced snapshot is still pending sync; flush it now so
+    // callers waiting for quiescence actually reach it.
+    for (final path in _coalescedPushes.keys.toList()) {
+      _flushCoalescedPush(path);
+    }
+    await _pendingPushes;
+  }
 
   /// Explicitly probes a server address, regardless of whether syncing is
   /// currently enabled, so the settings screen can tell the user what is
@@ -418,8 +499,9 @@ class StorageService {
         ok: false,
         documentCount: null,
         error: serverUrl.trim().isEmpty
-            ? 'Informe o endereço do servidor'
-            : 'URL inválida',
+            ? SyncTestError.missingAddress
+            : SyncTestError.invalidUrl,
+        errorDetail: null,
       );
     }
     try {
@@ -445,13 +527,24 @@ class StorageService {
               return (
                 ok: false,
                 documentCount: null,
-                error: 'HTTP ${authorized.statusCode}',
+                error: SyncTestError.httpStatus,
+                errorDetail: 'HTTP ${authorized.statusCode}',
               );
             }
           }
-          return (ok: true, documentCount: null, error: null);
+          return (
+            ok: true,
+            documentCount: null,
+            error: null,
+            errorDetail: null,
+          );
         }
-        return (ok: false, documentCount: null, error: 'Resposta inesperada');
+        return (
+          ok: false,
+          documentCount: null,
+          error: SyncTestError.unexpectedResponse,
+          errorDetail: null,
+        );
       }
 
       // Compatibility with servers from before /healthz existed. This path
@@ -460,7 +553,8 @@ class StorageService {
         return (
           ok: false,
           documentCount: null,
-          error: 'HTTP ${health.statusCode}',
+          error: SyncTestError.httpStatus,
+          errorDetail: 'HTTP ${health.statusCode}',
         );
       }
 
@@ -475,12 +569,18 @@ class StorageService {
         return (
           ok: false,
           documentCount: null,
-          error: 'HTTP ${response.statusCode}',
+          error: SyncTestError.httpStatus,
+          errorDetail: 'HTTP ${response.statusCode}',
         );
       }
       final decoded = await decodeStoredJson(utf8.decode(response.bodyBytes));
       if (decoded is! List) {
-        return (ok: false, documentCount: null, error: 'Resposta inesperada');
+        return (
+          ok: false,
+          documentCount: null,
+          error: SyncTestError.unexpectedResponse,
+          errorDetail: null,
+        );
       }
       // Live records only. The payload also carries tombstones — the marker
       // a deletion travels to other devices as — and counting those told the
@@ -489,15 +589,21 @@ class StorageService {
           .whereType<Map>()
           .where((record) => record['deletedAt'] == null)
           .length;
-      return (ok: true, documentCount: live, error: null);
+      return (ok: true, documentCount: live, error: null, errorDetail: null);
     } on TimeoutException {
       return (
         ok: false,
         documentCount: null,
-        error: 'Tempo esgotado ao contatar o servidor',
+        error: SyncTestError.timeout,
+        errorDetail: null,
       );
     } catch (error) {
-      return (ok: false, documentCount: null, error: '$error');
+      return (
+        ok: false,
+        documentCount: null,
+        error: SyncTestError.unknown,
+        errorDetail: '$error',
+      );
     }
   }
 
@@ -635,6 +741,24 @@ class StorageService {
     }
   }
 
+  /// Decodes one collection, skipping malformed records individually
+  /// instead of losing the whole list to one bad entry.
+  List<T> _decodeRecords<T>(
+    List<dynamic> raw,
+    T Function(Map<String, dynamic>) fromJson,
+    String label,
+  ) => raw
+      .map((item) {
+        try {
+          return fromJson(Map<String, dynamic>.from(item as Map));
+        } catch (error) {
+          debugPrint('sepia: skipped malformed $label: $error');
+          return null;
+        }
+      })
+      .whereType<T>()
+      .toList();
+
   Future<List<LibraryDocument>> loadDocuments({
     void Function(bool)? onSynced,
   }) => _loadMerged(
@@ -645,19 +769,8 @@ class StorageService {
     onSynced: onSynced,
   );
 
-  List<LibraryDocument> _decodeDocuments(List<dynamic> raw) => raw
-      .map((item) {
-        try {
-          return LibraryDocument.fromJson(
-            Map<String, dynamic>.from(item as Map),
-          );
-        } catch (error) {
-          debugPrint('sepia: skipped malformed document: $error');
-          return null;
-        }
-      })
-      .whereType<LibraryDocument>()
-      .toList();
+  List<LibraryDocument> _decodeDocuments(List<dynamic> raw) =>
+      _decodeRecords(raw, LibraryDocument.fromJson, 'document');
 
   /// Forces the device's own sync preferences onto a settings object, so a
   /// payload coming from the server can never change them.
@@ -760,17 +873,8 @@ class StorageService {
         onSynced: onSynced,
       );
 
-  List<LibraryFolder> _decodeFolders(List<dynamic> raw) => raw
-      .map((item) {
-        try {
-          return LibraryFolder.fromJson(Map<String, dynamic>.from(item as Map));
-        } catch (error) {
-          debugPrint('sepia: skipped malformed folder: $error');
-          return null;
-        }
-      })
-      .whereType<LibraryFolder>()
-      .toList();
+  List<LibraryFolder> _decodeFolders(List<dynamic> raw) =>
+      _decodeRecords(raw, LibraryFolder.fromJson, 'folder');
 
   Future<List<ReadingBookmark>> loadBookmarks({
     void Function(bool)? onSynced,
@@ -785,30 +889,53 @@ class StorageService {
   // Bookmarks written before the chunk-index redesign carry a
   // `scrollFraction` instead of `chunkIndex` and fail to parse; skip those
   // individually instead of losing the whole list to one old record.
-  List<ReadingBookmark> _decodeBookmarks(List<dynamic> raw) => raw
-      .map((item) {
-        try {
-          return ReadingBookmark.fromJson(
-            Map<String, dynamic>.from(item as Map),
-          );
-        } catch (error) {
-          debugPrint('sepia: dropping unreadable bookmark: $error');
-          return null;
-        }
-      })
-      .whereType<ReadingBookmark>()
-      .toList();
+  List<ReadingBookmark> _decodeBookmarks(List<dynamic> raw) =>
+      _decodeRecords(raw, ReadingBookmark.fromJson, 'bookmark');
 
-  Future<void> saveBookmarks(List<ReadingBookmark> bookmarks) async {
-    final json = bookmarks.map((bookmark) => bookmark.toJson()).toList();
-    await _enqueueWrite(_bookmarksKey, () async {
+  /// Writes one collection locally (through its write queue, so saves
+  /// keep their issue order) and pushes it to the server.
+  ///
+  /// The push is the whole snapshot by default. With [changed], only
+  /// those records go up when the server merges per record (a legacy
+  /// replace-only server still gets the whole snapshot — sending it a
+  /// delta would erase everything else). With [coalescePush], bursts
+  /// collapse into one push of the newest snapshot.
+  Future<void> _saveCollection<T>({
+    required String key,
+    required String path,
+    required List<T> items,
+    required Map<String, dynamic> Function(T) encode,
+    List<T>? changed,
+    bool coalescePush = false,
+  }) async {
+    // Encode before the first await: the controller owns a mutable
+    // list, and a later edit must not leak into this older snapshot.
+    final json = items.map(encode).toList(growable: false);
+    final changedJson = changed?.map(encode).toList(growable: false);
+    await _enqueueWrite(key, () async {
       await (await SharedPreferences.getInstance()).setString(
-        _bookmarksKey,
+        key,
         jsonEncode(json),
       );
     });
-    unawaited(_pushJson('/api/bookmarks', json));
+    if (changedJson != null) {
+      if (changedJson.isNotEmpty) {
+        unawaited(_pushDelta(path, () => json, changedJson));
+      }
+    } else if (coalescePush) {
+      unawaited(_pushJsonCoalesced(path, json));
+    } else {
+      unawaited(_pushJson(path, json));
+    }
   }
+
+  Future<void> saveBookmarks(List<ReadingBookmark> bookmarks) =>
+      _saveCollection(
+        key: _bookmarksKey,
+        path: '/api/bookmarks',
+        items: bookmarks,
+        encode: (bookmark) => bookmark.toJson(),
+      );
 
   Future<List<DocumentSummary>> loadSummaries({
     void Function(bool)? onSynced,
@@ -854,41 +981,19 @@ class StorageService {
     }
   }
 
-  List<DocumentSummary> _decodeSummaries(List<dynamic> raw) => raw
-      .map((item) {
-        try {
-          return DocumentSummary.fromJson(
-            Map<String, dynamic>.from(item as Map),
-          );
-        } catch (error) {
-          debugPrint('sepia: dropping unreadable summary: $error');
-          return null;
-        }
-      })
-      .whereType<DocumentSummary>()
-      .toList();
+  List<DocumentSummary> _decodeSummaries(List<dynamic> raw) =>
+      _decodeRecords(raw, DocumentSummary.fromJson, 'summary');
 
-  Future<void> saveSummaries(List<DocumentSummary> summaries) async {
-    final json = summaries.map((summary) => summary.toJson()).toList();
-    await _enqueueWrite(_summariesKey, () async {
-      await (await SharedPreferences.getInstance()).setString(
-        _summariesKey,
-        jsonEncode(json),
+  /// Summaries coalesce: generating several in a row pushes the
+  /// collection once per window instead of once per summary.
+  Future<void> saveSummaries(List<DocumentSummary> summaries) =>
+      _saveCollection(
+        key: _summariesKey,
+        path: '/api/summaries',
+        items: summaries,
+        encode: (summary) => summary.toJson(),
+        coalescePush: true,
       );
-    });
-    unawaited(_pushJson('/api/summaries', json));
-  }
-
-  /// Full-content equality of two chat collections, order aside: a
-  /// union merge can change a chat without moving its revision.
-  bool _sameAiChats(List<DocumentAiChat> a, List<DocumentAiChat> b) {
-    String encodeAll(List<DocumentAiChat> chats) {
-      final sorted = [...chats]..sort((x, y) => x.id.compareTo(y.id));
-      return jsonEncode([for (final chat in sorted) chat.toJson()]);
-    }
-
-    return encodeAll(a) == encodeAll(b);
-  }
 
   Future<List<DocumentAiChat>> loadAiChats({
     void Function(bool)? onSynced,
@@ -901,7 +1006,7 @@ class StorageService {
       encode: (chat) => chat.toJson(),
       onSynced: (ok) => synced = ok,
       merge: mergeAiChatCollections,
-      same: (a, b) => _sameAiChats(a, b),
+      same: sameAiChatCollections,
     );
     if (!synced && await _serverLacks('/api/ai-chats')) {
       // Same rule as summaries: an older server has no chat copy to
@@ -913,42 +1018,55 @@ class StorageService {
     return chats;
   }
 
-  List<DocumentAiChat> _decodeAiChats(List<dynamic> raw) => raw
-      .map((item) {
-        try {
-          return DocumentAiChat.fromJson(
-            Map<String, dynamic>.from(item as Map),
-          );
-        } catch (error) {
-          debugPrint('sepia: dropping unreadable AI chat: $error');
-          return null;
-        }
-      })
-      .whereType<DocumentAiChat>()
-      .toList();
+  List<DocumentAiChat> _decodeAiChats(List<dynamic> raw) =>
+      _decodeRecords(raw, DocumentAiChat.fromJson, 'AI chat');
 
-  Future<void> saveAiChats(List<DocumentAiChat> chats) async {
-    final json = chats.map((chat) => chat.toJson()).toList();
-    await _enqueueWrite(_aiChatsKey, () async {
-      await (await SharedPreferences.getInstance()).setString(
-        _aiChatsKey,
-        jsonEncode(json),
-      );
-    });
-    unawaited(_pushJson('/api/ai-chats', json));
-  }
+  /// With [changed], only those chats go up (the server unions them
+  /// per record, messages included), so each chat message no longer
+  /// re-uploads every conversation. Without it, the whole collection
+  /// is pushed, as after a sync merge.
+  Future<void> saveAiChats(
+    List<DocumentAiChat> chats, {
+    List<DocumentAiChat>? changed,
+  }) => _saveCollection(
+    key: _aiChatsKey,
+    path: '/api/ai-chats',
+    items: chats,
+    encode: (chat) => chat.toJson(),
+    changed: changed,
+  );
 
-  Future<void> saveDocuments(List<LibraryDocument> documents) async {
+  /// With [changed], only those records go up when the server merges
+  /// per record (see [_pushDelta]); without it, the whole snapshot.
+  Future<void> saveDocuments(
+    List<LibraryDocument> documents, {
+    List<LibraryDocument>? changed,
+  }) async {
     // Snapshot before the first await: AppController owns a mutable list, and a
     // later edit must not leak into this older snapshot while prefs loads.
     final snapshot = List<LibraryDocument>.of(documents);
+    final changedJson = changed
+        ?.map((document) => document.toJson())
+        .toList(growable: false);
     await _writeDocumentSnapshot(snapshot);
-    unawaited(
-      _pushJson(
-        '/api/documents',
-        snapshot.map((document) => document.toJson()).toList(growable: false),
-      ),
-    );
+    if (changedJson != null && changedJson.isNotEmpty) {
+      unawaited(
+        _pushDelta(
+          '/api/documents',
+          () => snapshot
+              .map((document) => document.toJson())
+              .toList(growable: false),
+          changedJson,
+        ),
+      );
+    } else if (changedJson == null) {
+      unawaited(
+        _pushJson(
+          '/api/documents',
+          snapshot.map((document) => document.toJson()).toList(growable: false),
+        ),
+      );
+    }
   }
 
   /// Keeps the complete local snapshot. A server gets only the changed record
@@ -961,7 +1079,15 @@ class StorageService {
     final snapshot = List<LibraryDocument>.of(documents);
     final changedRemote = changed.toJson();
     await _writeDocumentSnapshot(snapshot);
-    unawaited(_pushDocumentDelta(snapshot, changedRemote));
+    unawaited(
+      _pushDelta(
+        '/api/documents',
+        () => snapshot
+            .map((document) => document.toJson())
+            .toList(growable: false),
+        [changedRemote],
+      ),
+    );
   }
 
   /// Persists the startup seed without starting a network request before the
@@ -991,9 +1117,15 @@ class StorageService {
     });
   }
 
-  Future<void> _pushDocumentDelta(
-    List<LibraryDocument> full,
-    Map<String, dynamic> changed,
+  /// Pushes only [changed] when the server merges per record; a
+  /// legacy replace-only server gets the whole snapshot from [full],
+  /// because a delta there would erase every omitted record. [full]
+  /// is a callback so the complete snapshot is only built for that
+  /// legacy path, not on every autosave/chat message.
+  Future<void> _pushDelta(
+    String path,
+    List<Map<String, dynamic>> Function() full,
+    List<Map<String, dynamic>> changed,
   ) => _enqueuePush(() async {
     final config = await loadSyncConfig();
     if (!config.enabled) return;
@@ -1005,13 +1137,7 @@ class StorageService {
       _mergeWriteCapability = probed;
       supportsMerge = probed ?? false;
     }
-    // Modern servers receive one small record. Only construct a complete
-    // remote snapshot for a legacy replace-only server; doing it eagerly on
-    // every autosave walked all documents even when it was never used.
-    final body = supportsMerge
-        ? [changed]
-        : full.map((document) => document.toJson()).toList(growable: false);
-    await _sendJson('/api/documents', body, config: config);
+    await _sendJson(path, supportsMerge ? changed : full(), config: config);
   });
 
   /// `true`/`false` when the server has answered for certain, `null` when the
@@ -1078,16 +1204,12 @@ class StorageService {
     unawaited(_pushJson('/api/settings', remoteJson));
   }
 
-  Future<void> saveFolders(List<LibraryFolder> folders) async {
-    final json = folders.map((folder) => folder.toJson()).toList();
-    await _enqueueWrite(_foldersKey, () async {
-      await (await SharedPreferences.getInstance()).setString(
-        _foldersKey,
-        jsonEncode(json),
-      );
-    });
-    unawaited(_pushJson('/api/folders', json));
-  }
+  Future<void> saveFolders(List<LibraryFolder> folders) => _saveCollection(
+    key: _foldersKey,
+    path: '/api/folders',
+    items: folders,
+    encode: (folder) => folder.toJson(),
+  );
 
   /// Reconciles every collection with the server on demand, behind the
   /// pull-to-refresh gesture.
@@ -1110,7 +1232,7 @@ class StorageService {
     // A pull must not race a save that was already queued by this device.
     // Otherwise the GET can observe the old server snapshot and report a
     // successful sync before the local edit has even arrived.
-    await _pendingPushes;
+    await waitForPendingSync();
     final generation = _connectionGeneration;
     var syncedCollections = 0;
     void countSuccess(bool ok) {
@@ -1151,44 +1273,60 @@ class StorageService {
   /// off and asks for the remote copy to go with it.
   ///
   /// Uses the previous connection after sync has been disabled locally.
-  Future<bool> clearServer(SyncConfig config) => _enqueuePush(() async {
-    // A timed-out request may still commit on the server.
-    if (_activePushes.isNotEmpty) return false;
-    Future<bool> put(String path, Object body) async {
-      final uri = _resolve(path, config);
-      if (uri == null) return false;
-      try {
-        final response = await serverRequest(
-          _client,
-          'PUT',
-          uri,
-          headers: {
-            'Content-Type': 'application/json',
-            ..._authHeaders(config),
-          },
-          body: await encodeStoredJson(body),
-        ).timeout(_networkTimeout);
-        // An old server without the summaries/ai-chats endpoints has
-        // no copy there to erase; its 404 is success, not failure.
-        return response.statusCode == 200 ||
-            ((path == '/api/summaries' || path == '/api/ai-chats') &&
-                response.statusCode == 404);
-      } catch (error) {
-        debugPrint('sepia: clearing $path failed: $error');
-        return false;
+  Future<bool> clearServer(SyncConfig config) {
+    // A coalesced snapshot flushing after the erase would resurrect
+    // exactly what is being cleared.
+    _dropCoalescedPushes();
+    return _enqueuePush(() async {
+      // A timed-out request may still commit on the server.
+      if (_activePushes.isNotEmpty) return false;
+      Future<bool> put(String path, Object body) async {
+        final uri = _resolve(path, config);
+        if (uri == null) return false;
+        try {
+          final response = await serverRequest(
+            _client,
+            'PUT',
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              ..._authHeaders(config),
+            },
+            body: await encodeStoredJson(body),
+          ).timeout(_networkTimeout);
+          // An old server without the summaries/ai-chats endpoints has
+          // no copy there to erase; its 404 is success, not failure.
+          return response.statusCode == 200 ||
+              ((path == '/api/summaries' || path == '/api/ai-chats') &&
+                  response.statusCode == 404);
+        } catch (error) {
+          debugPrint('sepia: clearing $path failed: $error');
+          return false;
+        }
       }
-    }
 
-    final results = await Future.wait([
-      put('/api/documents', const []),
-      put('/api/folders', const []),
-      put('/api/bookmarks', const []),
-      put('/api/summaries', const []),
-      put('/api/ai-chats', const []),
-      put('/api/settings', const <String, dynamic>{}),
-    ]);
-    return results.every((ok) => ok);
-  });
+      final results = await Future.wait([
+        put('/api/documents', const []),
+        put('/api/folders', const []),
+        put('/api/bookmarks', const []),
+        put('/api/summaries', const []),
+        put('/api/ai-chats', const []),
+        put('/api/settings', const <String, dynamic>{}),
+      ]);
+      return results.every((ok) => ok);
+    });
+  }
+}
+
+/// One snapshot waiting out its coalescing window; see
+/// [StorageService._pushJsonCoalesced].
+class _CoalescedPush {
+  _CoalescedPush(this.body, this.generation);
+
+  Object body;
+  int generation;
+  Timer? timer;
+  final Completer<bool> done = Completer<bool>();
 }
 
 /// Serializes operations for one collection key, in issue order.

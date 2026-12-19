@@ -318,3 +318,88 @@ List<DocumentAiChat> mergeAiChatCollections(
   }
   return byId.values.toList(growable: false);
 }
+
+/// Full-content equality of two chat collections, order aside: a union
+/// merge can change a chat without moving its revision, so revision
+/// comparison alone cannot tell whether the merged result differs.
+/// Compares the persisted form field by field (a tombstone's dropped
+/// messages/attachments and the saved caps included) instead of
+/// JSON-encoding every conversation on each sync.
+bool sameAiChatCollections(
+  Iterable<DocumentAiChat> a,
+  Iterable<DocumentAiChat> b,
+) {
+  List<DocumentAiChat> sorted(Iterable<DocumentAiChat> chats) =>
+      [...chats]..sort((x, y) {
+        final byId = x.id.compareTo(y.id);
+        if (byId != 0) return byId;
+        final byUpdated = x.updatedAt.compareTo(y.updatedAt);
+        return byUpdated != 0 ? byUpdated : x.createdAt.compareTo(y.createdAt);
+      });
+  final left = sorted(a);
+  final right = sorted(b);
+  if (left.length != right.length) return false;
+  for (var i = 0; i < left.length; i++) {
+    if (!_sameAiChat(left[i], right[i])) return false;
+  }
+  return true;
+}
+
+bool _sameAiChat(DocumentAiChat a, DocumentAiChat b) {
+  if (a.documentId != b.documentId ||
+      a.createdAt.toUtc() != b.createdAt.toUtc() ||
+      a.updatedAt.toUtc() != b.updatedAt.toUtc() ||
+      a.deletedAt?.toUtc() != b.deletedAt?.toUtc()) {
+    return false;
+  }
+  // A tombstone persists no conversation; whatever either copy still
+  // holds in memory is not part of the synced record.
+  if (a.isDeleted && b.isDeleted) return true;
+  if (a.messages.length != b.messages.length ||
+      a.contextAttachments.length != b.contextAttachments.length) {
+    return false;
+  }
+  for (var i = 0; i < a.messages.length; i++) {
+    final x = a.messages[i];
+    final y = b.messages[i];
+    if (x.id != y.id ||
+        x.role != y.role ||
+        _savedMessageText(x) != _savedMessageText(y) ||
+        _savedExcerpt(x) != _savedExcerpt(y) ||
+        x.needsContext != y.needsContext ||
+        x.provider != y.provider ||
+        x.model != y.model ||
+        x.createdAt.toUtc() != y.createdAt.toUtc() ||
+        !_sameStrings(x.contextTitles, y.contextTitles)) {
+      return false;
+    }
+  }
+  for (var i = 0; i < a.contextAttachments.length; i++) {
+    final x = a.contextAttachments[i];
+    final y = b.contextAttachments[i];
+    if (x.documentId != y.documentId ||
+        x.title != y.title ||
+        x.summaryText != y.summaryText ||
+        x.attachedAt.toUtc() != y.attachedAt.toUtc()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+String _savedMessageText(AiChatMessage message) =>
+    message.role == AiChatRole.user
+    ? capAiChatText(message.text, aiChatMaxQuestionChars)
+    : message.text;
+
+String? _savedExcerpt(AiChatMessage message) => message.excerpt == null
+    ? null
+    : capAiChatText(message.excerpt!, aiChatMaxExcerptChars);
+
+bool _sameStrings(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
