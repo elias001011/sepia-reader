@@ -13,7 +13,6 @@ class BundledReaderFonts {
     'Roboto',
     'Roboto Mono',
     'MaterialIcons',
-    'packages/cupertino_icons/CupertinoIcons',
   };
 
   static Future<Map<String, List<String>>>? _manifest;

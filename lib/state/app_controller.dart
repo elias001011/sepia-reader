@@ -291,6 +291,49 @@ class AppController extends ChangeNotifier {
     String content = '',
     String? folderId,
   }) async {
+    final document = _buildDocument(
+      title: title,
+      extension: extension,
+      content: content,
+      folderId: folderId,
+    );
+    _documents.add(document);
+    await _persistDocument(document);
+    notifyListeners();
+    return document;
+  }
+
+  /// Imports loose picked/dropped files as one batch: every document
+  /// lands in memory first, then the library is written, pushed and
+  /// announced once. Creating them one by one rewrote (and re-pushed)
+  /// the whole library per file, like folder import never did.
+  Future<int> importDocuments(
+    List<({String title, String extension, String content})> files, {
+    String? folderId,
+  }) async {
+    if (files.isEmpty) return 0;
+    final created = <LibraryDocument>[];
+    for (final file in files) {
+      final document = _buildDocument(
+        title: file.title,
+        extension: file.extension,
+        content: file.content,
+        folderId: folderId,
+      );
+      _documents.add(document);
+      created.add(document);
+    }
+    await _persistDocuments(changed: created);
+    notifyListeners();
+    return files.length;
+  }
+
+  LibraryDocument _buildDocument({
+    required String title,
+    required String extension,
+    required String content,
+    String? folderId,
+  }) {
     final now = _nextMutationTime();
     final ext = extension.replaceFirst('.', '').toLowerCase();
     final suffix = '.$ext';
@@ -298,7 +341,7 @@ class AppController extends ChangeNotifier {
     if (cleanTitle.toLowerCase().endsWith(suffix)) {
       cleanTitle = cleanTitle.substring(0, cleanTitle.length - suffix.length);
     }
-    final document = LibraryDocument(
+    return LibraryDocument(
       id: _uuid.v4(),
       title: cleanTitle.isEmpty
           ? (_usesEnglish ? 'Untitled' : 'Sem título')
@@ -309,10 +352,6 @@ class AppController extends ChangeNotifier {
       updatedAt: now,
       folderId: folderId,
     );
-    _documents.add(document);
-    await _persistDocument(document);
-    notifyListeners();
-    return document;
   }
 
   Future<void> updateDocument(
@@ -367,11 +406,13 @@ class AppController extends ChangeNotifier {
       hadBookmarks = true;
     }
     final hadSummary = _tombstoneSummaries({id}, now);
-    final hadChat = _tombstoneAiChats({id}, now);
+    final changedChats = _tombstoneAiChats({id}, now);
     await _persistDocuments();
     if (hadBookmarks) await _persistBookmarks();
     if (hadSummary) await _persistSummaries();
-    if (hadChat) await _persistAiChats();
+    if (changedChats.isNotEmpty) {
+      await _persistAiChats(changed: changedChats);
+    }
     notifyListeners();
   }
 
@@ -526,13 +567,13 @@ class AppController extends ChangeNotifier {
       }
     }
     _tombstoneSummaries(doomedDocuments, now);
-    _tombstoneAiChats(doomedDocuments, now);
+    final changedChats = _tombstoneAiChats(doomedDocuments, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
       _persistSummaries(),
-      _persistAiChats(),
+      _persistAiChats(changed: changedChats),
     ]);
     notifyListeners();
   }
@@ -616,13 +657,13 @@ class AppController extends ChangeNotifier {
       }
     }
     _tombstoneSummaries(documentIds, now);
-    _tombstoneAiChats(documentIds, now);
+    final changedChats = _tombstoneAiChats(documentIds, now);
     await Future.wait([
       _persistFolders(),
       _persistDocuments(),
       _persistBookmarks(),
       _persistSummaries(),
-      _persistAiChats(),
+      _persistAiChats(changed: changedChats),
     ]);
     notifyListeners();
   }
@@ -936,13 +977,18 @@ class AppController extends ChangeNotifier {
     return changed;
   }
 
-  bool _tombstoneAiChats(Set<String> documentIds, DateTime now) {
-    var changed = false;
+  /// Tombstones the chats of [documentIds], returning the records
+  /// that changed so the push can carry only those.
+  List<DocumentAiChat> _tombstoneAiChats(
+    Set<String> documentIds,
+    DateTime now,
+  ) {
+    final changed = <DocumentAiChat>[];
     for (var i = 0; i < _aiChats.length; i++) {
       final chat = _aiChats[i];
       if (!documentIds.contains(chat.documentId) || chat.isDeleted) continue;
       _aiChats[i] = chat.copyWith(updatedAt: now, deletedAt: now);
-      changed = true;
+      changed.add(_aiChats[i]);
     }
     return changed;
   }
@@ -974,7 +1020,9 @@ class AppController extends ChangeNotifier {
         deletedAt: now,
       );
     }
-    await _persistAiChats();
+    await _persistAiChats(
+      changed: [index == -1 ? _aiChats.last : _aiChats[index]],
+    );
     notifyListeners();
   }
 
@@ -1015,7 +1063,9 @@ class AppController extends ChangeNotifier {
         updatedAt: now,
       );
     }
-    await _persistAiChats();
+    await _persistAiChats(
+      changed: [index == -1 ? _aiChats.last : _aiChats[index]],
+    );
     notifyListeners();
     return true;
   }
@@ -1426,7 +1476,9 @@ class AppController extends ChangeNotifier {
           updatedAt: now,
         );
       }
-      await _persistAiChats();
+      await _persistAiChats(
+        changed: [index == -1 ? _aiChats.last : _aiChats[index]],
+      );
       notifyListeners();
       // Re-ask the last question with the new context, in the same job
       // so closing the window keeps the whole flow running.
@@ -1502,6 +1554,24 @@ class AppController extends ChangeNotifier {
   Future<void> saveReadingVoice(String id, ReadingVoice? voice) =>
       _storage.saveReadingVoice(id, voice);
 
+  /// Saves a settings-sheet [draft] taken from [base], applying only the
+  /// fields the user actually changed onto the current settings. A sync
+  /// landing while the sheet is open must not be reverted by saving the
+  /// stale snapshot whole.
+  Future<void> updateSettingsDraft(
+    AppSettings draft, {
+    required AppSettings base,
+  }) async {
+    final baseJson = base.toJson();
+    final draftJson = draft.toJson();
+    final merged = _settings.toJson();
+    for (final entry in draftJson.entries) {
+      if (entry.key == 'settingsUpdatedAt') continue;
+      if (baseJson[entry.key] != entry.value) merged[entry.key] = entry.value;
+    }
+    await updateSettings(AppSettings.fromJson(merged));
+  }
+
   Future<void> updateSettings(AppSettings settings) async {
     // Stamp the merge clock so this change outranks whatever the server still
     // holds: without it, the next load let a stale server copy overwrite the
@@ -1533,13 +1603,30 @@ class AppController extends ChangeNotifier {
   }) => _storage.testConnection(serverUrl, token: token);
 
   /// Stops new uploads before erasing the copy on the previous server.
-  Future<bool> turnOffSyncAndClearServer(AppSettings settings) async {
+  Future<bool> turnOffSyncAndClearServer(
+    AppSettings settings, {
+    AppSettings? base,
+  }) async {
     final previous = SyncConfig(
       enabled: _settings.syncEnabled,
       serverUrl: _settings.syncServerUrl,
       token: _settings.syncToken,
     );
-    await updateSettings(settings.copyWith(syncEnabled: false));
+    final off = settings.copyWith(syncEnabled: false);
+    if (base == null) {
+      await updateSettings(off);
+    } else {
+      await updateSettingsDraft(off, base: base);
+      // The draft merge only applies fields that differ from the
+      // base: if sync was off in the base but got turned on while
+      // the sheet was open, the merge keeps it on — and erasing the
+      // server with sync still on would just re-upload everything
+      // on the next reconcile. Turning off here is not a draft
+      // field; it is the point of the call.
+      if (_settings.syncEnabled) {
+        await updateSettings(_settings.copyWith(syncEnabled: false));
+      }
+    }
     return _storage.clearServer(previous);
   }
 
@@ -1659,7 +1746,7 @@ class AppController extends ChangeNotifier {
     // Content comparison, not just revisions: a union merge can gain
     // messages from this device without moving the chat's revision,
     // and that union still has to reach disk and the server.
-    if (!_sameAiChatContent(mergedAiChats, result.aiChats)) {
+    if (!sameAiChatCollections(mergedAiChats, result.aiChats)) {
       await _storage.saveAiChats(mergedAiChats);
     }
     if (jsonEncode(mergedSettings.toJson()) !=
@@ -1726,9 +1813,9 @@ class AppController extends ChangeNotifier {
     return _storage.saveDocument(_documents, changed);
   }
 
-  Future<void> _persistDocuments() {
+  Future<void> _persistDocuments({List<LibraryDocument>? changed}) {
     _visibleDocuments = null;
-    return _storage.saveDocuments(_documents);
+    return _storage.saveDocuments(_documents, changed: changed);
   }
 
   Future<void> _persistFolders() {
@@ -1740,16 +1827,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> _persistSummaries() => _storage.saveSummaries(_summaries);
 
-  Future<void> _persistAiChats() => _storage.saveAiChats(_aiChats);
-
-  bool _sameAiChatContent(List<DocumentAiChat> a, List<DocumentAiChat> b) {
-    String encodeAll(List<DocumentAiChat> chats) {
-      final sorted = [...chats]..sort((x, y) => x.id.compareTo(y.id));
-      return jsonEncode([for (final chat in sorted) chat.toJson()]);
-    }
-
-    return encodeAll(a) == encodeAll(b);
-  }
+  Future<void> _persistAiChats({List<DocumentAiChat>? changed}) =>
+      _storage.saveAiChats(_aiChats, changed: changed);
 
   Future<void> _persistLibrary() async {
     await Future.wait([_persistDocuments(), _persistFolders()]);

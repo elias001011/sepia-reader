@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 
 VERSION = "2.11.0"
+# CLI protocol version spoken to /api/cli; bump on breaking changes.
+API_VERSION = 1
 HELP = """ls [pasta]                listar arquivos e pastas
 cd PASTA / pwd             navegar (use aspas para nomes com espaços)
 tree                      árvore da biblioteca

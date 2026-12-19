@@ -588,6 +588,18 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get syncTestErrorMissingAddress => 'Enter the server address';
+
+  @override
+  String get syncTestErrorInvalidUrl => 'Invalid URL';
+
+  @override
+  String get syncTestErrorUnexpectedResponse => 'Unexpected response';
+
+  @override
+  String get syncTestErrorTimeout => 'Timed out contacting the server';
+
+  @override
   String get syncOff => 'Sync is off';
 
   @override
@@ -1479,6 +1491,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get summaryErrorEmptyResult =>
       'Gemini returned no summary. Nothing was saved.';
+
+  @override
+  String get summaryErrorLocalStuck =>
+      'Local generation got stuck. Close and reopen the app to try again.';
 
   @override
   String get aiSection => 'Summary AI';

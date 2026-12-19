@@ -20,6 +20,13 @@ import urllib.request
 import wave
 
 ROOT = Path(__file__).resolve().parent
+# Interface version main.py checks before calling into this module.
+# Bump when a signature main.py relies on changes; main.py then
+# reports TTS unavailable instead of exploding inside a route when
+# an old bundle sits next to a new main.py (the updater swaps only
+# main.py + web/). Bundles predating this marker are treated as the
+# legacy interface main.py still speaks.
+API_VERSION = 1
 LANGUAGES = ('en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi').split()
 _MODEL = None
 _STYLES = None

@@ -1805,7 +1805,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   int _lastBinaryRejections = 0;
 
   Future<int> _importDocumentFiles(List<DroppedDocumentFile> files) async {
-    var imported = 0;
+    final accepted = <({String title, String extension, String content})>[];
     _lastBinaryRejections = 0;
     for (final file in files) {
       // The extension allowlist is not enough on its own: a picker filter is
@@ -1823,15 +1823,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ? parts.removeLast().toLowerCase()
           : 'txt';
       final title = parts.isEmpty ? file.name : parts.join('.');
-      await widget.controller.createDocument(
+      accepted.add((
         title: title,
         extension: extension,
         content: utf8.decode(file.bytes, allowMalformed: true),
-        folderId: _currentFolderId,
-      );
-      imported++;
+      ));
     }
-    return imported;
+    // One batch: a single library write/push/notify for the whole pick,
+    // however many files it held.
+    return widget.controller.importDocuments(
+      accepted,
+      folderId: _currentFolderId,
+    );
   }
 
   void _showImportResult(int imported, int skipped) {

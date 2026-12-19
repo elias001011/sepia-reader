@@ -1049,6 +1049,30 @@ abstract class AppLocalizations {
   /// **'Failed: {error}'**
   String syncTestFailed(String error);
 
+  /// No description provided for @syncTestErrorMissingAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the server address'**
+  String get syncTestErrorMissingAddress;
+
+  /// No description provided for @syncTestErrorInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid URL'**
+  String get syncTestErrorInvalidUrl;
+
+  /// No description provided for @syncTestErrorUnexpectedResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Unexpected response'**
+  String get syncTestErrorUnexpectedResponse;
+
+  /// No description provided for @syncTestErrorTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out contacting the server'**
+  String get syncTestErrorTimeout;
+
   /// No description provided for @syncOff.
   ///
   /// In en, this message translates to:
@@ -2464,6 +2488,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Gemini returned no summary. Nothing was saved.'**
   String get summaryErrorEmptyResult;
+
+  /// No description provided for @summaryErrorLocalStuck.
+  ///
+  /// In en, this message translates to:
+  /// **'Local generation got stuck. Close and reopen the app to try again.'**
+  String get summaryErrorLocalStuck;
 
   /// No description provided for @aiSection.
   ///

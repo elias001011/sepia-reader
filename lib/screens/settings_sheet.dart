@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/l10n.dart';
 import '../models/app_settings.dart';
+import '../services/storage_service.dart';
 import '../services/tts/system_tts_engine.dart';
 import '../services/tts/tts_engine.dart';
 import '../services/tts/voice_catalog.dart';
@@ -40,6 +41,7 @@ class SettingsSheet extends StatefulWidget {
 
 class _SettingsSheetState extends State<SettingsSheet> {
   late AppSettings _draft;
+  late AppSettings _base;
   late final TextEditingController _serverUrlController;
   String? _syncStatus;
   bool _testing = false;
@@ -74,7 +76,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
   @override
   void initState() {
     super.initState();
-    _draft = widget.controller.settings;
+    _base = widget.controller.settings;
+    _draft = _base;
     _serverUrlController = TextEditingController(text: _draft.syncServerUrl);
     unawaited(_loadLastSync());
     unawaited(_loadVersion());
@@ -119,8 +122,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     final draft = _draft.copyWith(
       syncServerUrl: _serverUrlController.text.trim(),
     );
-    return jsonEncode(draft.toJson()) !=
-            jsonEncode(widget.controller.settings.toJson()) ||
+    return jsonEncode(draft.toJson()) != jsonEncode(_base.toJson()) ||
         _wipeServerOnSave;
   }
 
@@ -176,7 +178,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
           ? result.documentCount == null
                 ? context.l10n.syncTestOkSimple
                 : context.l10n.syncTestOk(result.documentCount!)
-          : context.l10n.syncTestFailed(result.error ?? '?');
+          : context.l10n.syncTestFailed(switch (result.error) {
+              SyncTestError.missingAddress =>
+                context.l10n.syncTestErrorMissingAddress,
+              SyncTestError.invalidUrl => context.l10n.syncTestErrorInvalidUrl,
+              SyncTestError.unexpectedResponse =>
+                context.l10n.syncTestErrorUnexpectedResponse,
+              SyncTestError.timeout => context.l10n.syncTestErrorTimeout,
+              SyncTestError.httpStatus ||
+              SyncTestError.unknown ||
+              null => result.errorDetail ?? '?',
+            });
     });
   }
 
@@ -235,9 +247,12 @@ class _SettingsSheetState extends State<SettingsSheet> {
     );
     var wipeFailed = false;
     if (_wipeServerOnSave) {
-      wipeFailed = !await widget.controller.turnOffSyncAndClearServer(draft);
+      wipeFailed = !await widget.controller.turnOffSyncAndClearServer(
+        draft,
+        base: _base,
+      );
     } else {
-      await widget.controller.updateSettings(draft);
+      await widget.controller.updateSettingsDraft(draft, base: _base);
     }
     if (!mounted) return;
     if (_wipeServerOnSave) {

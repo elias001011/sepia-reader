@@ -280,6 +280,10 @@
       }
     }
   },
+  "syncTestErrorMissingAddress": "Informe o endereço do servidor",
+  "syncTestErrorInvalidUrl": "URL inválida",
+  "syncTestErrorUnexpectedResponse": "Resposta inesperada",
+  "syncTestErrorTimeout": "Tempo esgotado ao contatar o servidor",
   "syncOff": "Sincronização desligada",
   "syncNever": "Ainda não sincronizado",
   "syncLast": "Última sincronização: {time}",
@@ -729,6 +733,7 @@
   "summaryErrorNetwork": "Não foi possível falar com o Gemini. Confira a conexão e tente de novo.",
   "summaryErrorProvider": "O Gemini recusou a solicitação. Tente novamente ou confira o modelo configurado.",
   "summaryErrorEmptyResult": "O Gemini não devolveu um resumo. Nada foi salvo.",
+  "summaryErrorLocalStuck": "A geração local travou. Feche e reabra o app para tentar de novo.",
   "aiSection": "IA de resumo",
   "aiSectionDescription": "Resume um documento e responde perguntas sobre ele em um chat salvo. Resumo e conversa sincronizam com o servidor; abrir as janelas de novo não envia nada.",
   "aiMode": "Modo",

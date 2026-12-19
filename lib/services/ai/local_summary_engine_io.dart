@@ -29,13 +29,49 @@ import 'local_summary_types.dart';
 /// models are still never resident at once.
 @visibleForTesting
 class LocalModelGenerationQueue {
+  LocalModelGenerationQueue({this.jobTimeout = const Duration(minutes: 60)});
+
+  /// Watchdog for a wedged native call: how long the running job may
+  /// go without reporting progress (see [heartbeat]) before it is
+  /// declared stuck. Generous on purpose — one part of a long
+  /// document on a slow phone legitimately takes minutes, and there
+  /// is no progress signal inside one native generation to tell slow
+  /// from stuck — but a whole multi-part job is not bounded by it:
+  /// each finished part heartbeats and re-arms the watchdog, so only
+  /// a part that never comes back poisons the queue.
+  final Duration jobTimeout;
+
   bool _running = false;
+  bool _poisoned = false;
+  Timer? _watchdog;
+  _QueuedGeneration? _runningEntry;
   final List<_QueuedGeneration> _waiting = [];
+
+  /// The running job finished a part: it is slow, not stuck, so the
+  /// watchdog starts over. Called from the engine's progress
+  /// callbacks; a heartbeat after poisoning changes nothing (the
+  /// queue stays refused until restart either way).
+  void heartbeat() {
+    final entry = _runningEntry;
+    if (_poisoned || entry == null || entry.isCompleted) return;
+    _watchdog?.cancel();
+    _watchdog = Timer(jobTimeout, () => _poison(entry));
+  }
+
+  /// True once the watchdog fired. A poisoned queue refuses every
+  /// new local job with [SummaryFailure.localStuck] until the app
+  /// restarts: the wedged job may still hold a loaded model, and
+  /// letting another job load a second one is exactly the memory
+  /// blow-up this queue exists to prevent.
+  bool get isPoisoned => _poisoned;
 
   Future<T> run<T>(
     Future<T> Function() job, {
     SummaryCancelToken? cancelToken,
   }) {
+    if (_poisoned) {
+      return Future<T>.error(const SummaryException(SummaryFailure.localStuck));
+    }
     if (cancelToken?.isCancelled ?? false) {
       return Future<T>.error(const SummaryException(SummaryFailure.cancelled));
     }
@@ -74,12 +110,32 @@ class LocalModelGenerationQueue {
       return;
     }
     _running = true;
+    _runningEntry = entry;
+    _watchdog = Timer(jobTimeout, () => _poison(entry));
     unawaited(
       entry.run().whenComplete(() {
+        _watchdog?.cancel();
+        _watchdog = null;
+        _runningEntry = null;
+        // The slot frees only when the job really unwound, watchdog
+        // or not: a stuck native call may still hold the model.
         _running = false;
         _pump();
       }),
     );
+  }
+
+  void _poison(_QueuedGeneration stuck) {
+    if (_poisoned || stuck.isCompleted) return;
+    _poisoned = true;
+    stuck.completeStuck();
+    // Waiting jobs will never get a safe slot in this process;
+    // fail them now with the same clear error instead of leaving
+    // their UI spinning behind a wedged model.
+    for (final entry in _waiting) {
+      entry.completeStuck();
+    }
+    _waiting.clear();
   }
 }
 
@@ -92,6 +148,8 @@ class _QueuedGeneration {
   Timer? _watcher;
 
   Future<Object?> get future => _completer.future;
+
+  bool get isCompleted => _completer.isCompleted;
 
   void watchCancellation(void Function() onCancelledWhileWaiting) {
     if (cancelToken == null) return;
@@ -113,6 +171,15 @@ class _QueuedGeneration {
     if (!_completer.isCompleted) {
       _completer.completeError(
         const SummaryException(SummaryFailure.cancelled),
+      );
+    }
+  }
+
+  void completeStuck() {
+    stopWatching();
+    if (!_completer.isCompleted) {
+      _completer.completeError(
+        const SummaryException(SummaryFailure.localStuck),
       );
     }
   }
@@ -675,6 +742,9 @@ class _IoLocalSummaryEngine implements LocalSummaryEngine {
         for (var i = 0; i < prompts.length; i++) {
           onProgress?.call(i, prompts.length);
           answers.add(await _generateOne(engine, prompts[i], cancelToken));
+          // A finished prompt is progress: re-arm the queue watchdog
+          // so only a wedged native call, not a long job, poisons it.
+          _queue.heartbeat();
           onProgress?.call(i + 1, prompts.length);
         }
         return answers;
@@ -701,7 +771,12 @@ class _IoLocalSummaryEngine implements LocalSummaryEngine {
           document,
           localeTag: localeTag,
           chunkChars: model.chunkChars,
-          onProgress: onProgress,
+          onProgress: (done, total) {
+            // Each finished part re-arms the queue watchdog (see
+            // generateTexts).
+            _queue.heartbeat();
+            onProgress?.call(done, total);
+          },
           generate: (prompt) => _generateOne(engine, prompt, cancelToken),
         );
       } finally {

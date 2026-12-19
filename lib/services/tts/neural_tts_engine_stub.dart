@@ -2,9 +2,9 @@ import 'tts_engine.dart';
 import 'voice_catalog.dart';
 import 'voice_store_stub.dart';
 
-/// Web stand-in. Never selected — the settings screen only offers the neural
-/// engine where [VoiceStore.isSupported] — but it has to exist for the import
-/// to resolve.
+/// Stand-in for the web build and for Lite. Never selected — the settings
+/// screen only offers the neural engine where [VoiceStore.isSupported] —
+/// but it has to exist for the import to resolve.
 class NeuralTtsEngine extends TtsEngine {
   NeuralTtsEngine({
     required this.pack,

@@ -7,14 +7,12 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../l10n/l10n.dart';
 import '../models/document_summary.dart';
 import '../models/library_document.dart';
-import '../services/ai/ai_config.dart';
 import '../services/ai/gemini_summary_client.dart';
-import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_summary_engine.dart';
 import '../services/ai/summary_generation_manager.dart';
 import '../state/app_controller.dart';
 import '../widgets/sheet_scaffold.dart';
-import 'ai_settings_sheet.dart';
+import 'ai_sheet_support.dart';
 import 'document_ai_chat_sheet.dart';
 
 /// The summary window for one document.
@@ -43,59 +41,29 @@ class DocumentSummarySheet extends StatefulWidget {
   State<DocumentSummarySheet> createState() => _DocumentSummarySheetState();
 }
 
-class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
-  AiSummaryConfig? _config;
-  bool _localInstalled = false;
+class _DocumentSummarySheetState extends State<DocumentSummarySheet>
+    with AiSheetSupport {
   String? _staleKey;
   bool _staleValue = false;
-
-  LocalSummaryEngine get _localEngine =>
-      widget.localEngine ?? createLocalSummaryEngine();
-
-  bool get _aiReady {
-    final config = _config;
-    if (config == null) return false;
-    return config.geminiReady ||
-        (config.mode == AiSummaryMode.local && _localInstalled);
-  }
-
   String? _error;
+
+  @override
+  AppController get aiController => widget.controller;
+
+  @override
+  LocalSummaryEngine? get aiLocalEngine => widget.localEngine;
+
+  @override
+  void onAiConfigLoadError() => _error = context.l10n.remoteStorageError;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_loadConfig());
+    unawaited(loadAiConfig());
   }
 
   // No dispose cancelling generation: it runs in the background above
   // this window and only the cancel button stops it.
-
-  Future<void> _loadConfig() async {
-    AiSummaryConfig config;
-    try {
-      config = await widget.controller.aiSummaryConfig.load();
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _config = const AiSummaryConfig();
-          _error = context.l10n.remoteStorageError;
-        });
-      }
-      return;
-    }
-    var installed = false;
-    if (config.mode == AiSummaryMode.local) {
-      installed = await _localEngine.isInstalled(
-        localSummaryModelById(config.localModelId),
-      );
-    }
-    if (mounted) {
-      setState(() {
-        _config = config;
-        _localInstalled = installed;
-      });
-    }
-  }
 
   bool _isStale(DocumentSummary summary, LibraryDocument document) {
     // Hashing a multi-MB document on every rebuild is wasted UI work;
@@ -110,23 +78,11 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
     return _staleValue;
   }
 
-  Future<void> _configure() async {
-    await showAppSheet<void>(
-      context: context,
-      enableDrag: false,
-      builder: (_) => AiSettingsSheet(
-        store: widget.controller.aiSummaryConfig,
-        downloads: widget.controller.localModelDownloads,
-      ),
-    );
-    await _loadConfig();
-  }
-
   Future<void> _generate(
     LibraryDocument document, {
     required bool again,
   }) async {
-    final config = _config;
+    final config = aiConfig;
     if (config == null ||
         widget.controller.summaryGeneration.isRunning(document.id)) {
       return;
@@ -154,17 +110,6 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
       localEngine: widget.localEngine,
     );
   }
-
-  String _failureText(SummaryFailure failure) => switch (failure) {
-    SummaryFailure.notConfigured => context.l10n.summaryErrorNotConfigured,
-    SummaryFailure.emptyDocument => context.l10n.summaryErrorEmptyDocument,
-    SummaryFailure.authentication => context.l10n.summaryErrorAuthentication,
-    SummaryFailure.quota => context.l10n.summaryErrorQuota,
-    SummaryFailure.network => context.l10n.summaryErrorNetwork,
-    SummaryFailure.provider => context.l10n.summaryErrorProvider,
-    SummaryFailure.emptyResult => context.l10n.summaryErrorEmptyResult,
-    SummaryFailure.cancelled => '',
-  };
 
   Future<void> _delete() async {
     final confirmed = await showSheetConfirm(
@@ -208,10 +153,14 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
             ? context.l10n.summaryDocumentChanged
             : job.failure == null
             ? null
-            : _failureText(job.failure!);
+            : aiFailureText(
+                job.failure!,
+                emptyDocument: context.l10n.summaryErrorEmptyDocument,
+                emptyResult: context.l10n.summaryErrorEmptyResult,
+              );
         final shownError = _error ?? jobError;
         final summary = widget.controller.summaryForDocument(widget.documentId);
-        final config = _config;
+        final config = aiConfig;
         return SheetScaffold(
           title: context.l10n.summaryTitle,
           description: document == null
@@ -321,9 +270,9 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
                     icon: const Icon(Icons.copy_rounded),
                     label: Text(context.l10n.summaryCopy),
                   ),
-                  if (config != null && !_aiReady)
+                  if (config != null && !aiReady)
                     OutlinedButton.icon(
-                      onPressed: _configure,
+                      onPressed: configureAi,
                       icon: const Icon(Icons.auto_awesome_rounded),
                       label: Text(context.l10n.summaryConfigureAi),
                     )
@@ -345,11 +294,11 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet> {
             ] else ...[
               Text(context.l10n.summaryEmpty),
               const SizedBox(height: 16),
-              if (config != null && !_aiReady) ...[
+              if (config != null && !aiReady) ...[
                 Text(context.l10n.summaryAiOff),
                 const SizedBox(height: 16),
                 FilledButton.icon(
-                  onPressed: _configure,
+                  onPressed: configureAi,
                   icon: const Icon(Icons.auto_awesome_rounded),
                   label: Text(context.l10n.summaryConfigureAi),
                 ),

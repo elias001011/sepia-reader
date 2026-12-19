@@ -1,7 +1,8 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../models/library_document.dart';
 
@@ -14,21 +15,69 @@ enum ExportOutcome {
   cancelled,
 }
 
+/// The export could not be verified as written. Surfaced to the user
+/// instead of a false "exported": a save dialog that creates a 0-byte
+/// file and reports success is worse than an honest error.
+class ExportException implements Exception {
+  const ExportException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Own Android channel (see MainActivity): ACTION_CREATE_DOCUMENT with
+/// the real mime type, the write done by our own code, and the size
+/// verified afterwards.
+const _androidExportChannel = MethodChannel('dev.elias.sepia_reader/export');
+
 /// Writes [document] out through the platform's own "save file" dialog.
 ///
-/// This used to go through `file_saver`, which on Android 11+ resolved to a
-/// path the app could not actually write to: no permission was ever asked
-/// for, nothing landed in Downloads, and no error was raised — the export
-/// simply did nothing. `FilePicker.saveFile` hands the bytes to the system
-/// document picker instead, which needs no storage permission, lets the user
-/// drop the file straight into Downloads, and reports back whether it was
-/// saved or dismissed.
-Future<ExportOutcome> exportDocument(LibraryDocument document) async {
+/// Android goes through our own channel, not file_picker: the plugin
+/// ignores the mime type it is handed, derives one from the extension,
+/// and `.md` is unknown to Android's MimeTypeMap, so the intent went
+/// out as `*/*`, the picker created a 0-byte file, the plugin's write
+/// never landed on the device — and it still reported success. The
+/// channel passes the real mime type, writes through
+/// `openOutputStream(uri, "wt")` itself, and verifies the resulting
+/// size before reporting saved. iOS/desktop/web keep file_picker,
+/// which works there.
+Future<ExportOutcome> exportDocument(LibraryDocument document) =>
+    exportDocumentForTest(
+      document,
+      useAndroidChannel:
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+    );
+
+/// Test seam: [useAndroidChannel] picks the path, and the Android path
+/// talks to [_androidExportChannel], which tests mock.
+@visibleForTesting
+Future<ExportOutcome> exportDocumentForTest(
+  LibraryDocument document, {
+  required bool useAndroidChannel,
+}) async {
   final bytes = Uint8List.fromList(utf8.encode(document.content));
+  final fileName = '${document.title}.${document.extension}';
+  final mimeType = _mimeFor(document.extension);
+  if (useAndroidChannel) {
+    final written = await _androidExportChannel.invokeMethod<int>('saveFile', {
+      'fileName': fileName,
+      'mimeType': mimeType,
+      'bytes': bytes,
+    });
+    if (written == null) return ExportOutcome.cancelled;
+    // The native side already verified, but never trust a success
+    // report that disagrees with what we handed over.
+    if (written != bytes.length) {
+      throw ExportException('export wrote $written of ${bytes.length} bytes');
+    }
+    return ExportOutcome.saved;
+  }
   final result = await FilePicker.saveFile(
-    fileName: '${document.title}.${document.extension}',
+    fileName: fileName,
     bytes: bytes,
-    mimeType: _mimeFor(document.extension),
+    mimeType: mimeType,
   );
   return result == null ? ExportOutcome.cancelled : ExportOutcome.saved;
 }

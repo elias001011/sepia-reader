@@ -1,8 +1,10 @@
 /// A downloadable on-device summary model.
 ///
 /// Weights are never bundled with the app: the user downloads the chosen
-/// model on demand, sees its size first, and can delete it. Nothing here
-/// reaches the Lite build, whose rule is no extra dependency or size.
+/// model on demand, sees its size first, and can delete it. The catalog
+/// itself is plain data and is imported by the Lite build too (the
+/// settings sheet lists the models there); what Lite leaves out is the
+/// on-device runtime, via the stub engine.
 class LocalSummaryModel {
   const LocalSummaryModel({
     required this.id,

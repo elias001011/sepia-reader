@@ -11,7 +11,12 @@ List<String> _encodeRecords(List<Map<String, dynamic>> values) =>
     values.map(jsonEncode).toList(growable: false);
 
 int _weight(Object? value) {
-  if (value is Map) return (value['content'] as String?)?.length ?? 0;
+  // Every string counts, not just document content: a huge chat or summary
+  // payload must also leave the UI isolate.
+  if (value is String) return value.length;
+  if (value is Map) {
+    return value.values.fold(0, (n, item) => n + _weight(item));
+  }
   if (value is List) return value.fold(0, (n, item) => n + _weight(item));
   return 0;
 }

@@ -590,6 +590,18 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String get syncTestErrorMissingAddress => 'Informe o endereço do servidor';
+
+  @override
+  String get syncTestErrorInvalidUrl => 'URL inválida';
+
+  @override
+  String get syncTestErrorUnexpectedResponse => 'Resposta inesperada';
+
+  @override
+  String get syncTestErrorTimeout => 'Tempo esgotado ao contatar o servidor';
+
+  @override
   String get syncOff => 'Sincronização desligada';
 
   @override
@@ -1482,6 +1494,10 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get summaryErrorEmptyResult =>
       'O Gemini não devolveu um resumo. Nada foi salvo.';
+
+  @override
+  String get summaryErrorLocalStuck =>
+      'A geração local travou. Feche e reabra o app para tentar de novo.';
 
   @override
   String get aiSection => 'IA de resumo';

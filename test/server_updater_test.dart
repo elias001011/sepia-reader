@@ -136,7 +136,8 @@ void main() {
             ambiguousWaitTimeout: const Duration(seconds: 5),
             waitInterval: Duration.zero,
           );
-          expect(healthCalls, 2);
+          // Old version, then two consecutive new-version answers.
+          expect(healthCalls, 3);
         }
       },
     );
@@ -204,7 +205,28 @@ void main() {
         timeout: const Duration(seconds: 5),
         interval: Duration.zero,
       );
-      expect(calls, 3);
+      // Two consecutive healthz answers as the new version confirm.
+      expect(calls, 4);
+    });
+
+    test('um healthz só não confirma: flap zera a contagem', () async {
+      var calls = 0;
+      final updater = ServerUpdater(
+        client: MockClient((_) async {
+          calls++;
+          // New version answers once, dies, then answers for good:
+          // confirmation needs the last two in a row.
+          if (calls == 2) throw http.ClientException('connection refused');
+          return _json({'ok': true, 'version': '2.10.0', 'self_update': true});
+        }),
+      );
+      await updater.waitForVersion(
+        'http://host',
+        '2.10.0',
+        timeout: const Duration(seconds: 5),
+        interval: Duration.zero,
+      );
+      expect(calls, 4);
     });
 
     test('timeout é honesto quando a versão nova não responde', () async {

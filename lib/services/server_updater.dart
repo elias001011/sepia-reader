@@ -217,12 +217,22 @@ class ServerUpdater {
     Duration interval = const Duration(seconds: 2),
   }) async {
     final deadline = DateTime.now().add(timeout);
+    // Two consecutive answers as the new version, not one: a single
+    // healthz can come from a process that is about to die again
+    // (crash-looping new build, supervisor mid-restart), and
+    // declaring success on it would be a false "updated".
+    var consecutive = 0;
     while (true) {
       try {
         final health = await fetchHealth(serverUrl);
-        if (health.version == version) return;
+        if (health.version == version) {
+          if (++consecutive >= 2) return;
+        } else {
+          consecutive = 0;
+        }
       } on ServerUpdateException {
         // Restarting, or briefly gone. Keep waiting until the deadline.
+        consecutive = 0;
       }
       if (DateTime.now().add(interval).isAfter(deadline)) {
         throw const ServerUpdateException(ServerUpdateErrorKind.timeout);

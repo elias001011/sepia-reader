@@ -86,4 +86,64 @@ void main() {
     );
     expect(await queue.run(() async => 42), 42);
   });
+
+  test('watchdog envenena a fila sem liberar o slot', () async {
+    final queue = LocalModelGenerationQueue(
+      jobTimeout: const Duration(milliseconds: 80),
+    );
+    final gate = Completer<void>();
+    var secondRan = false;
+    final stuck = queue.run(() async {
+      await gate.future;
+      return 1;
+    });
+    final waiting = queue.run(() async {
+      secondRan = true;
+      return 2;
+    });
+    bool isStuck(Object e) =>
+        e is SummaryException && e.failure == SummaryFailure.localStuck;
+    // Both the wedged job and the one behind it fail with the clear
+    // error instead of hanging until the app is killed.
+    await expectLater(stuck, throwsA(predicate(isStuck)));
+    await expectLater(waiting, throwsA(predicate(isStuck)));
+    expect(queue.isPoisoned, isTrue);
+    expect(secondRan, isFalse);
+    // New local jobs are refused until restart — even after the
+    // wedged job finally unwinds and frees its slot.
+    await expectLater(queue.run(() async => 3), throwsA(predicate(isStuck)));
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await expectLater(queue.run(() async => 3), throwsA(predicate(isStuck)));
+    expect(secondRan, isFalse);
+  });
+
+  test('heartbeat por parte: job longo legítimo não envenena', () async {
+    // A multi-part summary can run far past the watchdog window as
+    // long as parts keep finishing; only a part that never returns
+    // is stuck.
+    final queue = LocalModelGenerationQueue(
+      jobTimeout: const Duration(milliseconds: 80),
+    );
+    final result = await queue.run(() async {
+      for (var part = 0; part < 6; part++) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        queue.heartbeat();
+      }
+      return 7;
+    });
+    expect(result, 7);
+    expect(queue.isPoisoned, isFalse);
+    expect(await queue.run(() async => 8), 8);
+  });
+
+  test('job que termina antes do watchdog não envenena', () async {
+    final queue = LocalModelGenerationQueue(
+      jobTimeout: const Duration(milliseconds: 200),
+    );
+    expect(await queue.run(() async => 1), 1);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(queue.isPoisoned, isFalse);
+    expect(await queue.run(() async => 2), 2);
+  });
 }

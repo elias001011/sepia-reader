@@ -14,9 +14,11 @@ class FakeStore implements VoiceStorage {
   final Set<String> installed = {};
   int concurrent = 0;
   int peakConcurrent = 0;
+  bool supported = true;
+  bool removeThrows = false;
 
   @override
-  bool get isSupported => true;
+  bool get isSupported => supported;
 
   @override
   Future<bool> isInstalled(VoicePack pack) async => installed.contains(pack.id);
@@ -29,6 +31,7 @@ class FakeStore implements VoiceStorage {
 
   @override
   Future<void> remove(VoicePack pack) async {
+    if (removeThrows) throw StateError('disco cheio');
     removed.add(pack.id);
     installed.remove(pack.id);
   }
@@ -201,6 +204,42 @@ void main() {
     expect(manager.jobFor(packAt(0)), isNull);
     manager.enqueue(packAt(0));
     expect(manager.jobFor(packAt(0)), isNotNull);
+  });
+
+  test('sem suporte, refreshInstalled não notifica no mesmo frame', () async {
+    // Lite/web: nothing is ever supported, and sheets call this from
+    // initState. Notifying synchronously rebuilds listeners during
+    // the frame that opened the sheet.
+    final store = FakeStore()..supported = false;
+    final manager = VoiceDownloadManager(store: store);
+    var notifications = 0;
+    manager.addListener(() => notifications++);
+
+    final refresh = manager.refreshInstalled();
+    expect(notifications, 0);
+    await refresh;
+    expect(notifications, 1);
+    expect(manager.hasLoadedInstalled, isTrue);
+  });
+
+  test('limpeza do cancelado falhando não trava a fila', () async {
+    final store = FakeStore()..removeThrows = true;
+    final manager = VoiceDownloadManager(store: store);
+    await manager.refreshInstalled();
+
+    manager.enqueue(packAt(0));
+    manager.enqueue(packAt(1));
+    await Future<void>.delayed(Duration.zero);
+    manager.cancel(packAt(0));
+    store.finish(packAt(0).id);
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+
+    // The cancelled job is gone even though removing its files
+    // threw, and the download behind it still started.
+    expect(manager.jobFor(packAt(0)), isNull);
+    expect(store.installOrder, [packAt(0).id, packAt(1).id]);
+    store.finish(packAt(1).id);
   });
 
   test('o progresso do download em curso fica visível', () async {

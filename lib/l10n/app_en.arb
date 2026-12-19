@@ -304,6 +304,10 @@
       }
     }
   },
+  "syncTestErrorMissingAddress": "Enter the server address",
+  "syncTestErrorInvalidUrl": "Invalid URL",
+  "syncTestErrorUnexpectedResponse": "Unexpected response",
+  "syncTestErrorTimeout": "Timed out contacting the server",
   "syncOff": "Sync is off",
   "syncNever": "Not synced yet",
   "syncLast": "Last sync: {time}",
@@ -753,6 +757,7 @@
   "summaryErrorNetwork": "Could not reach Gemini. Check the connection and try again.",
   "summaryErrorProvider": "Gemini refused the request. Try again or check the configured model.",
   "summaryErrorEmptyResult": "Gemini returned no summary. Nothing was saved.",
+  "summaryErrorLocalStuck": "Local generation got stuck. Close and reopen the app to try again.",
   "aiSection": "Summary AI",
   "aiSectionDescription": "Summarizes a document and answers questions about it in a saved chat. Summary and conversation sync with the server; reopening the windows sends nothing.",
   "aiMode": "Mode",
