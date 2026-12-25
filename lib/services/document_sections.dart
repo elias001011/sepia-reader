@@ -3,9 +3,9 @@ import 'package:markdown/markdown.dart' as md;
 import '../models/library_document.dart';
 import '../widgets/markdown_view.dart';
 
-/// A chapter of a document: a `#` or `##` heading and everything under it,
-/// expressed as a range over the same chunk list the reader renders and
-/// bookmarks point into.
+/// A chapter of a document: a `#`, `##` or `###` heading and everything
+/// under it, expressed as a range over the same chunk list the reader
+/// renders and bookmarks point into.
 ///
 /// Reusing that list is the whole point. The chunk index is already the one
 /// position anchor in this app that does not drift (a scroll fraction does —
@@ -21,26 +21,35 @@ class DocumentSection {
 
   final String title;
 
-  /// 1 for `#`, 2 for `##`, and 0 for the implicit section that covers a
-  /// document with no headings at all (or the text before the first one).
+  /// 1 for `#`, 2 for `##`, 3 for `###` (a subchapter), and 0 for the
+  /// implicit section that covers a document with no headings at all (or
+  /// the text before the first one).
   final int level;
 
   /// Inclusive index of the first chunk of this section.
   final int startChunk;
 
-  /// Exclusive index of the chunk that starts the next section.
+  /// Exclusive end of this section, subchapters included: the chunk where
+  /// the next heading of the same or a higher level starts. Listening to a
+  /// `##` part therefore plays through its `###` subchapters instead of
+  /// stopping at the first one. Sections nest, so a parent's range contains
+  /// its children's.
   final int endChunk;
 }
 
-final _headingPattern = RegExp(r'^(#{1,2})\s+(.*)$');
+final _headingPattern = RegExp(r'^(#{1,3})\s+(.*)$');
 
-/// Splits a document into chapters.
+/// The editor cuts editable slices only along `#`/`##`: a `###` subchapter
+/// is navigation, not a reason to split the text being typed.
+final _editorHeadingPattern = RegExp(r'^(#{1,2})\s+(.*)$');
+
+/// Splits a document into chapters and subchapters.
 ///
-/// Only `#` and `##` count: deeper headings are structure *inside* a chapter
-/// (scene breaks, notes), and promoting them would turn a single chapter into
-/// a list of fragments nobody thinks of as chapters. A document with no
-/// headings comes back as one section covering the whole thing, so callers
-/// never have to special-case the empty list.
+/// `#`, `##` and `###` count; deeper headings are structure *inside* a
+/// subchapter (scene breaks, notes), and promoting them would turn the list
+/// into fragments nobody thinks of as chapters. A document with no headings
+/// comes back as one section covering the whole thing, so callers never
+/// have to special-case the empty list.
 List<DocumentSection> sectionsOf(LibraryDocument document) {
   final chunks = chunksForDocument(document);
   if (!document.isMarkdown) {
@@ -92,14 +101,20 @@ List<DocumentSection> sectionsOf(LibraryDocument document) {
     );
   }
   for (var i = 0; i < headings.length; i++) {
+    // The section runs until the next heading that is not its subchapter.
+    var end = chunks.length;
+    for (var j = i + 1; j < headings.length; j++) {
+      if (headings[j].level <= headings[i].level) {
+        end = headings[j].chunk;
+        break;
+      }
+    }
     sections.add(
       DocumentSection(
         title: headings[i].title,
         level: headings[i].level,
         startChunk: headings[i].chunk,
-        endChunk: i + 1 < headings.length
-            ? headings[i + 1].chunk
-            : chunks.length,
+        endChunk: end,
       ),
     );
   }
@@ -110,6 +125,15 @@ List<DocumentSection> sectionsOf(LibraryDocument document) {
 /// whole-document section [sectionsOf] falls back to.
 bool hasChapters(List<DocumentSection> sections) =>
     sections.any((section) => section.level > 0);
+
+/// How many chapters to announce: `#`/`##` only, so subchapters listed
+/// under them do not inflate the count. A document cut only into `###`
+/// subchapters counts those instead of announcing zero.
+int chapterCountOf(List<DocumentSection> sections) {
+  final chapters = sections.where((s) => s.level == 1 || s.level == 2).length;
+  if (chapters > 0) return chapters;
+  return sections.where((s) => s.level > 0).length;
+}
 
 /// Extracts prose with the same Markdown grammar as the reader. In
 /// particular, reference links, nested emphasis, tables without outer pipes,
@@ -330,7 +354,7 @@ List<EditableSection> editableSectionsOf(
   final headingStarts = <({int offset, String title})>[];
   var offset = 0;
   for (final line in content.split('\n')) {
-    final match = _headingPattern.firstMatch(line.trimLeft());
+    final match = _editorHeadingPattern.firstMatch(line.trimLeft());
     if (match != null) {
       final title = _stripInlineMarkdown(match.group(2)!).trim();
       if (title.isNotEmpty) {
