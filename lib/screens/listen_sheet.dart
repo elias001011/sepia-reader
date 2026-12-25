@@ -78,7 +78,9 @@ class ListenSheet extends StatelessWidget {
         if (index == dividerAt) return const Divider();
         final chapter = chapters[index - dividerAt - 1];
         return ListTile(
-          contentPadding: EdgeInsets.only(left: (chapter.level - baseLevel) * 18.0),
+          contentPadding: EdgeInsets.only(
+            left: (chapter.level - baseLevel) * 18.0,
+          ),
           leading: Icon(
             chapter.level == 1
                 ? Icons.bookmark_rounded
