@@ -96,6 +96,22 @@ void main() {
       expect(rebuilt, content);
     });
 
+    test('### é subcapítulo de navegação, não corta fatia de edição', () {
+      final content = [
+        '# Um',
+        '',
+        '### Uma volta',
+        '',
+        'x' * 300,
+        '',
+        '## Dois',
+        '',
+        'y' * 300,
+      ].join('\n');
+      final sections = editableSectionsOf(content);
+      expect(sections.map((s) => s.title).toList(), ['Um', 'Dois']);
+    });
+
     test('documento pequeno não é fatiado', () {
       expect('texto curto'.length, lessThan(sectionedEditingThreshold));
       final sections = editableSectionsOf('texto curto');
