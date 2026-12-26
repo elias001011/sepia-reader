@@ -575,6 +575,21 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
       );
     }
     final isUser = message.role == AiChatRole.user;
+    // Answers saved before the needs-context marker was stripped on
+    // parse still carry it glued to the text; clean on display so the
+    // raw marker never shows, and recover the context button when
+    // that old answer really could not answer.
+    final parsed = isUser ? null : parseAiChatAnswer(message.text);
+    final displayText = parsed?.text ?? message.text;
+    final showNeedsContext =
+        !isUser &&
+        ((parsed?.needsContext ?? false) ||
+            // A saved flag on a clean text is a real request; on a
+            // text still carrying the marker it is the old rule
+            // trusting the marker alone, which the parse above has
+            // already judged.
+            (message.needsContext &&
+                !message.text.contains(aiChatNeedsContextMarker)));
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
@@ -611,13 +626,13 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
               SelectableText(message.text)
             else
               MarkdownBody(
-                data: message.text,
+                data: displayText,
                 selectable: true,
                 // Answers come from an AI; never let them pull remote
                 // images just by opening the chat.
                 imageBuilder: (uri, title, alt) => Text(alt ?? title ?? ''),
               ),
-            if (!isUser && message.needsContext) ...[
+            if (showNeedsContext) ...[
               const SizedBox(height: 10),
               Text(
                 l10n.aiChatNeedsContextHint,

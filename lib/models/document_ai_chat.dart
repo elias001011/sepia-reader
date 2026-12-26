@@ -90,9 +90,12 @@ class AiChatMessage {
     return AiChatMessage(
       id: json['id'] as String? ?? '',
       role: role,
+      // Answers saved before the needs-context marker was stripped
+      // on parse still carry it; clean on load so it leaves the
+      // record (and the next sync) instead of living forever.
       text: role == AiChatRole.user
           ? capAiChatText(text, aiChatMaxQuestionChars)
-          : text,
+          : text.replaceAll('[[NEEDS_CONTEXT]]', '').trimRight(),
       excerpt: excerpt == null
           ? null
           : capAiChatText(excerpt, aiChatMaxExcerptChars),
