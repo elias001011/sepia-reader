@@ -1738,11 +1738,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get aiGeminiConsentHint =>
-      'Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. Nothing is sent just by opening these windows. The key stays in this device\'s secure storage, outside sync.';
+      'Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. A question about a referenced passage sends the passage and its surroundings — and, if the AI asks and you accept, the full document; a general question sends the full document (an oversized document goes as extracts). The full document and attached summaries may be held in Google\'s context cache for up to an hour so following questions reuse them without re-uploading. Nothing is sent just by opening these windows. The key stays in this device\'s secure storage, outside sync.';
 
   @override
   String get aiGeminiConsentRenewal =>
-      'You agreed to an earlier version of this text, which covered summaries only. For Gemini to work again — summary and chat — read the new text above and agree again.';
+      'You agreed to an earlier version of this text. The new text includes Google\'s context cache (the document held for up to an hour in the chat). For Gemini to work again, read the text above and agree again.';
 
   @override
   String get aiSave => 'Save';
@@ -1861,6 +1861,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get aiChatNeedsContextHint =>
       'The AI could not find the answer in the current material. You can attach summaries of other documents so it understands the context.';
+
+  @override
+  String get aiChatNeedsFullDocument => 'Send the full document';
+
+  @override
+  String get aiChatNeedsFullDocumentHint =>
+      'The AI only received the passage and its surroundings, and that was not enough. You can send the full document so it answers again.';
 
   @override
   String get aiChatContextTitle => 'Additional context';

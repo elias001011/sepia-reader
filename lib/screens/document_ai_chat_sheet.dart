@@ -151,6 +151,11 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
         ?.lastUserMessage;
     if (config == null || last == null || !aiReady) return;
     _stickToBottom = true;
+    final lastAnswer = widget.controller
+        .aiChatForDocument(document.id)
+        ?.messages
+        .where((m) => m.role == AiChatRole.assistant)
+        .lastOrNull;
     await widget.controller.startAiChatQuestion(
       document: document,
       config: config,
@@ -158,6 +163,31 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
       question: last.text,
       excerpt: last.excerpt,
       retryLastQuestion: true,
+      // Retrying a failed/cancelled escalation stays escalated.
+      forceFullDocument: lastAnswer?.needsFullDocument ?? false,
+      client: widget.client,
+      localEngine: widget.localEngine,
+    );
+  }
+
+  /// The model said the passage/extracts it received were not
+  /// enough: re-ask the last question with the full document,
+  /// without appending the question again.
+  Future<void> _sendFullDocument(LibraryDocument document) async {
+    final config = aiConfig;
+    final last = widget.controller
+        .aiChatForDocument(document.id)
+        ?.lastUserMessage;
+    if (config == null || last == null || !aiReady) return;
+    _stickToBottom = true;
+    await widget.controller.startAiChatQuestion(
+      document: document,
+      config: config,
+      localeTag: _localeTag,
+      question: last.text,
+      excerpt: last.excerpt,
+      retryLastQuestion: true,
+      forceFullDocument: true,
       client: widget.client,
       localEngine: widget.localEngine,
     );
@@ -340,6 +370,16 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
                   document,
                   message,
                   generating: generating,
+                  // Escalation re-asks the last question, so its
+                  // button only lives on the latest answer: an old
+                  // one would escalate whatever was asked since.
+                  isLatestAnswer: identical(
+                    message,
+                    chat.messages.lastWhere(
+                      (m) => m.role == AiChatRole.assistant,
+                      orElse: () => message,
+                    ),
+                  ),
                 ),
             if (generating)
               (_) => Padding(
@@ -557,6 +597,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
     LibraryDocument document,
     AiChatMessage message, {
     required bool generating,
+    bool isLatestAnswer = false,
   }) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
@@ -590,6 +631,12 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
             // already judged.
             (message.needsContext &&
                 !message.text.contains(aiChatNeedsContextMarker)));
+    final showNeedsFullDocument =
+        !isUser &&
+        isLatestAnswer &&
+        ((parsed?.needsFullDocument ?? false) ||
+            (message.needsFullDocument &&
+                !message.text.contains(aiChatNeedsFullDocumentMarker)));
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
@@ -632,6 +679,21 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
                 // images just by opening the chat.
                 imageBuilder: (uri, title, alt) => Text(alt ?? title ?? ''),
               ),
+            if (showNeedsFullDocument) ...[
+              const SizedBox(height: 10),
+              Text(
+                l10n.aiChatNeedsFullDocumentHint,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: aiReady && !generating
+                    ? () => _sendFullDocument(document)
+                    : null,
+                icon: const Icon(Icons.description_rounded, size: 18),
+                label: Text(l10n.aiChatNeedsFullDocument),
+              ),
+            ],
             if (showNeedsContext) ...[
               const SizedBox(height: 10),
               Text(

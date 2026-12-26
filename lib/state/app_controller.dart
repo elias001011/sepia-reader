@@ -1308,6 +1308,7 @@ class AppController extends ChangeNotifier {
   ({
     Future<String> Function(String) generate,
     Future<List<String>> Function(List<String>) generateBatch,
+    Future<String> Function(String, String)? generateWithPrefix,
   })
   _aiGenerators({
     required AiSummaryConfig config,
@@ -1326,6 +1327,8 @@ class AppController extends ChangeNotifier {
       return (
         generate: (prompt) async => (await batch([prompt])).single,
         generateBatch: batch,
+        // No provider cache on-device; the model itself is the cache.
+        generateWithPrefix: null,
       );
     }
     final gemini = client ?? GeminiSummaryClient();
@@ -1336,6 +1339,13 @@ class AppController extends ChangeNotifier {
       generateBatch: (prompts) async => [
         for (final prompt in prompts) await generate(prompt),
       ],
+      generateWithPrefix: (prefix, suffix) =>
+          gemini.generateTextWithCachedPrefix(
+            config,
+            prefix: prefix,
+            suffix: suffix,
+            cancelToken: token,
+          ),
     );
   }
 
@@ -1377,6 +1387,7 @@ class AppController extends ChangeNotifier {
     required String question,
     String? excerpt,
     bool retryLastQuestion = false,
+    bool forceFullDocument = false,
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) async {
@@ -1392,6 +1403,7 @@ class AppController extends ChangeNotifier {
         question: question,
         excerpt: excerpt,
         retryLastQuestion: retryLastQuestion,
+        forceFullDocument: forceFullDocument,
         client: client,
         localEngine: localEngine,
       );
@@ -1407,6 +1419,7 @@ class AppController extends ChangeNotifier {
     required String question,
     String? excerpt,
     bool retryLastQuestion = false,
+    bool forceFullDocument = false,
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) async {
@@ -1465,14 +1478,26 @@ class AppController extends ChangeNotifier {
         budgetChars: provider.budgetChars,
         generate: generators.generate,
         generateBatch: generators.generateBatch,
+        generateWithPrefix: generators.generateWithPrefix,
+        forceFullDocument: forceFullDocument,
         onProgress: onProgress,
         onAttachmentsDropped: (titles) =>
             _aiChatDroppedContext[document.id] = titles,
       );
       final parsed = parseAiChatAnswer(raw);
-      if (parsed.text.isEmpty) {
+      if (parsed.text.isEmpty &&
+          !parsed.needsContext &&
+          !parsed.needsFullDocument) {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
+      // A marker-only answer still carries its request: save it with
+      // the admission it skipped, so the button has a message to
+      // live on instead of a generic error.
+      final answerText = parsed.text.isEmpty
+          ? (localeTag.startsWith('pt')
+                ? 'Não sei a partir do material que recebi.'
+                : 'I do not know from the material I received.')
+          : parsed.text;
       token.throwIfCancelled();
       // Edited while generating: this answer describes a version
       // that no longer exists. Discard it (the job reports
@@ -1483,8 +1508,9 @@ class AppController extends ChangeNotifier {
         AiChatMessage(
           id: _uuid.v4(),
           role: AiChatRole.assistant,
-          text: parsed.text,
+          text: answerText,
           needsContext: parsed.needsContext,
+          needsFullDocument: parsed.needsFullDocument,
           provider: provider.provider,
           model: provider.model,
           createdAt: _nextMutationTime(),
@@ -1736,14 +1762,25 @@ class AppController extends ChangeNotifier {
         budgetChars: provider.budgetChars,
         generate: generators.generate,
         generateBatch: generators.generateBatch,
+        generateWithPrefix: generators.generateWithPrefix,
         onProgress: onProgress,
         onAttachmentsDropped: (titles) =>
             _aiChatDroppedContext[document.id] = titles,
       );
       final parsed = parseAiChatAnswer(raw);
-      if (parsed.text.isEmpty) {
+      if (parsed.text.isEmpty &&
+          !parsed.needsContext &&
+          !parsed.needsFullDocument) {
         throw const SummaryException(SummaryFailure.emptyResult);
       }
+      // A marker-only answer still carries its request: save it with
+      // the admission it skipped, so the button has a message to
+      // live on instead of a generic error.
+      final answerText = parsed.text.isEmpty
+          ? (localeTag.startsWith('pt')
+                ? 'Não sei a partir do material que recebi.'
+                : 'I do not know from the material I received.')
+          : parsed.text;
       token.throwIfCancelled();
       // Edited while generating: this answer describes a version
       // that no longer exists. Discard it (the job reports
@@ -1754,8 +1791,9 @@ class AppController extends ChangeNotifier {
         AiChatMessage(
           id: _uuid.v4(),
           role: AiChatRole.assistant,
-          text: parsed.text,
+          text: answerText,
           needsContext: parsed.needsContext,
+          needsFullDocument: parsed.needsFullDocument,
           provider: provider.provider,
           model: provider.model,
           createdAt: _nextMutationTime(),

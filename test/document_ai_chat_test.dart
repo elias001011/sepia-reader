@@ -35,6 +35,11 @@ const geminiConfig = AiSummaryConfig(
 GeminiSummaryClient fakeGemini(String Function(String prompt) answer) {
   return GeminiSummaryClient(
     client: MockClient((request) async {
+      // Explicit caching refused, like the free tier: the client must
+      // fall back to a plain request carrying the whole prompt.
+      if (request.url.path.endsWith('/cachedContents')) {
+        return http.Response('{}', 429);
+      }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       final contents = body['contents'] as List;
       final parts = (contents.first as Map)['parts'] as List;
@@ -309,6 +314,8 @@ void main() {
           excerpt: 'Ele arrancou a folha de abril.',
           localeTag: 'pt-BR',
           budgetChars: aiChatBudgetChars(local: false),
+          // Escalated: the user accepted sending the full document.
+          forceFullDocument: true,
           generate: (prompt) async {
             prompts.add(prompt);
             return 'Porque quer arrancar o futuro da geladeira.';
@@ -324,7 +331,7 @@ void main() {
         // The marker appears only in the instruction, never as an
         // example answer in the history.
         expect(prompt, isNot(contains('foguetes. [[')));
-        expect(prompt, contains('do NOT append that marker'));
+        expect(prompt, contains('do NOT append either marker'));
       },
     );
     test('trecho referenciado vai com o entorno, mesmo sem caber o doc', () async {
@@ -354,7 +361,7 @@ void main() {
       expect(prompt, contains(passage));
       expect(prompt, contains('ANTES-UNICO'));
       expect(prompt, contains('DEPOIS-UNICO'));
-      expect(prompt, contains('area around that passage'));
+      expect(prompt, contains('Passage and its surroundings'));
     });
   });
 

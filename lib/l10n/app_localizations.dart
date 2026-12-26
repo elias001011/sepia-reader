@@ -2804,13 +2804,13 @@ abstract class AppLocalizations {
   /// No description provided for @aiGeminiConsentHint.
   ///
   /// In en, this message translates to:
-  /// **'Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. Nothing is sent just by opening these windows. The key stays in this device\'s secure storage, outside sync.'**
+  /// **'Generating a summary sends the chosen document. In the chat, each question sends the document (or its saved summary), the summaries of other documents you attached as extra context, the conversation history, the referenced passage if any, and your question — including when the question is re-asked automatically after attaching context. A question about a referenced passage sends the passage and its surroundings — and, if the AI asks and you accept, the full document; a general question sends the full document (an oversized document goes as extracts). The full document and attached summaries may be held in Google\'s context cache for up to an hour so following questions reuse them without re-uploading. Nothing is sent just by opening these windows. The key stays in this device\'s secure storage, outside sync.'**
   String get aiGeminiConsentHint;
 
   /// No description provided for @aiGeminiConsentRenewal.
   ///
   /// In en, this message translates to:
-  /// **'You agreed to an earlier version of this text, which covered summaries only. For Gemini to work again — summary and chat — read the new text above and agree again.'**
+  /// **'You agreed to an earlier version of this text. The new text includes Google\'s context cache (the document held for up to an hour in the chat). For Gemini to work again, read the text above and agree again.'**
   String get aiGeminiConsentRenewal;
 
   /// No description provided for @aiSave.
@@ -3022,6 +3022,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The AI could not find the answer in the current material. You can attach summaries of other documents so it understands the context.'**
   String get aiChatNeedsContextHint;
+
+  /// No description provided for @aiChatNeedsFullDocument.
+  ///
+  /// In en, this message translates to:
+  /// **'Send the full document'**
+  String get aiChatNeedsFullDocument;
+
+  /// No description provided for @aiChatNeedsFullDocumentHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI only received the passage and its surroundings, and that was not enough. You can send the full document so it answers again.'**
+  String get aiChatNeedsFullDocumentHint;
 
   /// No description provided for @aiChatContextTitle.
   ///

@@ -1742,11 +1742,11 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiGeminiConsentHint =>
-      'Ao gerar um resumo, o documento escolhido é enviado. No chat, cada pergunta envia o documento (ou o resumo salvo dele), os resumos de outros documentos que você anexou como contexto adicional, o histórico da conversa, o trecho referenciado, se houver, e a sua pergunta — inclusive quando a pergunta é refeita automaticamente depois de anexar contexto. Nada é enviado só por abrir as janelas. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.';
+      'Ao gerar um resumo, o documento escolhido é enviado. No chat, cada pergunta envia o documento (ou o resumo salvo dele), os resumos de outros documentos que você anexou como contexto adicional, o histórico da conversa, o trecho referenciado, se houver, e a sua pergunta — inclusive quando a pergunta é refeita automaticamente depois de anexar contexto. Pergunta com trecho referenciado envia o trecho e o entorno — e, se a IA pedir e você aceitar, o documento completo; pergunta geral envia o documento completo (documento enorme demais vai em extratos). O documento completo e os resumos anexados podem ficar guardados no cache de contexto do Google por até uma hora para as perguntas seguintes reusarem sem reenviar. Nada é enviado só por abrir as janelas. A chave fica no armazenamento seguro deste aparelho, fora da sincronização.';
 
   @override
   String get aiGeminiConsentRenewal =>
-      'Você autorizou uma versão anterior deste texto, que cobria só o resumo. Para o Gemini voltar a funcionar — no resumo e no chat —, leia o texto novo acima e autorize de novo.';
+      'Você autorizou uma versão anterior deste texto. O texto novo inclui o cache de contexto do Google (documento guardado por até uma hora no chat). Para o Gemini voltar a funcionar, leia o texto acima e autorize de novo.';
 
   @override
   String get aiSave => 'Salvar';
@@ -1866,6 +1866,13 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get aiChatNeedsContextHint =>
       'A IA não achou a resposta no material atual. Você pode anexar o resumo de outros documentos para ela entender o contexto.';
+
+  @override
+  String get aiChatNeedsFullDocument => 'Enviar documento completo';
+
+  @override
+  String get aiChatNeedsFullDocumentHint =>
+      'A IA recebeu só o trecho e o entorno, e não foi suficiente. Você pode enviar o documento completo para ela responder de novo.';
 
   @override
   String get aiChatContextTitle => 'Contexto adicional';
