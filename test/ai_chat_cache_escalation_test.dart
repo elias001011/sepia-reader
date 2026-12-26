@@ -211,21 +211,116 @@ void main() {
       }
     });
 
-    test('free tier recusando o cache cai pro envio normal', () async {
+    test('quota na criação cai pro envio normal', () async {
+      // A free-tier key's cache-storage limit is zero: creation is
+      // refused with 429 while plain generation on the same key
+      // works. That quota is the cache's, not the account's, so the
+      // question must still be answered — and the refusal remembered,
+      // so the next question does not pay the doomed creation again.
       final paths = <String>[];
       final client = GeminiSummaryClient(
         client: MockClient((request) async {
           paths.add(request.url.path);
           if (request.url.path.endsWith('/cachedContents')) {
-            return http.Response('{"error":"limit=0"}', 429);
+            return http.Response('{"error":"quota"}', 429);
           }
           return geminiAnswer('Resposta sem cache.');
         }),
       );
       final uniquePrefix =
-          '$prefix livre ${DateTime.now().microsecondsSinceEpoch}';
+          '$prefix quota ${DateTime.now().microsecondsSinceEpoch}';
       final answer = await client.generateTextWithCachedPrefix(
-        config.copyWith(geminiApiKey: 'chave-free-tier'),
+        config.copyWith(geminiApiKey: 'chave-quota-criacao'),
+        prefix: uniquePrefix,
+        suffix: 'Pergunta?',
+      );
+      expect(answer, 'Resposta sem cache.');
+      expect(paths.where((p) => p.endsWith('/cachedContents')), hasLength(1));
+      await client.generateTextWithCachedPrefix(
+        config.copyWith(geminiApiKey: 'chave-quota-criacao'),
+        prefix: uniquePrefix,
+        suffix: 'Outra?',
+      );
+      expect(paths.where((p) => p.endsWith('/cachedContents')), hasLength(1));
+    });
+
+    test('quota de geração propaga, na criação e no uso', () async {
+      // Creation quota fell back to the plain send, and the plain
+      // generation meets the account's real quota: that propagates.
+      final client = GeminiSummaryClient(
+        client: MockClient((request) async {
+          return http.Response('{"error":"quota"}', 429);
+        }),
+      );
+      await expectLater(
+        client.generateTextWithCachedPrefix(
+          config.copyWith(geminiApiKey: 'chave-quota-geracao'),
+          prefix:
+              '$prefix quota geração ${DateTime.now().microsecondsSinceEpoch}',
+          suffix: 'Pergunta?',
+        ),
+        throwsA(
+          isA<SummaryException>().having(
+            (e) => e.failure,
+            'failure',
+            SummaryFailure.quota,
+          ),
+        ),
+      );
+
+      // Quota while *using* a good handle propagates without a
+      // second, plain generation being bought.
+      var generates = 0;
+      final cachedClient = GeminiSummaryClient(
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/cachedContents')) {
+            return http.Response(
+              jsonEncode({
+                'name': 'cachedContents/bom',
+                'expireTime': DateTime.now()
+                    .add(const Duration(hours: 1))
+                    .toUtc()
+                    .toIso8601String(),
+              }),
+              200,
+            );
+          }
+          generates++;
+          return http.Response('{"error":"quota"}', 429);
+        }),
+      );
+      await expectLater(
+        cachedClient.generateTextWithCachedPrefix(
+          config.copyWith(geminiApiKey: 'chave-quota-uso'),
+          prefix: '$prefix quota uso ${DateTime.now().microsecondsSinceEpoch}',
+          suffix: 'Pergunta?',
+        ),
+        throwsA(
+          isA<SummaryException>().having(
+            (e) => e.failure,
+            'failure',
+            SummaryFailure.quota,
+          ),
+        ),
+      );
+      expect(generates, 1);
+    });
+
+    test('cache recusado pelo provedor cai pro envio normal', () async {
+      final paths = <String>[];
+      final client = GeminiSummaryClient(
+        client: MockClient((request) async {
+          paths.add(request.url.path);
+          if (request.url.path.endsWith('/cachedContents')) {
+            return http.Response('{"error":"unsupported"}', 400);
+          }
+          return geminiAnswer('Resposta sem cache.');
+        }),
+      );
+      final uniquePrefix =
+          '$prefix recusado ${DateTime.now().microsecondsSinceEpoch}';
+      final answer = await client.generateTextWithCachedPrefix(
+        config.copyWith(geminiApiKey: 'chave-cache-recusado'),
         prefix: uniquePrefix,
         suffix: 'Pergunta?',
       );
@@ -233,7 +328,7 @@ void main() {
       expect(paths.where((p) => p.endsWith('/cachedContents')), hasLength(1));
       // Second question does not retry the refused cache creation.
       await client.generateTextWithCachedPrefix(
-        config.copyWith(geminiApiKey: 'chave-free-tier'),
+        config.copyWith(geminiApiKey: 'chave-cache-recusado'),
         prefix: uniquePrefix,
         suffix: 'Outra?',
       );
@@ -287,7 +382,8 @@ void main() {
     final client = GeminiSummaryClient(
       client: MockClient((request) async {
         if (request.url.path.endsWith('/cachedContents')) {
-          return http.Response('{}', 429);
+          // Cache refused by the provider: plain send, as before.
+          return http.Response('{}', 400);
         }
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         final parts =
@@ -385,6 +481,294 @@ void main() {
         suffix: 'Pergunta?',
       );
       expect(answer, 'Resposta sem cache.');
+    });
+  });
+
+  group('revisão pré-beta.2', () {
+    test('admissões comuns em português viram botão', () {
+      for (final admission in [
+        'Não encontrei essa informação no material.',
+        'Isso não aparece no trecho que recebi.',
+        'Não há menção a isso no que foi fornecido.',
+        'Estou sem informação para responder.',
+      ]) {
+        final parsed = parseAiChatAnswer('$admission [[NEEDS_FULL_DOCUMENT]]');
+        expect(parsed.needsFullDocument, isTrue, reason: admission);
+      }
+    });
+
+    test('marcador embrulhado em markdown não deixa **** visível', () {
+      for (final wrapped in [
+        '**[[NEEDS_FULL_DOCUMENT]]**',
+        '*[[NEEDS_FULL_DOCUMENT]]*',
+        '__[[NEEDS_FULL_DOCUMENT]]__',
+        '`[[NEEDS_FULL_DOCUMENT]]`',
+      ]) {
+        final parsed = parseAiChatAnswer('Não encontrei. $wrapped');
+        expect(parsed.needsFullDocument, isTrue, reason: wrapped);
+        expect(parsed.text, 'Não encontrei.', reason: wrapped);
+        expect(parsed.text, isNot(contains('*')), reason: wrapped);
+      }
+    });
+
+    test('critério de escalada desconta trecho, não o entorno', () {
+      // The escalation send discards the surroundings as duplication
+      // inside the full document, so they must not count against
+      // offering it: a borderline document the send fits would
+      // otherwise never be offered.
+      const budget = 100000;
+      final exactFit = budget - aiChatPromptSkeletonChars - 10 - 20 - 500;
+      expect(
+        aiChatEscalationPossible(
+          documentChars: exactFit,
+          budgetChars: budget,
+          questionChars: 10,
+          excerptChars: 20,
+        ),
+        isTrue,
+      );
+      expect(
+        aiChatEscalationPossible(
+          documentChars: exactFit + 1,
+          budgetChars: budget,
+          questionChars: 10,
+          excerptChars: 20,
+        ),
+        isFalse,
+      );
+    });
+
+    test('documento limítrofe com entorno ainda oferece escalada', () async {
+      // Fits the escalation send (surroundings discarded) but not
+      // document + surroundings: the marker must be offered.
+      final content =
+          '${'enchimento ' * 4000}\n\nEle arrancou a folha de abril.\n\n'
+          '${'enchimento ' * 4000}';
+      const question = 'pq ele arranca a folha';
+      const excerpt = 'Ele arrancou a folha de abril.';
+      final budget =
+          content.length +
+          aiChatPromptSkeletonChars +
+          'Episódio'.length +
+          question.length +
+          excerpt.length +
+          1000;
+      final prompts = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc(content),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: question,
+        excerpt: excerpt,
+        localeTag: 'pt-BR',
+        budgetChars: budget,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return 'Não encontrei no trecho. [[NEEDS_FULL_DOCUMENT]]';
+        },
+      );
+      expect(prompts.single, contains(aiChatNeedsFullDocumentMarker));
+      expect(parseAiChatAnswer(answer).needsFullDocument, isTrue);
+    });
+
+    test('documento que nunca cabe não oferece nem aceita escalada', () async {
+      final prompts = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc('${'enchimento ' * 8000}Ele arrancou a folha.'),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: 'pq ele arranca',
+        excerpt: 'Ele arrancou a folha.',
+        localeTag: 'pt-BR',
+        // Far below the document: escalation can never fit.
+        budgetChars: 14000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return 'Não encontrei no trecho. [[NEEDS_FULL_DOCUMENT]]';
+        },
+      );
+      // The marker was not offered in the prompt...
+      expect(prompts.single, isNot(contains(aiChatNeedsFullDocumentMarker)));
+      // ...and the unsolicited one does not become a flag/button.
+      expect(answer, isNot(contains(aiChatNeedsFullDocumentMarker)));
+      expect(parseAiChatAnswer(answer).needsFullDocument, isFalse);
+    });
+
+    test('escalada descarta o entorno duplicado e recalcula', () async {
+      final content =
+          'INICIO ${'enchimento ' * 3000}\n\nANTES-UNICO do sino.\n\n'
+          'Ele arrancou a folha de abril.\n\nDEPOIS da cena.\n\n'
+          '${'enchimento ' * 3000}FIM';
+      const question = 'pq ele arranca a folha';
+      const excerpt = 'Ele arrancou a folha de abril.';
+      // Fits only once the surroundings (reserved next to the full
+      // document before) are discarded as duplication.
+      final budget =
+          content.length +
+          aiChatPromptSkeletonChars +
+          'Episódio'.length +
+          question.length +
+          excerpt.length +
+          1000;
+      final prompts = <String>[];
+      await answerDocumentQuestion(
+        document: doc(content),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: question,
+        excerpt: excerpt,
+        localeTag: 'pt-BR',
+        budgetChars: budget,
+        forceFullDocument: true,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return 'Resposta.';
+        },
+      );
+      final prompt = prompts.single;
+      expect(prompt, contains('The full document is provided'));
+      expect(prompt, contains('INICIO'));
+      expect(prompt, contains('FIM'));
+      // The surroundings stretch travels once, inside the document.
+      expect('ANTES-UNICO'.allMatches(prompt), hasLength(1));
+    });
+
+    test('extração tem teto de rodadas e chamadas', () async {
+      var calls = 0;
+      final answer = await answerDocumentQuestion(
+        document: doc('palavra ' * 30000),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: 'Quem aparece?',
+        localeTag: 'pt-BR',
+        budgetChars: 14000,
+        generate: (prompt) async {
+          calls++;
+          // Extracts as verbose as the parts themselves: without a
+          // cap the rounds would repeat forever.
+          return prompt.contains('extract only') ? 'extrato ' * 2500 : 'Ana.';
+        },
+      );
+      expect(answer, 'Ana.');
+      expect(calls, lessThanOrEqualTo(aiChatMaxExtractionCalls + 1));
+    });
+
+    test('extração amostra partes em vez de centenas de chamadas', () async {
+      final prompts = <String>[];
+      final answer = await answerDocumentQuestion(
+        document: doc('palavra ' * 125000),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: 'Quem aparece?',
+        localeTag: 'pt-BR',
+        budgetChars: 14000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return prompt.contains('extract only') ? 'Ana aparece.' : 'Ana.';
+        },
+      );
+      expect(answer, 'Ana.');
+      expect(
+        prompts.where((p) => p.contains('extract only')),
+        hasLength(aiChatMaxExtractionCalls),
+      );
+      // The final prompt admits only a sample was read.
+      expect(prompts.last, contains('capped sample'));
+    });
+
+    test('auth e rede na criação do cache caem pro envio normal', () async {
+      for (final (key, failure) in [
+        ('chave-auth-criacao', SummaryFailure.authentication),
+        ('chave-rede-criacao', SummaryFailure.network),
+      ]) {
+        var generates = 0;
+        final client = GeminiSummaryClient(
+          client: MockClient((request) async {
+            if (request.url.path.endsWith('/cachedContents')) {
+              if (failure == SummaryFailure.authentication) {
+                return http.Response('{}', 401);
+              }
+              throw http.ClientException('sem rede');
+            }
+            generates++;
+            return geminiAnswer('Não devia gerar.');
+          }),
+        );
+        // Cache is an optimization, never a dependency: a
+        // cache-specific 403 or a transient network failure on
+        // creation must not kill a question the plain send answers.
+        final answer = await client.generateTextWithCachedPrefix(
+          config.copyWith(geminiApiKey: key),
+          prefix: 'documento ' * 2000,
+          suffix: 'Pergunta?',
+        );
+        expect(answer, 'Não devia gerar.');
+        expect(generates, 1);
+      }
+    });
+
+    test('falha não-cache no uso propaga e mantém o handle', () async {
+      var creates = 0;
+      var cachedGenerates = 0;
+      var failNext = true;
+      final client = GeminiSummaryClient(
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/cachedContents')) {
+            creates++;
+            return http.Response(
+              jsonEncode({
+                'name': 'cachedContents/bom',
+                'expireTime': DateTime.now()
+                    .add(const Duration(hours: 1))
+                    .toUtc()
+                    .toIso8601String(),
+              }),
+              200,
+            );
+          }
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (body.containsKey('cachedContent')) cachedGenerates++;
+          if (failNext) {
+            failNext = false;
+            // Empty result: not the cache's fault.
+            return http.Response(jsonEncode({'candidates': <Object>[]}), 200);
+          }
+          return geminiAnswer('Resposta com cache.');
+        }),
+      );
+      final uniqueConfig = config.copyWith(geminiApiKey: 'chave-uso-vazio');
+      final uniquePrefix =
+          'documento inteiro ${DateTime.now().microsecondsSinceEpoch} ' * 1000;
+      await expectLater(
+        client.generateTextWithCachedPrefix(
+          uniqueConfig,
+          prefix: uniquePrefix,
+          suffix: 'Pergunta?',
+        ),
+        throwsA(
+          isA<SummaryException>().having(
+            (e) => e.failure,
+            'failure',
+            SummaryFailure.emptyResult,
+          ),
+        ),
+      );
+      // The handle survived and no refusal was marked: the next
+      // question reuses the same cache instead of recreating it or
+      // falling back to a plain send.
+      final answer = await client.generateTextWithCachedPrefix(
+        uniqueConfig,
+        prefix: uniquePrefix,
+        suffix: 'Outra?',
+      );
+      expect(answer, 'Resposta com cache.');
+      expect(creates, 1);
+      expect(cachedGenerates, 2);
     });
   });
 }

@@ -17,6 +17,20 @@ const aiChatNeedsContextMarker = '[[NEEDS_CONTEXT]]';
 /// "send the full document" button that re-asks the last question.
 const aiChatNeedsFullDocumentMarker = '[[NEEDS_FULL_DOCUMENT]]';
 
+/// Removes [marker] from [raw], including a Markdown wrapper glued
+/// around it alone (`**[[NEEDS_FULL_DOCUMENT]]**`): removing only the
+/// marker there left a visible `****` in the saved answer. A wrapper
+/// pair that also wraps prose is left alone — only the marker goes.
+String stripAiChatMarker(String raw, String marker) {
+  final escaped = RegExp.escape(marker);
+  return raw
+      .replaceAll(RegExp('(\\*\\*|__|\\*|_|~~|`)\\s*$escaped\\s*\\1'), '')
+      .replaceAll(marker, '')
+      // An emphasis pair emptied by the removal above (`****` and
+      // friends) is protocol debris, never prose.
+      .replaceAll(RegExp(r'\*\*\*\*|____|~~~~'), '');
+}
+
 /// Splits a raw model answer into the text to show and whether it asked
 /// for additional context.
 ///
@@ -35,13 +49,15 @@ const aiChatNeedsFullDocumentMarker = '[[NEEDS_FULL_DOCUMENT]]';
 ) {
   final trimmed = raw.trim();
   bool trailing(String marker) =>
-      RegExp('${RegExp.escape(marker)}[\\s.!?\\])}]*\$').hasMatch(trimmed);
-  final text = trimmed
-      .replaceAll(aiChatNeedsContextMarker, '')
-      .replaceAll(aiChatNeedsFullDocumentMarker, '')
-      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-      .trim();
+      RegExp('${RegExp.escape(marker)}[\\s.!?\\])}*_~`]*\$').hasMatch(trimmed);
+  final text =
+      stripAiChatMarker(
+            stripAiChatMarker(trimmed, aiChatNeedsContextMarker),
+            aiChatNeedsFullDocumentMarker,
+          )
+          .replaceAll(RegExp(r'[ \t]+\n'), '\n')
+          .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+          .trim();
   final admitted = _saysItCouldNotAnswer(text);
   return (
     text: text,
@@ -93,6 +109,14 @@ bool _saysItCouldNotAnswer(String text) {
     'não dá pra saber',
     'não tenho como saber',
     'não é possível responder',
+    'não encontrei',
+    'nao encontrei',
+    'não aparece no trecho',
+    'nao aparece no trecho',
+    'não há menção',
+    'nao ha mencao',
+    'sem informação',
+    'sem informacao',
     'material fornecido não',
     'trecho fornecido não',
     'não foi suficiente',
@@ -124,6 +148,58 @@ int aiChatBudgetChars({required bool local, int localChunkChars = 14000}) =>
 /// supporting context and must not crowd it out.
 int aiChatAttachmentBudgetChars(int budgetChars) =>
     (budgetChars * 0.4).round().clamp(0, 80000);
+
+/// The fixed instruction/labels overhead of a chat prompt, measured
+/// once from the real prompt skeleton (the excerpt variant carries
+/// the longest instruction, the escalation protocol) instead of
+/// guessed, so budgets hold by construction.
+final int aiChatPromptSkeletonChars = aiChatPrompt(
+  title: '',
+  localeTag: 'pt-BR',
+  mainContext: '',
+  mainIsSummary: false,
+  mainIsExcerpt: true,
+  attachments: const [],
+  history: const [],
+  question: '',
+).length;
+
+/// Whether the full document could actually be sent on escalation:
+/// it must fit the budget next to the instruction skeleton, the
+/// question and the referenced passage. Offering the escalation
+/// marker (or its button) when this is false loops extracts ->
+/// marker -> extracts for a document that never fits. The passage's
+/// surroundings are not counted: the escalation discards them as
+/// duplication inside the full document, so discounting them here
+/// would refuse documents the escalation send itself fits. History
+/// and attachments are not counted either: on escalation they give
+/// way before the document does.
+bool aiChatEscalationPossible({
+  required int documentChars,
+  required int budgetChars,
+  int titleChars = 0,
+  int questionChars = 0,
+  int excerptChars = 0,
+}) =>
+    documentChars <=
+    budgetChars -
+        aiChatPromptSkeletonChars -
+        titleChars.clamp(0, 200) -
+        // The send caps question/excerpt at 30%/20% of the budget;
+        // counting their raw saved lengths here refused documents
+        // the escalation send itself fits (local budgets).
+        questionChars.clamp(0, (budgetChars * 0.3).round()) -
+        excerptChars.clamp(0, (budgetChars * 0.2).round()) -
+        500;
+
+/// Caps for the extraction path: a model that keeps returning
+/// extracts as large as its parts must not loop rounds (each one
+/// paid, on Gemini) forever, and a huge document must not fan out
+/// into hundreds of extraction calls for one question. Past the
+/// caps the answer is built from what was extracted (sampled across
+/// the document when parts had to be left out), truncated to fit.
+const aiChatMaxExtractionRounds = 3;
+const aiChatMaxExtractionCalls = 48;
 
 /// Outcome of fitting chosen documents' summaries into the budget.
 class AiChatContextPlan {
@@ -500,6 +576,10 @@ List<AiChatMessage> capAiChatHistory(
 /// and even when it does, the surroundings point at where to look.
 /// Returns null when the passage is not found verbatim (edited since
 /// it was selected); the excerpt alone still goes in the prompt.
+///
+/// Known limitation: the selection carries no offset, so a passage
+/// that occurs more than once gets the surroundings of its first
+/// occurrence, which may not be the one the user pointed at.
 String? excerptSurroundings(
   String content,
   String excerpt, {
@@ -631,19 +711,7 @@ Future<String> answerDocumentQuestion({
   // prompt skeleton instead of guessed, so the budget holds by
   // construction rather than by approximation.
   final promptTitle = capAiChatText(document.title, 200);
-  final skeletonChars = aiChatPrompt(
-    title: promptTitle,
-    localeTag: localeTag,
-    mainContext: '',
-    mainIsSummary: false,
-    // The excerpt variant carries the longest instruction (the
-    // escalation protocol); measuring it keeps the budget honest
-    // for every variant.
-    mainIsExcerpt: true,
-    attachments: const [],
-    history: const [],
-    question: '',
-  ).length;
+  final skeletonChars = aiChatPromptSkeletonChars + promptTitle.length;
 
   int attachmentChars(AiChatContextAttachment attachment) =>
       attachment.summaryText.length +
@@ -726,34 +794,51 @@ Future<String> answerDocumentQuestion({
     excerptContext = null;
     excerptMode = false;
   }
-  if (forceFullDocument && document.content.length > mainBudget) {
-    // Escalation means the full document, not another round of
-    // extracts: history and attachments give way before it does.
-    cappedHistory = const [];
-    while (fittedAttachments.isNotEmpty &&
-        document.content.length > budgetChars - reservedChars()) {
-      final dropped = fittedAttachments.removeLast();
-      fittedAttachmentChars -= attachmentChars(dropped);
-      droppedTitles.add(dropped.title);
-    }
-    if (droppedTitles.isNotEmpty) {
-      onAttachmentsDropped?.call(droppedTitles);
-    }
+  if (forceFullDocument) {
+    // Escalation sends the full document, which already contains
+    // the surroundings: keeping them under the question would send
+    // that stretch twice and could push a borderline document into
+    // extraction. Discard and recalculate before anything else
+    // gives way.
+    excerptContext = null;
     mainBudget = (budgetChars - reservedChars()).clamp(0, budgetChars);
+    if (document.content.length > mainBudget) {
+      // Escalation means the full document, not another round of
+      // extracts: history and attachments give way before it does.
+      cappedHistory = const [];
+      while (fittedAttachments.isNotEmpty &&
+          document.content.length > budgetChars - reservedChars()) {
+        final dropped = fittedAttachments.removeLast();
+        fittedAttachmentChars -= attachmentChars(dropped);
+        droppedTitles.add(dropped.title);
+      }
+      if (droppedTitles.isNotEmpty) {
+        onAttachmentsDropped?.call(droppedTitles);
+      }
+      mainBudget = (budgetChars - reservedChars()).clamp(0, budgetChars);
+    }
   }
   // The escalation marker is only offered when the full document
-  // could actually be sent next: offering it for a document above
-  // the whole budget would loop extracts -> marker -> extracts.
+  // could actually be sent next — next to the passage, not just
+  // the question: offering it for a document that never fits would
+  // loop extracts -> marker -> extracts. An escalation already in
+  // flight never re-offers it either.
   final canEscalate =
-      document.content.length <=
-      budgetChars - skeletonChars - cappedQuestion.length - 500;
+      !forceFullDocument &&
+      aiChatEscalationPossible(
+        documentChars: document.content.length,
+        budgetChars: budgetChars,
+        titleChars: promptTitle.length,
+        questionChars: cappedQuestion.length,
+        excerptChars: cappedExcerpt?.length ?? 0,
+      );
 
   Future<String> ask(
     String mainContext, {
     required bool mainIsSummary,
     bool mainIsExtracts = false,
     bool mainIsExcerpt = false,
-  }) {
+  }) async {
     onProgress?.call(0, 1);
     final parts = aiChatPromptParts(
       title: promptTitle,
@@ -772,10 +857,17 @@ Future<String> answerDocumentQuestion({
       excerptContext: mainIsExcerpt ? null : excerptContext,
     );
     final isFullDocument = !mainIsSummary && !mainIsExtracts && !mainIsExcerpt;
-    if (isFullDocument && generateWithPrefix != null) {
-      return generateWithPrefix(parts.prefix, parts.suffix);
+    final raw = isFullDocument && generateWithPrefix != null
+        ? await generateWithPrefix(parts.prefix, parts.suffix)
+        : await generate(parts.prefix + parts.suffix);
+    // An unsolicited escalation marker must not become a button:
+    // when escalation was never offered (the document never fits,
+    // or this already was the escalation) or the full document is
+    // what was just sent, there is nothing more to escalate to.
+    if (!canEscalate || isFullDocument) {
+      return stripAiChatMarker(raw, aiChatNeedsFullDocumentMarker);
     }
-    return generate(parts.prefix + parts.suffix);
+    return raw;
   }
 
   if (excerptMode) {
@@ -827,8 +919,34 @@ Future<String> answerDocumentQuestion({
   final chunkChars = (budgetChars - extractionOverhead).clamp(1000, 100000);
   var parts = splitSummaryChunks(document.content, maxChars: chunkChars);
   var done = 0;
+  var calls = 0;
+  var rounds = 0;
+  var sampled = false;
+  // Bounded work: at most [aiChatMaxExtractionCalls] extraction
+  // calls in at most [aiChatMaxExtractionRounds] rounds, however
+  // large the document or however verbose the extracts come back.
+  // Parts past the call budget are sampled evenly across the
+  // document (first and last included) instead of silently taking
+  // only its beginning, and the final prompt says so.
+  List<String> cappedParts(List<String> all) {
+    final allowed = aiChatMaxExtractionCalls - calls;
+    if (all.length <= allowed) return all;
+    sampled = true;
+    if (allowed <= 1) return [all.first];
+    // Floor, not round: with the cap just below the part count,
+    // rounding lands two samples on the same part and wastes a
+    // paid call re-extracting it. The step is above 1 here, so
+    // floored indices never repeat, and the last sample is exact.
+    return [
+      for (var i = 0; i < allowed; i++)
+        all[(i * (all.length - 1) / (allowed - 1)).floor()],
+    ];
+  }
+
+  parts = cappedParts(parts);
   var total = parts.length + 1;
   while (true) {
+    rounds++;
     final extractionPrompts = [
       for (var i = 0; i < parts.length; i++)
         'From the document part below, extract only the passages and '
@@ -841,6 +959,7 @@ Future<String> answerDocumentQuestion({
             '${parts.length}\n\n---\n${parts[i]}',
     ];
     onProgress?.call(done, total);
+    calls += extractionPrompts.length;
     final rawExtracts = generateBatch != null
         ? await generateBatch(extractionPrompts)
         : [for (final prompt in extractionPrompts) await generate(prompt)];
@@ -852,13 +971,24 @@ Future<String> answerDocumentQuestion({
           extract.trim(),
     ];
     final joined = extracts.join('\n\n');
-    if (joined.length <= mainBudget || parts.length == 1) {
+    if (joined.length <= mainBudget ||
+        parts.length == 1 ||
+        rounds >= aiChatMaxExtractionRounds ||
+        calls >= aiChatMaxExtractionCalls) {
+      // Past the caps the extracts are truncated to fit below
+      // instead of another round being bought.
       onProgress?.call(done, total);
-      final overview = summary.isEmpty
-          ? ''
-          : 'Saved summary of the document:\n'
-                '${capAiChatText(summary, (mainBudget * 0.3).round())}'
-                '\n\nPassages extracted for this question:\n';
+      final overview =
+          (summary.isEmpty
+              ? ''
+              : 'Saved summary of the document:\n'
+                    '${capAiChatText(summary, (mainBudget * 0.3).round())}'
+                    '\n\nPassages extracted for this question:\n') +
+          (sampled
+              ? '(Only a capped sample of the document parts was '
+                    'extracted; parts of the document were not read '
+                    'for this question.)\n\n'
+              : '');
       final extractsBudget = (mainBudget - overview.length).clamp(
         0,
         mainBudget,
@@ -877,7 +1007,7 @@ Future<String> answerDocumentQuestion({
       onProgress?.call(total, total);
       return answer;
     }
-    parts = splitSummaryChunks(joined, maxChars: chunkChars);
+    parts = cappedParts(splitSummaryChunks(joined, maxChars: chunkChars));
     total += parts.length;
   }
 }

@@ -847,6 +847,15 @@
     }
   },
   "summaryBatchNothing": "Nothing to generate in this selection.",
+  "summaryBatchTooLarge": "Selection too large to classify here without freezing the screen. Select fewer documents to continue — nothing was cut from the list.",
+  "summaryBatchDetailMore": "{count, plural, =1{+1 document in this batch} other{+{count} documents in this batch}}",
+  "@summaryBatchDetailMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "summaryBatchNoKey": "Gemini is chosen, but the API key is missing.",
   "summaryBatchNoConsent": "Sending the documents to Google (Gemini) still needs your permission.",
   "summaryBatchLocalMissing": "The on-device model has not been downloaded on this device yet.",
@@ -1001,7 +1010,7 @@
   "aiChatNeedsContext": "Send additional context",
   "aiChatNeedsContextHint": "The AI could not find the answer in the current material. You can attach summaries of other documents so it understands the context.",
   "aiChatNeedsFullDocument": "Send the full document",
-  "aiChatNeedsFullDocumentHint": "The AI only received the passage and its surroundings, and that was not enough. You can send the full document so it answers again.",
+  "aiChatNeedsFullDocumentHint": "The AI could not find the answer in the material it received. You can send the full document so it answers again.",
   "aiChatContextTitle": "Additional context",
   "aiChatContextDescription": "Choose documents to attach. What goes to the AI is each one's summary, never the full text. If one has no summary yet, it is generated first and saved as that document's normal summary.",
   "aiChatContextHasSummary": "Saved summary · will be attached",

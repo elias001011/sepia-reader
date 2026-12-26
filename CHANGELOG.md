@@ -1,5 +1,16 @@
 # Histórico
 
+## 3.0.0-beta.2 — 2026-12-26 (pre-release)
+
+- **Beta da 3.0, só para teste**: não é oferecida pela atualização automática do aplicativo nem pelo atualizador do servidor; a 2.11.0 segue sendo a versão estável. Inclui tudo da beta.1 (visual unificado, animações, resumos em lote).
+- **Chat de IA entende o documento**: pergunta geral manda o documento inteiro ao Gemini (orçamento de 600 mil caracteres; antes um episódio longo caía para o resumo salvo e a IA respondia sem ter lido). Pergunta com trecho referenciado manda o trecho com o entorno. Se mesmo assim não bastar, a resposta ganha o botão **Enviar documento completo**. O marcador interno de contexto não vaza mais para a tela nem para o histórico.
+- **Cache do Gemini**: o documento sobe uma vez e as perguntas seguintes reusam por até uma hora, com retorno automático ao envio normal se o cache for recusado. Como o cache guarda o documento no Google por esse tempo, o consentimento foi atualizado (v3) e precisa ser aceito de novo nas configurações antes do Gemini voltar.
+- **Capítulos**: `###` entra como subcapítulo indentado na lista de Capítulos e no Ouvir; `####` para baixo continua fora.
+- **Editor seco e compacto**: sem cartão flutuante empilhado, cabeçalho enxuto no espírito de antes com acabamento moderno. Selecionar texto não abre mais o teclado — só o toque explícito para escrever.
+- **Biblioteca**: os `...` dos cartões alinhados entre documentos e pastas.
+- **Exportar no Android**: o arquivo sempre saiu com conteúdo; o gerenciador do sistema às vezes mostra 0 B por tamanho desatualizado no registro dele. O aplicativo agora espera esse registro atualizar e pede a reindexação — confira no seu aparelho.
+- Correções da revisão desde a 2.11.0: lote de resumos, sincronização (tombstone vence relógio adiantado), atualizador do servidor a partir de versão beta e robustez geral.
+
 ## 3.0.0-beta.1 — 2026-12-19 (pre-release)
 
 - **Beta da 3.0, só para teste**: não é oferecida pela atualização automática do aplicativo nem pelo atualizador do servidor; a 2.11.0 segue sendo a versão estável.

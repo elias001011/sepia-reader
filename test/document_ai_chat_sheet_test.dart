@@ -249,4 +249,193 @@ void main() {
     }
     controller.dispose();
   });
+
+  group('escalada pré-beta.2', () {
+    Future<AppController> seededController() async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      await controller.aiSummaryConfig.save(
+        const AiSummaryConfig(
+          mode: AiSummaryMode.gemini,
+          geminiApiKey: 'chave-de-teste',
+          geminiConsentVersion: currentGeminiConsentVersion,
+        ),
+      );
+      return controller;
+    }
+
+    GeminiSummaryClient fakeClient(
+      List<String> prompts,
+      String? Function(String prompt) answer,
+    ) => GeminiSummaryClient(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/cachedContents')) {
+          return http.Response('{}', 400);
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final parts =
+            ((body['contents'] as List).first as Map)['parts'] as List;
+        final prompt = (parts.first as Map)['text'] as String;
+        prompts.add(prompt);
+        final text = answer(prompt);
+        if (text == null) return http.Response('{}', 500);
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'content': {
+                  'parts': [
+                    {'text': text},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+
+    Future<void> idle(WidgetTester tester, AppController c, String id) async {
+      for (var i = 0; i < 200 && c.aiChatGeneration.isRunning(id); i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    }
+
+    testWidgets('retry não herda escalada de pergunta antiga', (tester) async {
+      final controller = await seededController();
+      // runAsync: persisting a document this size yields on a
+      // zero timer, which fake-async never fires while the test
+      // body itself is awaiting the write.
+      final document = (await tester.runAsync(
+        () => controller.createDocument(
+          title: 'Episódio',
+          content:
+              '${'longe ' * 6000}\n\nEle arrancou a folha de abril.\n\n'
+              '${'longe ' * 6000}',
+        ),
+      ))!;
+      final config = await controller.aiSummaryConfig.load();
+      final prompts = <String>[];
+      var failSecond = true;
+      final client = fakeClient(prompts, (prompt) {
+        // The current question ends the prompt; the history above it
+        // also mentions "pergunta um" on later questions.
+        if (prompt.trim().endsWith('pergunta um')) {
+          return 'Não encontrei no trecho. [[NEEDS_FULL_DOCUMENT]]';
+        }
+        if (failSecond) {
+          failSecond = false;
+          return null;
+        }
+        return 'Resposta dois.';
+      });
+      await controller.startAiChatQuestion(
+        document: document,
+        config: config,
+        localeTag: 'pt-BR',
+        question: 'pergunta um',
+        excerpt: 'Ele arrancou a folha de abril.',
+        client: client,
+      );
+      await idle(tester, controller, document.id);
+      expect(
+        controller
+            .aiChatForDocument(document.id)!
+            .messages
+            .last
+            .needsFullDocument,
+        isTrue,
+      );
+      // A newer question fails; its retry must not inherit the
+      // escalation the older answer asked for.
+      await controller.startAiChatQuestion(
+        document: document,
+        config: config,
+        localeTag: 'pt-BR',
+        question: 'pergunta dois',
+        excerpt: 'Ele arrancou a folha de abril.',
+        client: client,
+      );
+      await idle(tester, controller, document.id);
+
+      await tester.pumpWidget(
+        app(
+          DocumentAiChatSheet(
+            controller: controller,
+            documentId: document.id,
+            client: client,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tentar de novo'));
+      await idle(tester, controller, document.id);
+      await tester.pumpAndSettle();
+      expect(prompts.last, contains('Passage and its surroundings'));
+      expect(prompts.last, isNot(contains('The full document is provided')));
+      expect(
+        controller.aiChatForDocument(document.id)!.messages.last.text,
+        'Resposta dois.',
+      );
+      controller.dispose();
+    });
+
+    testWidgets('botão de documento completo some quando não cabe', (
+      tester,
+    ) async {
+      final controller = await seededController();
+      // runAsync: persisting a document this size yields on a
+      // zero timer, which fake-async never fires while the test
+      // body itself is awaiting the write.
+      final document = (await tester.runAsync(
+        () => controller.createDocument(
+          title: 'Episódio',
+          content:
+              '${'longe ' * 6000}\n\nEle arrancou a folha de abril.\n\n'
+              '${'longe ' * 6000}',
+        ),
+      ))!;
+      final config = await controller.aiSummaryConfig.load();
+      final prompts = <String>[];
+      final client = fakeClient(
+        prompts,
+        (_) => 'Não encontrei no trecho. [[NEEDS_FULL_DOCUMENT]]',
+      );
+      await controller.startAiChatQuestion(
+        document: document,
+        config: config,
+        localeTag: 'pt-BR',
+        question: 'pq ele arranca',
+        excerpt: 'Ele arrancou a folha de abril.',
+        client: client,
+      );
+      await idle(tester, controller, document.id);
+      await tester.pumpWidget(
+        app(
+          DocumentAiChatSheet(
+            controller: controller,
+            documentId: document.id,
+            client: client,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Enviar documento completo'), findsOneWidget);
+      // The hint no longer claims only the passage was received.
+      expect(find.textContaining('só o trecho'), findsNothing);
+
+      // The document grows past any budget: the saved request must
+      // not keep offering a send that can never fit.
+      await tester.runAsync(
+        () =>
+            controller.updateDocument(document.copyWith(content: 'x' * 700000)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Enviar documento completo'), findsNothing);
+      controller.dispose();
+    });
+  });
 }

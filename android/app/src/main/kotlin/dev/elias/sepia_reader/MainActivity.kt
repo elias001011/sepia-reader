@@ -2,13 +2,18 @@ package dev.elias.sepia_reader
 
 import android.app.Activity
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -22,6 +27,7 @@ class MainActivity : FlutterActivity() {
     // success is reported back to Dart.
     private var pendingResult: MethodChannel.Result? = null
     private var pendingBytes: ByteArray? = null
+    private var pendingMimeType: String? = null
     private var exportChannel: MethodChannel? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -49,6 +55,7 @@ class MainActivity : FlutterActivity() {
             }
             pendingResult = result
             pendingBytes = bytes
+            pendingMimeType = mimeType
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = mimeType
@@ -92,8 +99,10 @@ class MainActivity : FlutterActivity() {
         if (requestCode != EXPORT_REQUEST) return
         val result = pendingResult ?: return
         val bytes = pendingBytes ?: ByteArray(0)
+        val mimeType = pendingMimeType
         pendingResult = null
         pendingBytes = null
+        pendingMimeType = null
         if (resultCode != Activity.RESULT_OK) {
             // Cancelled in the picker: Dart maps null to
             // ExportOutcome.cancelled, same as before.
@@ -108,7 +117,7 @@ class MainActivity : FlutterActivity() {
         try {
             ioExecutor.execute {
                 try {
-                    val written = writeAndVerify(uri, bytes)
+                    val written = writeAndVerify(uri, bytes, mimeType)
                     answer { result.success(written) }
                 } catch (error: Throwable) {
                     // Throwable, not just Exception: an Error (OOM on
@@ -150,6 +159,7 @@ class MainActivity : FlutterActivity() {
         val result = pendingResult
         pendingResult = null
         pendingBytes = null
+        pendingMimeType = null
         result?.error(code, message, null)
     }
 
@@ -157,21 +167,56 @@ class MainActivity : FlutterActivity() {
     /// when the file on the other side is not exactly what was sent —
     /// a 0-byte or truncated export must surface as an error, never
     /// as success.
-    private fun writeAndVerify(uri: Uri, bytes: ByteArray): Int {
+    private fun writeAndVerify(uri: Uri, bytes: ByteArray, mimeType: String?): Int {
         // "wt" truncates an existing file the picker handed back.
         // A provider that refuses the mode gets the plain open; the
         // size check below still catches an append-mode surprise.
-        val stream = try {
-            contentResolver.openOutputStream(uri, "wt")
+        // The descriptor is opened directly (openOutputStream is a
+        // wrapper around exactly this) so the write can be flushed
+        // and synced before close: providers that refresh their
+        // size column from a close listener — DownloadProvider
+        // updates total_bytes from file.length() there — must
+        // measure the final file, not a still-flushing one.
+        val descriptor = try {
+            contentResolver.openFileDescriptor(uri, "wt")
         } catch (_: Exception) {
-            contentResolver.openOutputStream(uri)
+            contentResolver.openFileDescriptor(uri, "w")
         } ?: throw IllegalStateException("could not open the chosen file for writing")
-        stream.use { it.write(bytes) }
+        descriptor.use { parcel ->
+            // Unbuffered, and deliberately not closed on its own:
+            // closing the parcel descriptor is the one close the
+            // provider sees.
+            val stream = FileOutputStream(parcel.fileDescriptor)
+            stream.write(bytes)
+            stream.flush()
+            try {
+                parcel.fileDescriptor.sync()
+            } catch (_: Exception) {
+                // Pipe-backed providers (cloud drives) cannot sync;
+                // the close below is still their commit signal.
+            }
+        }
         val expected = bytes.size.toLong()
-        var size = querySize(uri)
+        var reported = querySize(uri)
+        // DownloadProvider refreshes total_bytes from an async
+        // close listener; querying immediately after close races
+        // it and almost always reads the stale 0. Give it a short
+        // window to land before deciding metadata is stale.
+        var waitedMs = 0
+        while (reported != expected && waitedMs < 2000) {
+            Thread.sleep(200)
+            waitedMs += 200
+            reported = querySize(uri) ?: break
+        }
+        var size = reported
         if (size != expected) {
             // Some providers report a stale SIZE for a just-written
-            // document (0 until their index catches up). The bytes
+            // document. The Downloads root is the known case: it
+            // registers the new file with size 0 at creation time
+            // (addCompletedDownload(..., 0L)) and its listing reads
+            // that column, so DocumentsUI can show "0 B" for a file
+            // whose bytes are all there — third-party managers,
+            // reading the filesystem, show the real size. The bytes
             // themselves are the ground truth: read them back before
             // declaring the export failed.
             size = readBackSize(uri) ?: size
@@ -184,7 +229,115 @@ class MainActivity : FlutterActivity() {
                 "exported file has $size bytes, expected ${bytes.size}"
             )
         }
+        if (reported != expected) {
+            // Verified bytes, stale metadata. There is no client
+            // API to set a document's size — the column belongs to
+            // the provider — so nudge the two refresh paths that
+            // exist and let the provider correct itself.
+            refreshProviderMetadata(uri, mimeType)
+        }
         return bytes.size
+    }
+
+    /// Best-effort metadata refresh after a verified write whose
+    /// provider still reports the wrong size: notify observers of
+    /// the document, and ask the media scanner to re-index the file
+    /// when its local path can be derived, which rewrites the
+    /// MediaStore size the Downloads listing is built from. Never
+    /// fails the export — the bytes are already verified.
+    private fun refreshProviderMetadata(uri: Uri, mimeType: String?) {
+        try {
+            contentResolver.notifyChange(uri, null)
+        } catch (_: Exception) {
+            // Observer notification is a nudge, not a requirement.
+        }
+        val path = localPathFor(uri) ?: return
+        // Only scan a file that is really there: scanning a wrong
+        // or missing path can drop a MediaStore entry instead of
+        // refreshing one.
+        if (!File(path).isFile) return
+        try {
+            MediaScannerConnection.scanFile(
+                this,
+                arrayOf(path),
+                mimeType?.let { arrayOf(it) },
+                null
+            )
+        } catch (_: Exception) {
+            // Same: a failed scan leaves the old listing, not a
+            // failed export.
+        }
+    }
+
+    /// The on-disk path of a document from the two local providers
+    /// whose document ids encode it, or null for anything else
+    /// (cloud drives, media documents): those keep their own
+    /// metadata and there is no path to scan.
+    @Suppress("DEPRECATION")
+    private fun localPathFor(uri: Uri): String? {
+        return try {
+            when (uri.authority) {
+                // ExternalStorageProvider: "primary:Download/x.md"
+                // or "<volume-id>:<relative path>".
+                "com.android.externalstorage.documents" -> {
+                    val parts = DocumentsContract.getDocumentId(uri)
+                        .split(":", limit = 2)
+                    if (parts.size != 2) return null
+                    val (volume, relative) = parts
+                    if (volume.contains('/') || volume == ".." ||
+                        relative.startsWith("/") ||
+                        relative.split('/').contains("..")
+                    ) {
+                        return null
+                    }
+                    val root = if (volume == "primary") {
+                        Environment.getExternalStorageDirectory()
+                    } else {
+                        File("/storage", volume)
+                    }
+                    File(root, relative).absolutePath
+                }
+                // DownloadStorageProvider: the id is a download row,
+                // and files created in its root live in the public
+                // Downloads directory under their display name.
+                "com.android.providers.downloads.documents" -> {
+                    val name = queryDisplayName(uri) ?: return null
+                    if (name.contains('/') || name.contains('\\') ||
+                        name == "." || name == ".."
+                    ) {
+                        return null
+                    }
+                    File(
+                        Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS
+                        ),
+                        name
+                    ).absolutePath
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index < 0 || cursor.isNull(index)) null
+                else cursor.getString(index)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun querySize(uri: Uri): Long? {

@@ -101,6 +101,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// leave exactly that much room above its content. Updated whenever the
   /// header's contents change (top bar ⇄ selection bar, a notice appearing).
   double _headerHeight = 0;
+
+  /// Measured height of the floating summary-batch card (0 while no
+  /// batch shows), so the grid's bottom padding can grow by that
+  /// much and the last row can scroll clear of the card.
+  double _batchCardHeight = 0;
   List<LibraryDocument>? _indexedDocuments;
   List<LibraryFolder>? _indexedFolders;
   LibraryIndex? _libraryIndex;
@@ -489,7 +494,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                     grid.side,
                                     0,
                                     grid.side,
-                                    48,
+                                    // Compensating room for the floating
+                                    // batch card: its offset from the
+                                    // bottom plus its measured height,
+                                    // so the last row scrolls clear of
+                                    // it instead of hiding behind it.
+                                    _batchCardHeight <= 0
+                                        ? 48
+                                        : MediaQuery.paddingOf(context).bottom +
+                                              (MediaQuery.sizeOf(context)
+                                                          .width <
+                                                      620
+                                                  ? 92
+                                                  : 20) +
+                                              _batchCardHeight +
+                                              16,
                                   ),
                                   sliver: SliverGrid(
                                     gridDelegate:
@@ -562,7 +581,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 alignment: Alignment.bottomLeft,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 520),
-                  child: SummaryBatchCard(controller: widget.controller),
+                  child: SummaryBatchCard(
+                    controller: widget.controller,
+                    onHeightChanged: (height) {
+                      if (!mounted) return;
+                      if ((height - _batchCardHeight).abs() > 0.5) {
+                        setState(() => _batchCardHeight = height);
+                      }
+                    },
+                  ),
                 ),
               ),
             ),
@@ -2276,65 +2303,72 @@ class _DocumentCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
+              // Same 52-high top row as the folder card (its icon box):
+              // without it this row is only as tall as the 48-high icon
+              // buttons, and the "..." menu sits 2px higher than a
+              // folder's in the same grid row.
+              SizedBox(
+                height: 52,
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Text(
+                        document.extension.toUpperCase(),
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Text(
-                      document.extension.toUpperCase(),
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (selecting)
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: SepiaSwitcher(
-                        scaleBegin: .8,
-                        child: Icon(
-                          selected
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          key: ValueKey(selected),
-                          color: selected ? scheme.primary : scheme.outline,
+                    const Spacer(),
+                    if (selecting)
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: SepiaSwitcher(
+                          scaleBegin: .8,
+                          child: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.circle_outlined,
+                            key: ValueKey(selected),
+                            color: selected ? scheme.primary : scheme.outline,
+                          ),
+                        ),
+                      )
+                    else ...[
+                      IconButton(
+                        tooltip: document.isFavorite
+                            ? context.l10n.unfavorite
+                            : context.l10n.favorite,
+                        onPressed: onFavorite,
+                        icon: Icon(
+                          document.isFavorite
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          color: document.isFavorite
+                              ? Colors.amber.shade700
+                              : null,
                         ),
                       ),
-                    )
-                  else ...[
-                    IconButton(
-                      tooltip: document.isFavorite
-                          ? context.l10n.unfavorite
-                          : context.l10n.favorite,
-                      onPressed: onFavorite,
-                      icon: Icon(
-                        document.isFavorite
-                            ? Icons.star_rounded
-                            : Icons.star_border_rounded,
-                        color: document.isFavorite
-                            ? Colors.amber.shade700
-                            : null,
+                      _EntryMenu(
+                        actions: {
+                          context.l10n.rename: onRename,
+                          context.l10n.moveTo: onMove,
+                          context.l10n.exportLabel: onExport,
+                          context.l10n.summaryAction: onSummary,
+                          context.l10n.delete: onDelete,
+                        },
                       ),
-                    ),
-                    _EntryMenu(
-                      actions: {
-                        context.l10n.rename: onRename,
-                        context.l10n.moveTo: onMove,
-                        context.l10n.exportLabel: onExport,
-                        context.l10n.summaryAction: onSummary,
-                        context.l10n.delete: onDelete,
-                      },
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
               if (folderPath != null && folderPath!.isNotEmpty) ...[
                 const SizedBox(height: 6),

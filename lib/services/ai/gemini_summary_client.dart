@@ -249,10 +249,11 @@ class GeminiSummaryClient {
   /// key; the map key is a hash of model + key + prefix.
   static final _cacheHandles = <String, ({String name, DateTime expires})>{};
 
-  /// Prefixes whose cache creation already failed (free tier refuses
-  /// explicit caching with a zero storage limit, some models do not
-  /// support it): remembered briefly so every question does not pay
-  /// a doomed extra request before falling back.
+  /// Prefixes whose cache creation already failed as a cache
+  /// failure (some models do not support explicit caching, and a
+  /// free-tier key's cache-storage limit is zero, which creation
+  /// reports as quota): remembered briefly so every question does
+  /// not pay a doomed extra request before falling back.
   static final _cacheRefusedUntil = <String, DateTime>{};
 
   /// Below this, explicit caching cannot pay: the API minimum is a
@@ -270,12 +271,24 @@ class GeminiSummaryClient {
   /// do not re-upload — or re-pay full input price for — the whole
   /// document.
   ///
-  /// The cache is an optimization, never a dependency: creation or
-  /// use failing for any reason (free-tier refusal, unsupported
-  /// model, expired handle, network) falls back to sending
-  /// prefix + suffix in one plain request, which also still benefits
-  /// from implicit caching because the shared prefix comes first.
-  /// Only cancellation propagates from the cache path.
+  /// The cache is an optimization, never a dependency: a failure
+  /// *of the cache* (unsupported model, expired handle, malformed
+  /// creation answer) falls back to sending prefix + suffix in one
+  /// plain request, which also still benefits from implicit caching
+  /// because the shared prefix comes first. Quota *on creation* is
+  /// a cache failure too: a free-tier key has a cache-storage limit
+  /// of zero, so creation is refused with 429 while plain generation
+  /// on the same key works fine — propagating it would break the
+  /// chat for exactly the keys most likely to be used. If the quota
+  /// was really the account's generation quota, the plain send
+  /// meets it again and that failure propagates.
+  ///
+  /// A failure that is not the cache's — quota on generation,
+  /// authentication, network, an empty result, cancellation —
+  /// propagates instead: the plain retry would be a second paid
+  /// generation headed for the same failure, and discarding a good
+  /// handle (or marking the cache refused) over it would punish
+  /// every later question for one transient error.
   Future<String> generateTextWithCachedPrefix(
     AiSummaryConfig config, {
     required String prefix,
@@ -293,9 +306,9 @@ class GeminiSummaryClient {
         .convert(utf8.encode('$model\n${config.geminiApiKey.trim()}\n$prefix'))
         .toString();
     final now = DateTime.now();
-    // Refusal is the account/model's (free-tier storage limit), not
-    // the document's: remember it per key+model so the next document
-    // does not pay a doomed creation request too.
+    // Refusal is the account/model's, not the document's: remember
+    // it per key+model so the next document does not pay a doomed
+    // creation request too.
     final refusalKey = sha256
         .convert(utf8.encode('$model\n${config.geminiApiKey.trim()}'))
         .toString();
@@ -316,7 +329,16 @@ class GeminiSummaryClient {
         _cacheHandles[cacheKey] = handle;
         _cacheRefusedUntil.remove(refusalKey);
       } on SummaryException catch (error) {
-        if (error.failure == SummaryFailure.cancelled) rethrow;
+        // A cache failure falls back: the cache is an optimization,
+        // never a dependency. Provider/quota refusal (a free-tier
+        // key's zero cache-storage limit answers 429 here while
+        // plain generation still works), a cache-specific 403, or
+        // a transient network failure between the two endpoints
+        // must not kill a question the plain send can answer.
+        // Only cancellation propagates.
+        if (error.failure == SummaryFailure.cancelled) {
+          rethrow;
+        }
         _cacheRefusedUntil[refusalKey] = now.add(const Duration(minutes: 10));
         return _generate(config, prefix + suffix, cancelToken);
       }
@@ -329,10 +351,11 @@ class GeminiSummaryClient {
         cachedContent: handle.name,
       );
     } on SummaryException catch (error) {
-      if (error.failure == SummaryFailure.cancelled ||
-          error.failure == SummaryFailure.quota) {
-        // Quota is the account's, not the cache's: a plain retry
-        // would only burn another refused request.
+      if (error.failure != SummaryFailure.provider) {
+        // Quota/auth/network/empty/cancelled are the account's or
+        // the connection's, not the cache's: a plain retry would
+        // only burn a second paid generation, and the handle stays
+        // good for the next question.
         rethrow;
       }
       // Expired/evicted handle or a cache the API no longer accepts:
