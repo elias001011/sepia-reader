@@ -10,6 +10,13 @@ export '../../models/document_ai_chat.dart'
 /// from the saved/displayed answer and turns it into a button.
 const aiChatNeedsContextMarker = '[[NEEDS_CONTEXT]]';
 
+/// Structured marker the model appends when the material it received
+/// (a referenced passage with its surroundings, extracts, or a summary)
+/// is not enough and the full document could answer. Same protocol as
+/// [aiChatNeedsContextMarker]: stripped everywhere, turned into a
+/// "send the full document" button that re-asks the last question.
+const aiChatNeedsFullDocumentMarker = '[[NEEDS_FULL_DOCUMENT]]';
+
 /// Splits a raw model answer into the text to show and whether it asked
 /// for additional context.
 ///
@@ -23,16 +30,24 @@ const aiChatNeedsContextMarker = '[[NEEDS_CONTEXT]]';
 /// an answer that actually says it could not answer. A model that
 /// answered and appended the marker anyway (the common case) does not
 /// get a context button it does not need.
-({String text, bool needsContext}) parseAiChatAnswer(String raw) {
+({String text, bool needsContext, bool needsFullDocument}) parseAiChatAnswer(
+  String raw,
+) {
   final trimmed = raw.trim();
-  final trailing = RegExp(r'\[\[NEEDS_CONTEXT\]\][\s.!?\])}]*$')
-      .hasMatch(trimmed);
+  bool trailing(String marker) =>
+      RegExp('${RegExp.escape(marker)}[\\s.!?\\])}]*\$').hasMatch(trimmed);
   final text = trimmed
       .replaceAll(aiChatNeedsContextMarker, '')
+      .replaceAll(aiChatNeedsFullDocumentMarker, '')
       .replaceAll(RegExp(r'[ \t]+\n'), '\n')
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .trim();
-  return (text: text, needsContext: trailing && _saysItCouldNotAnswer(text));
+  final admitted = _saysItCouldNotAnswer(text);
+  return (
+    text: text,
+    needsContext: trailing(aiChatNeedsContextMarker) && admitted,
+    needsFullDocument: trailing(aiChatNeedsFullDocumentMarker) && admitted,
+  );
 }
 
 /// Whether [text] admits the answer was not in the material. The
@@ -74,6 +89,18 @@ bool _saysItCouldNotAnswer(String text) {
     'no lo sé',
     'no se menciona',
     'não é possível saber',
+    'não consigo saber',
+    'não dá pra saber',
+    'não tenho como saber',
+    'não é possível responder',
+    'material fornecido não',
+    'trecho fornecido não',
+    'não foi suficiente',
+    'insuficiente para responder',
+    'not enough information',
+    'insufficient to answer',
+    'cannot tell from',
+    "can't tell from",
   ];
   return admissions.any(lower.contains);
 }
@@ -187,12 +214,53 @@ String aiChatPrompt({
   required String mainContext,
   required bool mainIsSummary,
   bool mainIsExtracts = false,
+  bool mainIsExcerpt = false,
+  bool allowFullEscalation = true,
   required List<AiChatContextAttachment> attachments,
   required List<AiChatMessage> history,
   required String question,
   String? excerpt,
   String? excerptContext,
 }) {
+  final parts = aiChatPromptParts(
+    title: title,
+    localeTag: localeTag,
+    mainContext: mainContext,
+    mainIsSummary: mainIsSummary,
+    mainIsExtracts: mainIsExtracts,
+    mainIsExcerpt: mainIsExcerpt,
+    allowFullEscalation: allowFullEscalation,
+    attachments: attachments,
+    history: history,
+    question: question,
+    excerpt: excerpt,
+    excerptContext: excerptContext,
+  );
+  return parts.prefix + parts.suffix;
+}
+
+/// The chat prompt split at the point where the reusable material ends:
+/// [prefix] is the instruction, the document (or excerpt/extracts) and
+/// the attached summaries — identical across questions about the same
+/// document, so a provider context cache can hold it — and [suffix] is
+/// the conversation and the question, which change every time. The
+/// large shared part also comes first, which is what implicit provider
+/// caching keys on when explicit caching is unavailable.
+({String prefix, String suffix}) aiChatPromptParts({
+  required String title,
+  required String localeTag,
+  required String mainContext,
+  required bool mainIsSummary,
+  bool mainIsExtracts = false,
+  bool mainIsExcerpt = false,
+  bool allowFullEscalation = true,
+  required List<AiChatContextAttachment> attachments,
+  required List<AiChatMessage> history,
+  required String question,
+  String? excerpt,
+  String? excerptContext,
+}) {
+  final isFullDocument = !mainIsSummary && !mainIsExtracts && !mainIsExcerpt;
   final buffer = StringBuffer()
     ..writeln(
       'You answer questions about a document, using ONLY the document '
@@ -208,19 +276,33 @@ String aiChatPrompt({
       'actions, dialogue and context — labelled as interpretation '
       'when it is not stated outright; do not refuse just because '
       'the motive is not spelled out. Never invent facts, names, '
-      'dates or events that are not in the material. Only if you '
-      'genuinely cannot answer because the information is missing '
-      'from everything provided AND other documents (for example '
-      'earlier parts of a story) could plausibly contain it, say '
-      'clearly that you do not know and end your reply with a final '
-      'line containing exactly $aiChatNeedsContextMarker and nothing '
-      'else on that line. If you answered the question, even '
-      'partially, do NOT append that marker. Never mention the '
-      'marker in your reply.',
+      'dates or events that are not in the material. '
+      '${isFullDocument || !allowFullEscalation ? '' : 'You did NOT receive the full document: '
+                'only part of it is provided below. If that part is not '
+                'enough to answer with grounding — the scene, motive or '
+                'fact asked about is probably elsewhere in the document — '
+                'say clearly that you do not know from the material '
+                'provided and end your reply with a final line containing '
+                'exactly $aiChatNeedsFullDocumentMarker and nothing else '
+                'on that line, so the user can send the full document. '
+                'Use it only when you genuinely cannot answer from what '
+                'you received, never after answering. '}'
+      'Only if you genuinely cannot answer because the information '
+      'is missing from everything provided AND other documents (for '
+      'example earlier parts of a story) could plausibly contain it, '
+      'say clearly that you do not know and end your reply with a '
+      'final line containing exactly $aiChatNeedsContextMarker and '
+      'nothing else on that line. If you answered the question, '
+      'even partially, do NOT append either marker. Never mention '
+      'the markers in your reply.',
     )
     ..writeln()
     ..writeln(
-      mainIsExtracts
+      mainIsExcerpt
+          ? 'Only the passage the user pointed at, with the area '
+                'around it, is provided below instead of the full '
+                'document.'
+          : mainIsExtracts
           ? 'The document is long, so passages extracted from it for '
                 'this question are provided instead of the full text.'
           : mainIsSummary
@@ -232,7 +314,9 @@ String aiChatPrompt({
     ..writeln('Document title: $title')
     ..writeln()
     ..writeln(
-      mainIsExtracts
+      mainIsExcerpt
+          ? '--- Passage and its surroundings ---'
+          : mainIsExtracts
           ? '--- Extracts from the document ---'
           : mainIsSummary
           ? '--- Document summary ---'
@@ -248,6 +332,8 @@ String aiChatPrompt({
       )
       ..writeln(attachment.summaryText);
   }
+  final prefix = buffer.toString();
+  buffer.clear();
   if (history.isNotEmpty) {
     buffer
       ..writeln()
@@ -260,9 +346,9 @@ String aiChatPrompt({
             buffer.writeln('(about this passage: "${message.excerpt}")');
           }
         case AiChatRole.assistant:
-          // Saved answers from before the marker was stripped on
-          // parse still carry it; never feed it back, or the model
-          // learns to append it to every answer.
+          // Saved answers from before the markers were stripped on
+          // parse still carry them; never feed them back, or the
+          // model learns to append them to every answer.
           buffer.writeln('Assistant: ${parseAiChatAnswer(message.text).text}');
         case AiChatRole.context:
           buffer.writeln(
@@ -296,7 +382,7 @@ String aiChatPrompt({
     }
   }
   buffer.write(question.trim());
-  return buffer.toString();
+  return (prefix: prefix, suffix: buffer.toString());
 }
 
 /// Attached titles as they appear in the prompt: each one capped like
@@ -370,6 +456,7 @@ List<AiChatMessage> capAiChatHistory(
             text: capAiChatText(message.text, textRoom.clamp(0, room)),
             excerpt: excerpt,
             needsContext: message.needsContext,
+            needsFullDocument: message.needsFullDocument,
             provider: message.provider,
             model: message.model,
             contextTitles: titles,
@@ -391,6 +478,7 @@ List<AiChatMessage> capAiChatHistory(
               text: message.text,
               excerpt: message.excerpt,
               needsContext: message.needsContext,
+              needsFullDocument: message.needsFullDocument,
               provider: message.provider,
               model: message.model,
               contextTitles: [
@@ -460,7 +548,11 @@ String? excerptSurroundings(
 ///   never silently truncated);
 /// - the referenced passage and the question are capped;
 /// - history is capped, excerpts included;
-/// - the full document when it fits next to all that;
+/// - a referenced passage sends the passage with a generous area
+///   around it instead of the whole document (the model can escalate
+///   to the full document with its marker when that is not enough),
+///   unless [forceFullDocument] — the escalation itself;
+/// - otherwise the full document when it fits next to all that;
 /// - on a small (local) budget, its saved summary when that fits —
 ///   extraction there means many on-device generations;
 /// - otherwise, extraction passes over document parts (the same
@@ -483,6 +575,15 @@ Future<String> answerDocumentQuestion({
   required String localeTag,
   required int budgetChars,
   required Future<String> Function(String prompt) generate,
+
+  /// Optional provider path that can cache the reusable prompt prefix
+  /// (instruction + full document + attachments) between questions.
+  /// Only used when the full document is what goes in the prompt.
+  Future<String> Function(String prefix, String suffix)? generateWithPrefix,
+
+  /// Send the full document even for a passage question: the user
+  /// accepted the model's escalation request.
+  bool forceFullDocument = false,
 
   /// Optional batch path for the extraction passes: a local model loads
   /// once for the whole round instead of once per part.
@@ -512,12 +613,18 @@ Future<String> answerDocumentQuestion({
   // Surroundings of the referenced passage, with their own explicit
   // budget: generous on Gemini, modest on a local model, always
   // reserved before the main document is fitted.
+  var excerptMode = cappedExcerpt != null && !forceFullDocument;
   var excerptContext = cappedExcerpt == null
       ? null
       : excerptSurroundings(
           document.content,
           cappedExcerpt,
-          maxChars: (budgetChars * 0.05).round().clamp(1500, 16000),
+          // In excerpt mode the surroundings ARE the main context, so
+          // they get a real budget; next to a full document they are
+          // only a pointer and stay modest.
+          maxChars: excerptMode
+              ? (budgetChars * 0.25).round().clamp(1500, 60000)
+              : (budgetChars * 0.05).round().clamp(1500, 16000),
         );
 
   // The fixed instruction/labels overhead, measured from the real
@@ -529,6 +636,10 @@ Future<String> answerDocumentQuestion({
     localeTag: localeTag,
     mainContext: '',
     mainIsSummary: false,
+    // The excerpt variant carries the longest instruction (the
+    // escalation protocol); measuring it keeps the budget honest
+    // for every variant.
+    mainIsExcerpt: true,
     attachments: const [],
     history: const [],
     question: '',
@@ -602,30 +713,88 @@ Future<String> answerDocumentQuestion({
   // duplication (and reserving them could push a borderline document
   // into extraction): the passage alone points at where to look.
   if (excerptContext != null &&
-      document.content.length <= mainBudget + excerptContext.length) {
+      document.content.length <= mainBudget + excerptContext.length &&
+      (!excerptMode || document.content.length <= 30000)) {
+    // The whole document fits next to everything else: send it whole
+    // and drop the surroundings as pure duplication. In excerpt mode
+    // only for a genuinely small document, though — an episode that
+    // fits the Gemini budget still sends passage + surroundings
+    // first (that is the saving), with escalation when needed;
+    // labelling a small document's full text as "only the passage"
+    // would invite a pointless escalation.
     mainBudget += excerptContext.length;
     excerptContext = null;
+    excerptMode = false;
   }
+  if (forceFullDocument && document.content.length > mainBudget) {
+    // Escalation means the full document, not another round of
+    // extracts: history and attachments give way before it does.
+    cappedHistory = const [];
+    while (fittedAttachments.isNotEmpty &&
+        document.content.length > budgetChars - reservedChars()) {
+      final dropped = fittedAttachments.removeLast();
+      fittedAttachmentChars -= attachmentChars(dropped);
+      droppedTitles.add(dropped.title);
+    }
+    if (droppedTitles.isNotEmpty) {
+      onAttachmentsDropped?.call(droppedTitles);
+    }
+    mainBudget = (budgetChars - reservedChars()).clamp(0, budgetChars);
+  }
+  // The escalation marker is only offered when the full document
+  // could actually be sent next: offering it for a document above
+  // the whole budget would loop extracts -> marker -> extracts.
+  final canEscalate =
+      document.content.length <=
+      budgetChars - skeletonChars - cappedQuestion.length - 500;
 
   Future<String> ask(
     String mainContext, {
     required bool mainIsSummary,
     bool mainIsExtracts = false,
+    bool mainIsExcerpt = false,
   }) {
     onProgress?.call(0, 1);
-    return generate(
-      aiChatPrompt(
-        title: promptTitle,
-        localeTag: localeTag,
-        mainContext: mainContext,
-        mainIsSummary: mainIsSummary,
-        mainIsExtracts: mainIsExtracts,
-        attachments: fittedAttachments,
-        history: cappedHistory,
-        question: cappedQuestion,
-        excerpt: cappedExcerpt,
-        excerptContext: excerptContext,
-      ),
+    final parts = aiChatPromptParts(
+      title: promptTitle,
+      localeTag: localeTag,
+      mainContext: mainContext,
+      mainIsSummary: mainIsSummary,
+      mainIsExtracts: mainIsExtracts,
+      mainIsExcerpt: mainIsExcerpt,
+      allowFullEscalation: canEscalate,
+      attachments: fittedAttachments,
+      history: cappedHistory,
+      question: cappedQuestion,
+      excerpt: cappedExcerpt,
+      // In excerpt mode the surroundings are the main context above;
+      // repeating them under the question would send them twice.
+      excerptContext: mainIsExcerpt ? null : excerptContext,
+    );
+    final isFullDocument = !mainIsSummary && !mainIsExtracts && !mainIsExcerpt;
+    if (isFullDocument && generateWithPrefix != null) {
+      return generateWithPrefix(parts.prefix, parts.suffix);
+    }
+    return generate(parts.prefix + parts.suffix);
+  }
+
+  if (excerptMode) {
+    // Passage + surroundings as the main context. When the passage is
+    // no longer found verbatim (edited since selection), the saved
+    // summary rides along as overview — never the summary alone
+    // pretending to be the passage's area.
+    final surroundings = excerptContext;
+    if (surroundings != null) {
+      return ask(surroundings, mainIsSummary: false, mainIsExcerpt: true);
+    }
+    final overview = (summaryText?.trim() ?? '');
+    return ask(
+      overview.isEmpty
+          ? cappedExcerpt!
+          : '$cappedExcerpt\n\nSaved summary of the document:\n'
+                '${capAiChatText(overview, (mainBudget - cappedExcerpt!.length - 40).clamp(0, mainBudget))}',
+      mainIsSummary: false,
+      mainIsExcerpt: true,
     );
   }
 

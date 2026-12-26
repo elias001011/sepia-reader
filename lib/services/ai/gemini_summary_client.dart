@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../../models/library_document.dart';
@@ -241,17 +242,219 @@ class GeminiSummaryClient {
     return _generate(config, prompt, cancelToken);
   }
 
+  /// Cache handles by content hash, shared across client instances:
+  /// a new client is built per chat job, but the cache lives on
+  /// Google's side for its TTL and must be reused across questions.
+  /// Only the handle and expiry are kept — never the document or the
+  /// key; the map key is a hash of model + key + prefix.
+  static final _cacheHandles = <String, ({String name, DateTime expires})>{};
+
+  /// Prefixes whose cache creation already failed (free tier refuses
+  /// explicit caching with a zero storage limit, some models do not
+  /// support it): remembered briefly so every question does not pay
+  /// a doomed extra request before falling back.
+  static final _cacheRefusedUntil = <String, DateTime>{};
+
+  /// Below this, explicit caching cannot pay: the API minimum is a
+  /// few thousand tokens and creation is a request of its own.
+  static const _minCachePrefixChars = 16000;
+
+  /// How long the document may sit in Google's context cache. One
+  /// hour covers a reading session's questions; the consent text
+  /// states this bound.
+  static const _cacheTtl = Duration(hours: 1);
+
+  /// Generates from a reusable [prefix] (instruction + full document)
+  /// plus a per-question [suffix], holding the prefix in Gemini's
+  /// explicit context cache (`cachedContents`) so repeat questions
+  /// do not re-upload — or re-pay full input price for — the whole
+  /// document.
+  ///
+  /// The cache is an optimization, never a dependency: creation or
+  /// use failing for any reason (free-tier refusal, unsupported
+  /// model, expired handle, network) falls back to sending
+  /// prefix + suffix in one plain request, which also still benefits
+  /// from implicit caching because the shared prefix comes first.
+  /// Only cancellation propagates from the cache path.
+  Future<String> generateTextWithCachedPrefix(
+    AiSummaryConfig config, {
+    required String prefix,
+    required String suffix,
+    SummaryCancelToken? cancelToken,
+  }) async {
+    if (!config.geminiReady) {
+      throw const SummaryException(SummaryFailure.notConfigured);
+    }
+    if (prefix.length < _minCachePrefixChars) {
+      return _generate(config, prefix + suffix, cancelToken);
+    }
+    final model = config.geminiModel.trim();
+    final cacheKey = sha256
+        .convert(utf8.encode('$model\n${config.geminiApiKey.trim()}\n$prefix'))
+        .toString();
+    final now = DateTime.now();
+    // Refusal is the account/model's (free-tier storage limit), not
+    // the document's: remember it per key+model so the next document
+    // does not pay a doomed creation request too.
+    final refusalKey = sha256
+        .convert(utf8.encode('$model\n${config.geminiApiKey.trim()}'))
+        .toString();
+    final refusedUntil = _cacheRefusedUntil[refusalKey];
+    if (refusedUntil != null && refusedUntil.isAfter(now)) {
+      return _generate(config, prefix + suffix, cancelToken);
+    }
+    _cacheHandles.removeWhere((_, entry) => !entry.expires.isAfter(now));
+    _cacheRefusedUntil.removeWhere((_, until) => !until.isAfter(now));
+    var handle = _cacheHandles[cacheKey];
+    if (handle != null && !handle.expires.isAfter(now)) {
+      _cacheHandles.remove(cacheKey);
+      handle = null;
+    }
+    if (handle == null) {
+      try {
+        handle = await _createCache(config, model, prefix, cancelToken);
+        _cacheHandles[cacheKey] = handle;
+        _cacheRefusedUntil.remove(refusalKey);
+      } on SummaryException catch (error) {
+        if (error.failure == SummaryFailure.cancelled) rethrow;
+        _cacheRefusedUntil[refusalKey] = now.add(const Duration(minutes: 10));
+        return _generate(config, prefix + suffix, cancelToken);
+      }
+    }
+    try {
+      return await _generate(
+        config,
+        suffix,
+        cancelToken,
+        cachedContent: handle.name,
+      );
+    } on SummaryException catch (error) {
+      if (error.failure == SummaryFailure.cancelled ||
+          error.failure == SummaryFailure.quota) {
+        // Quota is the account's, not the cache's: a plain retry
+        // would only burn another refused request.
+        rethrow;
+      }
+      // Expired/evicted handle or a cache the API no longer accepts:
+      // forget it and answer the question the plain way.
+      _cacheHandles.remove(cacheKey);
+      // Remember the failure like a creation refusal, or every
+      // question recreates a cache that fails the same way.
+      _cacheRefusedUntil[refusalKey] = DateTime.now().add(
+        const Duration(minutes: 10),
+      );
+      return _generate(config, prefix + suffix, cancelToken);
+    }
+  }
+
+  Future<({String name, DateTime expires})> _createCache(
+    AiSummaryConfig config,
+    String model,
+    String prefix,
+    SummaryCancelToken? cancelToken,
+  ) async {
+    final response = await _post(
+      config,
+      Uri.https('generativelanguage.googleapis.com', '/v1beta/cachedContents'),
+      {
+        // The cache API wants the model in models/<id> form, unlike
+        // generateContent's path segment.
+        'model': 'models/$model',
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': prefix},
+            ],
+          },
+        ],
+        'ttl': '${_cacheTtl.inSeconds}s',
+        'displayName': 'sepia-document',
+      },
+      cancelToken,
+    );
+    _throwForStatus(response.statusCode);
+    // A 200 with a malformed body (proxy error page, shape change)
+    // is a cache failure like any other: the caller falls back to a
+    // plain request instead of the question dying on a cast.
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    } catch (_) {
+      throw const SummaryException(SummaryFailure.provider);
+    }
+    final name = decoded is Map ? decoded['name'] : null;
+    if (name is! String || name.isEmpty) {
+      throw const SummaryException(SummaryFailure.provider);
+    }
+    final rawExpire = decoded is Map ? decoded['expireTime'] : null;
+    final expireTime = rawExpire is String
+        ? DateTime.tryParse(rawExpire)
+        : null;
+    final cap = DateTime.now().add(_cacheTtl);
+    var expires = expireTime ?? cap;
+    // Never use a handle past the consented hour, whatever the
+    // server claims; shave a little so a question never races the
+    // exact eviction moment.
+    if (expires.isAfter(cap)) expires = cap;
+    return (name: name, expires: expires.subtract(const Duration(minutes: 2)));
+  }
+
+  void _throwForStatus(int statusCode) {
+    if (statusCode == 401 || statusCode == 403) {
+      throw const SummaryException(SummaryFailure.authentication);
+    }
+    if (statusCode == 429) {
+      throw const SummaryException(SummaryFailure.quota);
+    }
+    if (statusCode != 200) {
+      throw const SummaryException(SummaryFailure.provider);
+    }
+  }
+
   Future<String> _generate(
     AiSummaryConfig config,
     String prompt,
+    SummaryCancelToken? cancelToken, {
+    String? cachedContent,
+  }) async {
+    final model = config.geminiModel.trim();
+    final response = await _post(
+      config,
+      Uri.https(
+        'generativelanguage.googleapis.com',
+        '/v1beta/models/$model:generateContent',
+      ),
+      {
+        if (cachedContent != null) 'cachedContent': cachedContent,
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': prompt},
+            ],
+          },
+        ],
+        'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 4096},
+      },
+      cancelToken,
+    );
+    cancelToken?.throwIfCancelled();
+    _throwForStatus(response.statusCode);
+    final text = parseGeminiSummaryText(response.bodyBytes);
+    if (text == null || text.trim().isEmpty) {
+      throw const SummaryException(SummaryFailure.emptyResult);
+    }
+    return text.trim();
+  }
+
+  Future<http.Response> _post(
+    AiSummaryConfig config,
+    Uri uri,
+    Map<String, Object?> body,
     SummaryCancelToken? cancelToken,
   ) async {
     cancelToken?.throwIfCancelled();
-    final model = config.geminiModel.trim();
-    final uri = Uri.https(
-      'generativelanguage.googleapis.com',
-      '/v1beta/models/$model:generateContent',
-    );
     // Abortable, like the remote speech client: cancelling (or the
     // timeout) tears the request down instead of leaving the job
     // "running" until Google answers a question nobody wants anymore.
@@ -273,17 +476,7 @@ class GeminiSummaryClient {
             // Header, never the URL: keys in URLs end up in logs.
             'x-goog-api-key': config.geminiApiKey.trim(),
           })
-          ..body = jsonEncode({
-            'contents': [
-              {
-                'role': 'user',
-                'parts': [
-                  {'text': prompt},
-                ],
-              },
-            ],
-            'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 4096},
-          });
+          ..body = jsonEncode(body);
     http.Response response;
     try {
       // Race the exchange against cancel/timeout as well as aborting
@@ -312,21 +505,7 @@ class GeminiSummaryClient {
     } finally {
       timer.cancel();
     }
-    cancelToken?.throwIfCancelled();
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw const SummaryException(SummaryFailure.authentication);
-    }
-    if (response.statusCode == 429) {
-      throw const SummaryException(SummaryFailure.quota);
-    }
-    if (response.statusCode != 200) {
-      throw const SummaryException(SummaryFailure.provider);
-    }
-    final text = parseGeminiSummaryText(response.bodyBytes);
-    if (text == null || text.trim().isEmpty) {
-      throw const SummaryException(SummaryFailure.emptyResult);
-    }
-    return text.trim();
+    return response;
   }
 }
 

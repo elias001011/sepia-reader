@@ -23,10 +23,15 @@ const defaultLocalSummaryModelId = 'lfm3-1.7b-q4km';
 /// summary), summaries of other documents the user attaches as extra
 /// context, the conversation history, a referenced passage and the
 /// question itself — including the automatic re-ask after attaching
-/// context. Consent given to an older text does not carry over to a
-/// wider scope: a saved version below this one loads fine, but Gemini
-/// stays not-ready until the user accepts the current text in settings.
-const currentGeminiConsentVersion = 2;
+/// context. Version 3 also covers Gemini's context cache: for a chat
+/// question with the full document, the document may be held in
+/// Google's cache for up to an hour so repeat questions reuse it
+/// instead of re-uploading — a different retention than a one-shot
+/// request, so it needs its own agreement. Consent given to an older
+/// text does not carry over to a wider scope: a saved version below
+/// this one loads fine, but Gemini stays not-ready until the user
+/// accepts the current text in settings.
+const currentGeminiConsentVersion = 3;
 
 /// Device-only AI configuration. Never included in AppSettings, exports or
 /// sync, following the RemoteSpeechStore pattern: the API key belongs to

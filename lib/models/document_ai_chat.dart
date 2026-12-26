@@ -34,6 +34,7 @@ class AiChatMessage {
     required this.createdAt,
     this.excerpt,
     this.needsContext = false,
+    this.needsFullDocument = false,
     this.provider,
     this.model,
     this.contextTitles = const [],
@@ -51,6 +52,12 @@ class AiChatMessage {
   /// and asked for more. The structured marker it used is stripped before
   /// saving; this flag is what turns into the "send more context" button.
   final bool needsContext;
+
+  /// The assistant received only part of the document (a passage with
+  /// its surroundings, extracts, or a summary), said it was not
+  /// enough, and asked for the full document. Same protocol as
+  /// [needsContext]: marker stripped, flag becomes the button.
+  final bool needsFullDocument;
 
   /// Who produced an assistant message: `gemini` or `local`, plus the
   /// model label at the time.
@@ -74,6 +81,7 @@ class AiChatMessage {
     if (excerpt != null)
       'excerpt': capAiChatText(excerpt!, aiChatMaxExcerptChars),
     if (needsContext) 'needsContext': true,
+    if (needsFullDocument) 'needsFullDocument': true,
     if (provider != null) 'provider': provider,
     if (model != null) 'model': model,
     if (contextTitles.isNotEmpty) 'contextTitles': contextTitles,
@@ -95,11 +103,15 @@ class AiChatMessage {
       // record (and the next sync) instead of living forever.
       text: role == AiChatRole.user
           ? capAiChatText(text, aiChatMaxQuestionChars)
-          : text.replaceAll('[[NEEDS_CONTEXT]]', '').trimRight(),
+          : text
+                .replaceAll('[[NEEDS_CONTEXT]]', '')
+                .replaceAll('[[NEEDS_FULL_DOCUMENT]]', '')
+                .trimRight(),
       excerpt: excerpt == null
           ? null
           : capAiChatText(excerpt, aiChatMaxExcerptChars),
       needsContext: json['needsContext'] == true,
+      needsFullDocument: json['needsFullDocument'] == true,
       provider: json['provider'] as String?,
       model: json['model'] as String?,
       contextTitles: [
@@ -370,6 +382,7 @@ bool _sameAiChat(DocumentAiChat a, DocumentAiChat b) {
         _savedMessageText(x) != _savedMessageText(y) ||
         _savedExcerpt(x) != _savedExcerpt(y) ||
         x.needsContext != y.needsContext ||
+        x.needsFullDocument != y.needsFullDocument ||
         x.provider != y.provider ||
         x.model != y.model ||
         x.createdAt.toUtc() != y.createdAt.toUtc() ||
