@@ -145,6 +145,34 @@ void main() {
       expect(parsed.text, isNot(contains('NEEDS_CONTEXT')));
     });
 
+    test('marcador colado no fim de resposta completa some sem botão', () {
+      // The field case: model answered, then glued the marker on.
+      final parsed = parseAiChatAnswer(
+        'Ele rasga a folha porque quer arrancar o futuro do calendário. '
+        '[[NEEDS_CONTEXT]]',
+      );
+      expect(parsed.needsContext, isFalse);
+      expect(parsed.text, isNot(contains('NEEDS_CONTEXT')));
+      expect(parsed.text, endsWith('calendário.'));
+    });
+
+    test('resposta completa com "não está" não vira pedido', () {
+      final parsed = parseAiChatAnswer(
+        'Ela não está em casa porque foi ao mercado com o Rio. '
+        '[[NEEDS_CONTEXT]]',
+      );
+      expect(parsed.needsContext, isFalse);
+      expect(parsed.text, isNot(contains('NEEDS_CONTEXT')));
+    });
+
+    test('marcador colado em não-sei vira pedido de contexto', () {
+      final parsed = parseAiChatAnswer(
+        'Não sei, isso não está no documento. [[NEEDS_CONTEXT]]',
+      );
+      expect(parsed.needsContext, isTrue);
+      expect(parsed.text, 'Não sei, isso não está no documento.');
+    });
+
     test('resposta normal não pede contexto', () {
       final parsed = parseAiChatAnswer('Ela é a irmã do narrador.');
       expect(parsed.needsContext, isFalse);
@@ -205,7 +233,7 @@ void main() {
   });
 
   group('pergunta sobre documento grande', () {
-    test('usa o resumo salvo quando o texto inteiro não cabe', () async {
+    test('orçamento local: resumo salvo em vez de extração', () async {
       final prompts = <String>[];
       final answer = await answerDocumentQuestion(
         document: doc('big', 'Grande', 'x' * 50000),
@@ -221,6 +249,9 @@ void main() {
         },
       );
       expect(answer, 'Resposta.');
+      // Small (local-sized) budget: the saved summary alone, one
+      // generation instead of many on-device extraction passes.
+      expect(prompts, hasLength(1));
       expect(prompts.single, contains('O resumo guardado.'));
       expect(prompts.single.length, lessThan(14000));
     });
@@ -245,6 +276,85 @@ void main() {
       for (final prompt in prompts) {
         expect(prompt.length, lessThan(16000));
       }
+    });
+  });
+
+  group('episódio longo no Gemini', () {
+    test(
+      'documento de ~90 mil caracteres vai inteiro, com histórico',
+      () async {
+        final prompts = <String>[];
+        final episode = 'O Liam olhou o calendário. ' * 3200; // ~90k
+        final answer = await answerDocumentQuestion(
+          document: doc('ep', 'Trinta e Um', episode),
+          summaryText: 'Resumo que não deve substituir o episódio.',
+          attachments: const [],
+          history: [
+            AiChatMessage(
+              id: 'm1',
+              role: AiChatRole.user,
+              text: 'Como ele sabe as horas?',
+              createdAt: DateTime.utc(2026, 12, 26),
+            ),
+            AiChatMessage(
+              id: 'm2',
+              role: AiChatRole.assistant,
+              // Old saved answer with the leaked marker: it must not be
+              // fed back, or the model learns to append it again.
+              text: 'Pelo sino e pelos foguetes. [[NEEDS_CONTEXT]]',
+              createdAt: DateTime.utc(2026, 12, 26),
+            ),
+          ],
+          question: 'pq o Liam rasga o calendário',
+          excerpt: 'Ele arrancou a folha de abril.',
+          localeTag: 'pt-BR',
+          budgetChars: aiChatBudgetChars(local: false),
+          generate: (prompt) async {
+            prompts.add(prompt);
+            return 'Porque quer arrancar o futuro da geladeira.';
+          },
+        );
+        expect(answer, contains('futuro'));
+        expect(prompts, hasLength(1));
+        final prompt = prompts.single;
+        expect(prompt, contains(episode.trim()));
+        expect(prompt, isNot(contains('Resumo que não deve substituir')));
+        expect(prompt, contains('Ele arrancou a folha de abril.'));
+        expect(prompt, contains('pq o Liam rasga o calendário'));
+        // The marker appears only in the instruction, never as an
+        // example answer in the history.
+        expect(prompt, isNot(contains('foguetes. [[')));
+        expect(prompt, contains('do NOT append that marker'));
+      },
+    );
+    test('trecho referenciado vai com o entorno, mesmo sem caber o doc', () async {
+      final prompts = <String>[];
+      final before = 'ANTES-UNICO: o calendário era da cuca de uva.\n\n';
+      final passage = 'Ele arrancou a folha de abril.';
+      final after = '\n\nDEPOIS-UNICO: guardou o papel amassado no bolso.';
+      final content =
+          '${'enchimento ' * 3000}$before$passage$after${' enchimento' * 3000}';
+      await answerDocumentQuestion(
+        document: doc('ep', 'Trinta e Um', content),
+        summaryText: null,
+        attachments: const [],
+        history: const [],
+        question: 'pq ele rasga o calendário',
+        excerpt: passage,
+        localeTag: 'pt-BR',
+        budgetChars: 14000,
+        generate: (prompt) async {
+          prompts.add(prompt);
+          return prompt.contains('extract only')
+              ? 'Ele rasga a folha.'
+              : 'Resposta.';
+        },
+      );
+      final prompt = prompts.last;
+      expect(prompt, contains(passage));
+      expect(prompt, contains('ANTES-UNICO'));
+      expect(prompt, contains('DEPOIS-UNICO'));
+      expect(prompt, contains('area around that passage'));
     });
   });
 
@@ -363,7 +473,8 @@ void main() {
         'E a resposta continua depois dele.',
       );
       expect(parsed.needsContext, isFalse);
-      expect(parsed.text, contains('[[NEEDS_CONTEXT]]'));
+      // Protocol, never prose: stripped wherever it appears.
+      expect(parsed.text, isNot(contains('NEEDS_CONTEXT')));
       final trailing = parseAiChatAnswer('Não sei.\n[[NEEDS_CONTEXT]]   ');
       expect(trailing.needsContext, isTrue);
       expect(trailing.text, 'Não sei.');
@@ -417,7 +528,9 @@ void main() {
       for (final prompt in prompts) {
         expect(prompt.length, lessThanOrEqualTo(10000));
       }
-      expect(prompts.last, isNot(contains('resumo enorme resumo enorme')));
+      // Only a capped overview slice of it, never the whole thing.
+      expect(prompts.last.length, lessThanOrEqualTo(10000));
+      expect('resumo enorme'.allMatches(prompts.last).length, lessThan(400));
     });
 
     test(
@@ -768,8 +881,10 @@ void main() {
         }),
       );
       await waitChatIdle(controller, document.id);
-      // Extraction from the current parts, never the stale summary.
-      expect(prompts.any((p) => p.contains('extract only')), isTrue);
+      // 120k characters fit whole in the Gemini budget now: the
+      // current document itself goes in, never the stale summary.
+      expect(prompts, hasLength(1));
+      expect(prompts.single, contains('y' * 1000));
       expect(prompts.any((p) => p.contains('RESUMO VELHO')), isFalse);
       expect(
         controller.aiChatForDocument(document.id)?.messages.last.text,

@@ -11,31 +11,92 @@ export '../../models/document_ai_chat.dart'
 const aiChatNeedsContextMarker = '[[NEEDS_CONTEXT]]';
 
 /// Splits a raw model answer into the text to show and whether it asked
-/// for additional context. Only a marker alone on the final line counts,
-/// exactly as the prompt asks for it: a marker quoted or mentioned in
-/// the middle of the answer is part of the text, not a request, and
-/// stays visible instead of silently turning into a button.
+/// for additional context.
+///
+/// Real models do not follow the "marker alone on the final line"
+/// instruction reliably: in the field it came glued to the end of the
+/// last paragraph ("...meia-noite. [[NEEDS_CONTEXT]]"), leaked into
+/// the saved/displayed text, and then rode along in the history of
+/// every later prompt, teaching the model to append it again. So the
+/// marker is stripped wherever it appears — it is protocol, never
+/// prose — and it only becomes a request for context when it trails
+/// an answer that actually says it could not answer. A model that
+/// answered and appended the marker anyway (the common case) does not
+/// get a context button it does not need.
 ({String text, bool needsContext}) parseAiChatAnswer(String raw) {
-  final lines = raw.trimRight().split('\n');
-  final needsContext =
-      lines.isNotEmpty && lines.last.trim() == aiChatNeedsContextMarker;
-  final text = (needsContext ? lines.sublist(0, lines.length - 1) : lines)
-      .join('\n')
+  final trimmed = raw.trim();
+  final trailing = RegExp(r'\[\[NEEDS_CONTEXT\]\][\s.!?\])}]*$')
+      .hasMatch(trimmed);
+  final text = trimmed
+      .replaceAll(aiChatNeedsContextMarker, '')
+      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .trim();
-  return (text: text, needsContext: needsContext);
+  return (text: text, needsContext: trailing && _saysItCouldNotAnswer(text));
 }
 
-/// Character budget for one chat prompt, by provider. Gemini gets the
-/// same generous chunk the summary uses; a local model gets its catalog
-/// chunk, sized for its 8K-token context.
+/// Whether [text] admits the answer was not in the material. The
+/// marker alone is not trusted: models append it after full answers.
+bool _saysItCouldNotAnswer(String text) {
+  if (text.isEmpty) return true;
+  // Only the tail counts, and only phrases tied to missing
+  // information: "ela não está em casa porque..." is a full answer,
+  // not an admission, however the marker ended up appended to it.
+  final tail = text.length > 400 ? text.substring(text.length - 400) : text;
+  final lower = tail.toLowerCase();
+  const admissions = [
+    'não sei',
+    'nao sei',
+    'não consta',
+    'não há informação',
+    'não há informações',
+    'não tenho essa informação',
+    'não dá para saber',
+    'não foi mencionado',
+    'não foi mencionada',
+    'não é mencionado',
+    'não é mencionada',
+    'não está no documento',
+    'não está no texto',
+    'não está no episódio',
+    'não está no material',
+    'o documento não diz',
+    'o texto não diz',
+    'não foi possível responder',
+    'não consigo responder',
+    'do not know',
+    "don't know",
+    'not in the document',
+    'not mentioned',
+    'no information',
+    'cannot answer',
+    "can't answer",
+    'no lo sé',
+    'no se menciona',
+    'não é possível saber',
+  ];
+  return admissions.any(lower.contains);
+}
+
+/// Character budget for one chat prompt, by provider. Gemini's
+/// context window is far larger than a summary chunk: the old 100k
+/// budget meant a ~90k episode plus any history/attachments no
+/// longer fit whole, so questions were answered from the saved
+/// summary or from extracts — the model visibly did not know the
+/// episode it was being asked about. 600k characters (~150-200k
+/// tokens) keeps whole episodes in the prompt with room to spare
+/// inside the default model's window; a local model gets its catalog
+/// chunk, sized for its 8K-token context. Note the Gemini budget
+/// assumes the default model's window; a custom model with a much
+/// smaller window can reject very long prompts.
 int aiChatBudgetChars({required bool local, int localChunkChars = 14000}) =>
-    local ? localChunkChars : 100000;
+    local ? localChunkChars : 600000;
 
 /// How much of the budget attached summaries may occupy. The main
 /// document is the point of the chat; summaries of other documents are
 /// supporting context and must not crowd it out.
-int aiChatAttachmentBudgetChars(int budgetChars) => (budgetChars * 0.4).round();
+int aiChatAttachmentBudgetChars(int budgetChars) =>
+    (budgetChars * 0.4).round().clamp(0, 80000);
 
 /// Outcome of fitting chosen documents' summaries into the budget.
 class AiChatContextPlan {
@@ -125,10 +186,12 @@ String aiChatPrompt({
   required String localeTag,
   required String mainContext,
   required bool mainIsSummary,
+  bool mainIsExtracts = false,
   required List<AiChatContextAttachment> attachments,
   required List<AiChatMessage> history,
   required String question,
   String? excerpt,
+  String? excerptContext,
 }) {
   final buffer = StringBuffer()
     ..writeln(
@@ -139,18 +202,28 @@ String aiChatPrompt({
     )
     ..writeln()
     ..writeln(
-      'If the answer is not in the provided material, say clearly that '
-      'you do not know because it is not in the document — never invent '
-      'facts, names, dates or events. If context from other documents '
-      '(for example earlier parts of a story) could plausibly contain '
-      'the answer, end your reply with a final line containing exactly '
-      '$aiChatNeedsContextMarker and nothing else on that line. Only do '
-      'that when additional context could actually help; if the '
-      'question is unrelated to the material, just say you do not know.',
+      'Answer the question directly from the material. Questions '
+      'about motivation, meaning or interpretation ("why did she do '
+      'that?") should get your best reading grounded in the text — '
+      'actions, dialogue and context — labelled as interpretation '
+      'when it is not stated outright; do not refuse just because '
+      'the motive is not spelled out. Never invent facts, names, '
+      'dates or events that are not in the material. Only if you '
+      'genuinely cannot answer because the information is missing '
+      'from everything provided AND other documents (for example '
+      'earlier parts of a story) could plausibly contain it, say '
+      'clearly that you do not know and end your reply with a final '
+      'line containing exactly $aiChatNeedsContextMarker and nothing '
+      'else on that line. If you answered the question, even '
+      'partially, do NOT append that marker. Never mention the '
+      'marker in your reply.',
     )
     ..writeln()
     ..writeln(
-      mainIsSummary
+      mainIsExtracts
+          ? 'The document is long, so passages extracted from it for '
+                'this question are provided instead of the full text.'
+          : mainIsSummary
           ? 'The document is long, so its saved summary is provided '
                 'instead of the full text.'
           : 'The full document is provided below.',
@@ -158,7 +231,13 @@ String aiChatPrompt({
     ..writeln()
     ..writeln('Document title: $title')
     ..writeln()
-    ..writeln(mainIsSummary ? '--- Document summary ---' : '--- Document ---')
+    ..writeln(
+      mainIsExtracts
+          ? '--- Extracts from the document ---'
+          : mainIsSummary
+          ? '--- Document summary ---'
+          : '--- Document ---',
+    )
     ..writeln(mainContext);
   for (final attachment in attachments) {
     buffer
@@ -181,7 +260,10 @@ String aiChatPrompt({
             buffer.writeln('(about this passage: "${message.excerpt}")');
           }
         case AiChatRole.assistant:
-          buffer.writeln('Assistant: ${message.text}');
+          // Saved answers from before the marker was stripped on
+          // parse still carry it; never feed it back, or the model
+          // learns to append it to every answer.
+          buffer.writeln('Assistant: ${parseAiChatAnswer(message.text).text}');
         case AiChatRole.context:
           buffer.writeln(
             '(The user attached summaries of: '
@@ -200,6 +282,18 @@ String aiChatPrompt({
       ..writeln(excerpt.trim())
       ..writeln('"""')
       ..writeln();
+    if (excerptContext != null && excerptContext.trim().isNotEmpty) {
+      buffer
+        ..writeln(
+          'The area around that passage in the document (the passage '
+          'itself is inside it), so the question can be answered with '
+          'its immediate context:',
+        )
+        ..writeln('"""')
+        ..writeln(excerptContext.trim())
+        ..writeln('"""')
+        ..writeln();
+    }
   }
   buffer.write(question.trim());
   return buffer.toString();
@@ -311,6 +405,51 @@ List<AiChatMessage> capAiChatHistory(
   return kept.reversed.toList(growable: false);
 }
 
+/// The area around [excerpt] in [content]: neighbouring paragraphs
+/// up to [maxChars] total, passage included. A referenced passage
+/// sent dry ("Ele arrancou a folha.") gives the model nothing to
+/// interpret it with when the document itself does not fit whole —
+/// and even when it does, the surroundings point at where to look.
+/// Returns null when the passage is not found verbatim (edited since
+/// it was selected); the excerpt alone still goes in the prompt.
+String? excerptSurroundings(
+  String content,
+  String excerpt, {
+  required int maxChars,
+}) {
+  final needle = excerpt.trim();
+  if (needle.isEmpty || maxChars <= needle.length) return null;
+  var index = content.indexOf(needle);
+  if (index < 0 && needle.length > 80) {
+    index = content.indexOf(needle.substring(0, 80));
+  }
+  if (index < 0) return null;
+  final room = maxChars - needle.length;
+  var start = (index - room ~/ 2).clamp(0, content.length);
+  var end = (index + needle.length + (room - room ~/ 2)).clamp(
+    0,
+    content.length,
+  );
+  // Snap an edge to a paragraph boundary only when one sits near
+  // that edge; snapping to the nearest boundary anywhere in the
+  // window would cut the very neighbouring paragraphs this exists
+  // to include.
+  if (start > 0) {
+    final boundary = content.indexOf('\n\n', start);
+    if (boundary >= 0 && boundary < start + 200 && boundary < index) {
+      start = boundary + 2;
+    }
+  }
+  if (end < content.length) {
+    final boundary = content.lastIndexOf('\n\n', end);
+    if (boundary > end - 200 && boundary > index + needle.length) {
+      end = boundary;
+    }
+  }
+  final surroundings = content.substring(start, end).trim();
+  return surroundings.length > needle.length ? surroundings : null;
+}
+
 /// Answers [question] about [document] through [generate] (one prompt
 /// in, one answer out), without ever building a prompt above
 /// [budgetChars] — whichever provider is answering now, even if the
@@ -322,10 +461,11 @@ List<AiChatMessage> capAiChatHistory(
 /// - the referenced passage and the question are capped;
 /// - history is capped, excerpts included;
 /// - the full document when it fits next to all that;
-/// - its saved summary when the document does not fit but the summary
-///   does — an oversized summary is not sent whole either;
+/// - on a small (local) budget, its saved summary when that fits —
+///   extraction there means many on-device generations;
 /// - otherwise, extraction passes over document parts (the same
-///   chunking summaries use), then a final answer from the extracts.
+///   chunking summaries use), then a final answer from the extracts
+///   with the saved summary as overview when there is one.
 ///
 /// [summaryText] must be the document's current saved summary or null:
 /// the caller checks staleness (`isStaleFor`) and passes null for a
@@ -368,6 +508,17 @@ Future<String> answerDocumentQuestion({
     question.trim(),
     aiChatMaxQuestionChars.clamp(0, (budgetChars * 0.3).round()),
   );
+
+  // Surroundings of the referenced passage, with their own explicit
+  // budget: generous on Gemini, modest on a local model, always
+  // reserved before the main document is fitted.
+  var excerptContext = cappedExcerpt == null
+      ? null
+      : excerptSurroundings(
+          document.content,
+          cappedExcerpt,
+          maxChars: (budgetChars * 0.05).round().clamp(1500, 16000),
+        );
 
   // The fixed instruction/labels overhead, measured from the real
   // prompt skeleton instead of guessed, so the budget holds by
@@ -422,7 +573,8 @@ Future<String> answerDocumentQuestion({
       historyChars(cappedHistory) +
       cappedQuestion.length +
       (cappedExcerpt?.length ?? 0) +
-      120;
+      (excerptContext?.length ?? 0) +
+      500;
 
   // Guarantee real room for the document itself: shrink history first,
   // then drop attachments from the end (reported, not truncated).
@@ -445,9 +597,21 @@ Future<String> answerDocumentQuestion({
   if (droppedTitles.isNotEmpty) {
     onAttachmentsDropped?.call(droppedTitles);
   }
-  final mainBudget = (budgetChars - reservedChars()).clamp(0, budgetChars);
+  var mainBudget = (budgetChars - reservedChars()).clamp(0, budgetChars);
+  // When the document fits whole, the surroundings are pure
+  // duplication (and reserving them could push a borderline document
+  // into extraction): the passage alone points at where to look.
+  if (excerptContext != null &&
+      document.content.length <= mainBudget + excerptContext.length) {
+    mainBudget += excerptContext.length;
+    excerptContext = null;
+  }
 
-  Future<String> ask(String mainContext, {required bool mainIsSummary}) {
+  Future<String> ask(
+    String mainContext, {
+    required bool mainIsSummary,
+    bool mainIsExtracts = false,
+  }) {
     onProgress?.call(0, 1);
     return generate(
       aiChatPrompt(
@@ -455,10 +619,12 @@ Future<String> answerDocumentQuestion({
         localeTag: localeTag,
         mainContext: mainContext,
         mainIsSummary: mainIsSummary,
+        mainIsExtracts: mainIsExtracts,
         attachments: fittedAttachments,
         history: cappedHistory,
         question: cappedQuestion,
         excerpt: cappedExcerpt,
+        excerptContext: excerptContext,
       ),
     );
   }
@@ -467,20 +633,29 @@ Future<String> answerDocumentQuestion({
     return ask(document.content, mainIsSummary: false);
   }
   final summary = summaryText?.trim() ?? '';
-  if (summary.isNotEmpty && summary.length <= mainBudget) {
+  if (budgetChars < 30000 &&
+      summary.isNotEmpty &&
+      summary.length <= mainBudget) {
     return ask(summary, mainIsSummary: true);
   }
+  // A document that does not fit whole is answered from targeted
+  // extracts below, with the saved summary as overview when there is
+  // one. Answering from the summary alone (the old shortcut) lost
+  // exactly the passages questions ask about.
 
   // No fitting summary and the document alone overflows: extract what
   // each part says about the question, then answer from the extracts.
   // Rounds repeat while the extracts themselves overflow, like summary
   // combining, so every prompt — extraction included — fits the budget.
   final extractionOverhead =
-      cappedQuestion.length + (cappedExcerpt?.length ?? 0) + 600;
-  final chunkChars = (budgetChars - extractionOverhead).clamp(
-    1000,
-    budgetChars,
-  );
+      cappedQuestion.length +
+      (cappedExcerpt?.length ?? 0) +
+      (excerptContext?.length ?? 0) +
+      600;
+  // Cap the extraction chunk well below the budget: one giant part
+  // would come back as one giant extract, truncated from the tail —
+  // losing whatever the end of the document said.
+  final chunkChars = (budgetChars - extractionOverhead).clamp(1000, 100000);
   var parts = splitSummaryChunks(document.content, maxChars: chunkChars);
   var done = 0;
   var total = parts.length + 1;
@@ -510,11 +685,25 @@ Future<String> answerDocumentQuestion({
     final joined = extracts.join('\n\n');
     if (joined.length <= mainBudget || parts.length == 1) {
       onProgress?.call(done, total);
+      final overview = summary.isEmpty
+          ? ''
+          : 'Saved summary of the document:\n'
+                '${capAiChatText(summary, (mainBudget * 0.3).round())}'
+                '\n\nPassages extracted for this question:\n';
+      final extractsBudget = (mainBudget - overview.length).clamp(
+        0,
+        mainBudget,
+      );
       final answer = await ask(
-        joined.isEmpty
+        joined.isEmpty && overview.isEmpty
             ? '(No part of the document mentioned anything relevant.)'
-            : capAiChatText(joined, mainBudget),
+            : overview +
+                  (joined.isEmpty
+                      ? '(No part of the document mentioned anything '
+                            'relevant.)'
+                      : capAiChatText(joined, extractsBudget)),
         mainIsSummary: true,
+        mainIsExtracts: true,
       );
       onProgress?.call(total, total);
       return answer;
