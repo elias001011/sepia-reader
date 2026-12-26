@@ -426,7 +426,7 @@ class GeminiSummaryClient {
         '/v1beta/models/$model:generateContent',
       ),
       {
-        if (cachedContent != null) 'cachedContent': cachedContent,
+        'cachedContent': ?cachedContent,
         'contents': [
           {
             'role': 'user',
