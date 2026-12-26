@@ -51,9 +51,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('biblioteca e editor usam a mesma barra compartilhada', (
-    tester,
-  ) async {
+  testWidgets('biblioteca flutuante, editor seco e compacto', (tester) async {
     await pumpLibrary(tester);
 
     expect(find.byType(SepiaTopBar), findsOneWidget);
@@ -65,15 +63,17 @@ void main() {
 
     await openDocument(tester);
 
-    expect(find.byType(SepiaTopBar), findsOneWidget);
+    // The editor dropped the floating card (Elias's feedback): a dry
+    // 52 px surface bar, no SepiaTopBar anywhere in it.
+    expect(find.byType(SepiaTopBar), findsNothing);
     final editorBar = find.byKey(const ValueKey('editor-toolbar'));
-    expect(tester.getSize(editorBar).height, SepiaTopBar.height);
+    expect(tester.getSize(editorBar).height, 52);
     expect(
       find.descendant(of: editorBar, matching: find.text('Doc')),
       findsOneWidget,
     );
 
-    // Search occupies the same card instead of a third shape.
+    // Search occupies the same dry bar instead of a third shape.
     await tester.tap(
       find.descendant(
         of: editorBar,
@@ -82,10 +82,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      find.descendant(
-        of: find.byType(SepiaTopBar),
-        matching: find.byType(DocumentSearchBar),
-      ),
+      find.descendant(of: editorBar, matching: find.byType(DocumentSearchBar)),
       findsOneWidget,
     );
     expect(find.text('Doc'), findsNothing);
@@ -208,34 +205,35 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // Proposal 4: the editor's secondary bands (formatting toolbar,
-  // sections, mobile tabs, status bar) are floating cards in the top
-  // bar's measure instead of full-width strips with their own colours.
-  testWidgets('editor mobile: chrome e status são cartões alinhados', (
-    tester,
-  ) async {
+  // Elias's feedback on the floating stack: the editor header is
+  // dry and compact again — plain rows on the surface, hairlines
+  // between them, no card anywhere — while the library above keeps
+  // its floating bar.
+  testWidgets('editor mobile 390px: cabeçalho seco e compacto', (tester) async {
     await pumpLibrary(tester, size: const Size(390, 844));
     await openDocument(tester);
 
     final topBar = find.byKey(const ValueKey('editor-toolbar'));
-    final chrome = find.byKey(const ValueKey('editor-chrome-card'));
-    final status = find.byKey(const ValueKey('editor-status-card'));
+    final chrome = find.byKey(const ValueKey('editor-chrome'));
+    final status = find.byKey(const ValueKey('editor-status-bar'));
+    expect(topBar, findsOneWidget);
     expect(chrome, findsOneWidget);
     expect(status, findsOneWidget);
+    expect(find.byType(SepiaTopBar), findsNothing);
+    expect(find.byKey(const ValueKey('editor-chrome-card')), findsNothing);
+    expect(find.byKey(const ValueKey('editor-status-card')), findsNothing);
 
-    // Same left edge and width as the top bar, same radius and surface.
-    for (final card in [chrome, status]) {
-      expect(tester.getTopLeft(card).dx, tester.getTopLeft(topBar).dx);
-      expect(tester.getSize(card).width, tester.getSize(topBar).width);
-      final material = tester.widget<Material>(card);
-      final shape = material.shape! as RoundedRectangleBorder;
-      expect(shape.borderRadius, BorderRadius.circular(18));
-      expect(material.color, tester.widget<Material>(topBar).color);
-    }
-    expect(tester.getSize(chrome).width, 390 - 24);
+    // Compact: bar + toolbar row + tabs row fit in 150 px at 390 px
+    // wide (the floating stack took ~185), and the chrome spans the
+    // full width instead of floating inside margins.
+    final headerHeight =
+        tester.getBottomLeft(chrome).dy - tester.getTopLeft(topBar).dy;
+    expect(headerHeight, lessThanOrEqualTo(150));
+    expect(tester.getSize(chrome).width, 390);
+    expect(tester.getSize(status).width, 390);
 
-    // Toolbar tools and the edit/preview tabs are rows of the one card;
-    // the counters live in the status card.
+    // Toolbar tools and the edit/preview tabs are rows of the dry
+    // chrome; the counters live in the status strip.
     expect(
       find.descendant(of: chrome, matching: find.byTooltip('Bold')),
       findsOneWidget,
@@ -250,8 +248,8 @@ void main() {
     );
     expect(tester.takeException(), isNull, reason: 'no overflow at 390px');
 
-    // Typing keeps focus and text; preview drops the toolbar row from
-    // the card and coming back restores both.
+    // Typing keeps focus and text; preview drops the toolbar row
+    // and coming back restores both.
     final field = find.byType(TextField).last;
     await tester.tap(field);
     await tester.enterText(field, 'Hello integrated editor');
@@ -264,7 +262,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hello integrated editor'), findsOneWidget);
     expect(find.byTooltip('Bold'), findsNothing);
-    expect(chrome, findsOneWidget, reason: 'tabs row keeps the card');
+    expect(chrome, findsOneWidget, reason: 'tabs row keeps the chrome');
 
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
@@ -279,7 +277,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('editor largo: seções no cartão, cabeçalhos discretos', (
+  testWidgets('editor largo: seções no chrome seco, cabeçalhos discretos', (
     tester,
   ) async {
     final filler = 'word ' * 2500;
@@ -290,16 +288,17 @@ void main() {
     );
     await openDocument(tester);
 
-    final chrome = find.byKey(const ValueKey('editor-chrome-card'));
-    final status = find.byKey(const ValueKey('editor-status-card'));
-    final topBar = find.byKey(const ValueKey('editor-toolbar'));
-    for (final card in [chrome, status]) {
-      expect(tester.getTopLeft(card).dx, tester.getTopLeft(topBar).dx);
-      expect(tester.getSize(card).width, tester.getSize(topBar).width);
-    }
+    final chrome = find.byKey(const ValueKey('editor-chrome'));
+    final status = find.byKey(const ValueKey('editor-status-bar'));
+    expect(chrome, findsOneWidget);
+    expect(status, findsOneWidget);
+    expect(find.byType(SepiaTopBar), findsNothing);
+    // Dry chrome spans the full width, no floating margins.
+    expect(tester.getSize(chrome).width, 1200);
+    expect(tester.getSize(status).width, 1200);
 
-    // The section row joined the formatting tools in the same card;
-    // there are no mobile tabs in the wide layout.
+    // The section row joined the formatting tools in the same dry
+    // chrome; there are no mobile tabs in the wide layout.
     expect(
       find.descendant(of: chrome, matching: find.text('1/2')),
       findsOneWidget,
@@ -310,7 +309,7 @@ void main() {
     );
     expect(find.byType(SegmentedButton<bool>), findsNothing);
 
-    // Pane headers are quiet labels, outside every card.
+    // Pane headers are quiet labels, outside the chrome.
     for (final label in ['EDITOR', 'READING']) {
       final header = find.text(label);
       expect(header, findsOneWidget);
@@ -322,7 +321,7 @@ void main() {
       );
     }
 
-    // Moving to the next section still works from inside the card.
+    // Moving to the next section still works from the chrome.
     await tester.tap(
       find.descendant(
         of: chrome,

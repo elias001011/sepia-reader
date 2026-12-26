@@ -446,14 +446,14 @@ class ServerSelfUpdateTest(unittest.TestCase):
     def _update(self, assets, **kwargs):
         return main.perform_server_update(
             kwargs.pop("target", "2.10.0"),
-            fetch=self._fetch(assets),
+            fetch=self._fetch(assets, kwargs.pop("fetch_version", "2.10.0")),
             restart=self.restarted.append,
             spawn_watchdog=lambda backup, marker: self.watchdogs.append(
                 (backup, marker)
             ),
             script_path=self.script,
             web_dir=self.web,
-            current_version="2.9.0",
+            current_version=kwargs.pop("current", "2.9.0"),
             **kwargs,
         )
 
@@ -475,6 +475,77 @@ class ServerSelfUpdateTest(unittest.TestCase):
         with open(self.watchdogs[0][1]) as handle:
             marker = json.load(handle)
         self.assertEqual((marker["from"], marker["to"]), ("2.9.0", "2.10.0"))
+
+    def test_beta_server_updates_to_stable(self):
+        # A beta install (3.0.0-beta.1, then beta.2) must be able to
+        # self-update to the stable 3.0.0: the running version, the
+        # marker's ``from`` and the backup names all carry the suffix.
+        for current in ("3.0.0-beta.1", "3.0.0-beta.2"):
+            with self.subTest(current=current):
+                self.restarted.clear()
+                self.watchdogs.clear()
+                main._release_held_update_lock()
+                main._UPDATE_LOCK = threading.Lock()
+                with open(self.script, "w", encoding="utf-8") as handle:
+                    handle.write(f'VERSION = "{current}"\n# beta server\n')
+                result = self._update(
+                    self._assets(version="3.0.0"),
+                    target="3.0.0",
+                    fetch_version="3.0.0",
+                    current=current,
+                )
+                self.assertEqual((result["from"], result["to"]),
+                                 (current, "3.0.0"))
+                with open(self.script) as handle:
+                    self.assertIn('VERSION = "3.0.0"', handle.read())
+                backup = self.script + f".bak-{current}"
+                with open(backup) as handle:
+                    self.assertIn(f'VERSION = "{current}"', handle.read())
+                self.assertTrue(
+                    os.path.isdir(os.path.join(self.web + f".bak-{current}"))
+                )
+                with open(self.watchdogs[0][1]) as handle:
+                    marker = json.load(handle)
+                self.assertEqual((marker["from"], marker["to"]),
+                                 (current, "3.0.0"))
+                self.assertTrue(
+                    main._valid_update_marker(marker, self.watchdogs[0][1])
+                )
+                # Reset for the next subTest: old script and web back.
+                os.remove(self.watchdogs[0][1])
+                with open(os.path.join(self.web, "index.html"), "w") as handle:
+                    handle.write("old web")
+
+    def test_prerelease_ordering_and_stable_only_target(self):
+        self.assertLess(main._version_tuple("3.0.0-beta.1"),
+                        main._version_tuple("3.0.0-beta.2"))
+        self.assertLess(main._version_tuple("3.0.0-beta.2"),
+                        main._version_tuple("3.0.0-beta.10"))
+        self.assertLess(main._version_tuple("3.0.0-beta.10"),
+                        main._version_tuple("3.0.0"))
+        # The target stays plain stable x.y.z, even from a beta.
+        with self.assertRaises(main.CliError):
+            self._update(
+                self._assets(version="3.0.0"),
+                target="3.0.0-beta.2",
+                fetch_version="3.0.0",
+                current="3.0.0-beta.1",
+            )
+        self.assertEqual(self.restarted, [])
+
+    def test_beta_backup_siblings_are_recognised(self):
+        for name in ("web.bak-3.0.0-beta.1", "web.bak-2.9.0",
+                     "web.new-3.0.0-beta.2"):
+            os.makedirs(os.path.join(self._tmp, name))
+        backups, stagings = main._web_sibling_candidates(self.web)
+        self.assertEqual(
+            [os.path.basename(path) for _, path in backups],
+            ["web.bak-3.0.0-beta.1", "web.bak-2.9.0"],
+        )
+        self.assertEqual(
+            [os.path.basename(path) for _, path in stagings],
+            ["web.new-3.0.0-beta.2"],
+        )
 
     def test_checksum_mismatch_changes_nothing(self):
         assets = self._assets()

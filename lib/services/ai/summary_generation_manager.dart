@@ -33,6 +33,7 @@ class SummaryGenerationJob {
     this.title = '',
     this.parallelLimit = SummaryGenerationManager.unlimited,
     this.inBatch = false,
+    this.batchOwned = true,
     SummarySkipReason? skipReason,
   }) : skipReason = skipReason,
        state = skipReason == null
@@ -55,6 +56,12 @@ class SummaryGenerationJob {
   /// record of what the batch did. A plain individual job still
   /// disappears on success, as it always has.
   final bool inBatch;
+
+  /// False for an individual regeneration that replaced a settled
+  /// batch line for display: cancelling/stopping the batch must not
+  /// take it down, and it alone must not make a finished batch
+  /// "active" again.
+  final bool batchOwned;
 
   SummaryGenerationState state;
   int progressDone = 0;
@@ -120,7 +127,7 @@ class SummaryBatch {
   /// were failed with it instead of each repeating the same failure.
   SummaryFailure? fatalFailure;
 
-  bool get isActive => items.any((item) => item.isActive);
+  bool get isActive => items.any((item) => item.batchOwned && item.isActive);
 
   /// Lines that were meant to generate (skipped ones never count
   /// towards the total the card reports).
@@ -216,11 +223,28 @@ class SummaryGenerationManager extends ChangeNotifier {
     String title = '',
   }) {
     if (isActive(documentId)) return;
+    // Regenerating a document that has a settled line in the batch
+    // (failed, cancelled, done, skipped) replaces that line with
+    // this run: the card and detail then show the regeneration as
+    // it happens instead of still claiming the old failure after
+    // the individual summary already succeeded. The line only
+    // settles done when this run actually saves — a regeneration
+    // that fails again leaves the line failed, not resolved.
+    final batch = _batch;
+    final batchIndex =
+        batch?.items.indexWhere((item) => item.documentId == documentId) ?? -1;
     final job = SummaryGenerationJob(
       documentId: documentId,
-      title: title,
+      title: title.isNotEmpty
+          ? title
+          : batchIndex >= 0
+          ? batch!.items[batchIndex].title
+          : title,
       parallelLimit: parallelLimit,
+      inBatch: batchIndex >= 0,
+      batchOwned: batchIndex < 0,
     ).._run = run;
+    if (batchIndex >= 0) batch!.items[batchIndex] = job;
     _jobs[documentId] = job;
     _enqueue(job);
     notifyListeners();
@@ -373,6 +397,7 @@ class SummaryGenerationManager extends ChangeNotifier {
     final batch = _batch;
     if (batch == null) return;
     for (final item in batch.items) {
+      if (!item.batchOwned) continue;
       if (item.state == SummaryGenerationState.queued) {
         _queue.remove(item);
         item
@@ -424,13 +449,24 @@ class SummaryGenerationManager extends ChangeNotifier {
   /// so the detail still accounts for every promised document.
   void discard(String documentId) {
     final job = _jobs.remove(documentId);
-    if (job == null) return;
-    _queue.remove(job);
-    job.cancelToken.cancel();
-    if (job.isActive) {
-      job
+    // The batch line reflects the deletion even when it had already
+    // settled (or its job was dismissed from the map): a failed
+    // line whose summary/document was just deleted must not keep
+    // offering a retry that would regenerate what the user removed,
+    // and a done line must not keep claiming a summary that is gone.
+    final batchItem = _batch?.items
+        .where((item) => item.documentId == documentId)
+        .firstOrNull;
+    if (job == null && batchItem == null) return;
+    if (job != null) {
+      _queue.remove(job);
+      job.cancelToken.cancel();
+    }
+    for (final line in {job, batchItem}.whereType<SummaryGenerationJob>()) {
+      line
         ..state = SummaryGenerationState.cancelled
-        ..failure = SummaryFailure.cancelled;
+        ..failure = SummaryFailure.cancelled
+        ..documentChanged = false;
     }
     notifyListeners();
     _pump();
@@ -474,7 +510,9 @@ class SummaryGenerationManager extends ChangeNotifier {
       if (!identical(_jobs[documentId], job)) {
         // Orphaned as above; a fatal failure still stops the batch's
         // pending lines, which would only repeat it.
-        if (job.inBatch && isFatalSummaryFailure(error.failure)) {
+        if (job.inBatch &&
+            job.batchOwned &&
+            isFatalSummaryFailure(error.failure)) {
           _stopBatchPending(error.failure);
         }
         notifyListeners();
@@ -492,7 +530,9 @@ class SummaryGenerationManager extends ChangeNotifier {
         job
           ..state = SummaryGenerationState.failed
           ..failure = error.failure;
-        if (job.inBatch && isFatalSummaryFailure(error.failure)) {
+        if (job.inBatch &&
+            job.batchOwned &&
+            isFatalSummaryFailure(error.failure)) {
           _stopBatchPending(error.failure);
         }
       }
@@ -517,13 +557,20 @@ class SummaryGenerationManager extends ChangeNotifier {
   void _stopBatchPending(SummaryFailure failure) {
     final batch = _batch;
     if (batch == null) return;
-    batch.fatalFailure = failure;
+    var stopped = false;
     for (final item in batch.items) {
+      if (!item.batchOwned) continue;
       if (item.state != SummaryGenerationState.queued) continue;
       _queue.remove(item);
       item
         ..state = SummaryGenerationState.failed
         ..failure = failure;
+      stopped = true;
     }
+    // Only a batch that actually had pending lines stopped. An
+    // individual regeneration of a settled line failing fatally
+    // after the batch finished must not rewrite the finished batch
+    // as "stopped" in its detail.
+    if (stopped) batch.fatalFailure = failure;
   }
 }

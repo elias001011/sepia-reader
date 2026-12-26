@@ -42,7 +42,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "3.0.0-beta.1"
+VERSION = "3.0.0-beta.2"
 # Auxiliary bundle interface versions (server_tts.py / tts_manager.py
 # declare API_VERSION; the updater swaps only this script + web/, so
 # an old bundle can sit next to a new main.py). AUXILIARY_API is the
@@ -713,8 +713,10 @@ TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".text", ".json", ".yaml", ".yml"
 #   configured the endpoint is refused outright.
 # * The client never supplies a URL or code. It may name a target version,
 #   validated as plain ``x.y.z`` and required to be newer than the running
-#   one (no downgrades); the download URLs are built here, always pointing
-#   at the official repository's GitHub release assets.
+#   one (no downgrades; the running one may be a prerelease such as
+#   ``3.0.0-beta.1``, which the stable ``3.0.0`` succeeds); the download
+#   URLs are built here, always pointing at the official repository's
+#   GitHub release assets.
 # * Every asset is verified against the release's SHA256SUMS.txt before
 #   anything on disk changes, and the new script must compile and declare
 #   the expected VERSION.
@@ -748,7 +750,16 @@ TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".text", ".json", ".yaml", ".yml"
 # ---------------------------------------------------------------------------
 
 UPDATE_REPOSITORY = "elias001011/sepia-reader"
+# A target version is always a plain stable ``x.y.z`` release. The
+# version being updated *from* may carry a prerelease suffix (a beta
+# server updating to the stable release, or to the next beta's
+# stable successor): it appears as ``current``/marker ``from`` and in
+# backup sibling names, and must parse and compare instead of
+# refusing every update a beta install is offered.
 _UPDATE_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+_UPDATE_FROM_VERSION_RE = re.compile(
+    r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)(?:\.\d+)?)?"
+)
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_HOSTS = {
     "github.com",
@@ -786,9 +797,32 @@ def _update_marker_path(script):
 
 
 def _version_tuple(version):
+    """Comparable key for a version, prerelease suffix included.
+
+    Semver order: ``3.0.0-beta.1`` < ``3.0.0-beta.2`` < ``3.0.0``,
+    numeric prerelease identifiers compare numerically and sort
+    before alphanumeric ones.
+    """
+    if not isinstance(version, str) or not _UPDATE_FROM_VERSION_RE.fullmatch(
+        version
+    ):
+        raise CliError("invalid version", 400)
+    core, dash, prerelease = version.partition("-")
+    numbers = tuple(int(part) for part in core.split("."))
+    if not dash:
+        return (*numbers, 1, ())
+    identifiers = tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in prerelease.split(".")
+    )
+    return (*numbers, 0, identifiers)
+
+
+def _stable_version_tuple(version):
+    """Like _version_tuple, but only a plain stable ``x.y.z`` target."""
     if not isinstance(version, str) or not _UPDATE_VERSION_RE.fullmatch(version):
         raise CliError("invalid version", 400)
-    return tuple(int(part) for part in version.split("."))
+    return _version_tuple(version)
 
 
 class _UpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -875,7 +909,7 @@ def _latest_release_version(fetch):
     except (ValueError, KeyError, TypeError, UnicodeDecodeError) as error:
         raise CliError("could not read the latest release", 502) from error
     version = tag[1:] if isinstance(tag, str) and tag.startswith("v") else tag
-    _version_tuple(version)
+    _stable_version_tuple(version)
     return version
 
 
@@ -1071,9 +1105,23 @@ def _schedule_restart(script):
         # _server_update), so this pause is just belt and braces for
         # the proxy in between.
         time.sleep(0.5)
-        os.execv(
-            sys.executable, [sys.executable, "-u", script, *sys.argv[1:]]
-        )
+        try:
+            os.execv(
+                sys.executable, [sys.executable, "-u", script, *sys.argv[1:]]
+            )
+        except OSError as error:
+            # The swap already landed; this process keeps running the
+            # old code from memory while the script on disk is the
+            # new one, and the watchdog will roll back when the new
+            # version never answers. Say so plainly in the log
+            # instead of dying as a bare thread traceback.
+            print(
+                f"sepia: update restart failed to exec {script}: {error}; "
+                "the old version keeps running and the update watchdog "
+                "will roll the update back",
+                file=sys.stderr,
+                flush=True,
+            )
 
     thread = threading.Thread(target=restart, daemon=True)
     thread.start()
@@ -1265,11 +1313,11 @@ def _cleanup_old_backups(script, web, keep_backup, keep_web_backup):
         for entry in entries:
             if not entry.startswith(prefix):
                 continue
-            # Only backups this updater made (``.bak-<x.y.z>``) are
-            # swept. An operator's manual ``web.bak-antes-do-tema`` is
-            # theirs; deleting it here destroyed exactly the copy they
-            # kept on purpose.
-            if not _UPDATE_VERSION_RE.fullmatch(entry[len(prefix):]):
+            # Only backups this updater made (``.bak-<version>``, a
+            # beta suffix included) are swept. An operator's manual
+            # ``web.bak-antes-do-tema`` is theirs; deleting it here
+            # destroyed exactly the copy they kept on purpose.
+            if not _UPDATE_FROM_VERSION_RE.fullmatch(entry[len(prefix):]):
                 continue
             path = os.path.join(directory, entry)
             if os.path.realpath(path) == keep_real:
@@ -1317,7 +1365,7 @@ def _swap_back_web(web_dir, web_backup):
 
 
 def _web_sibling_candidates(web):
-    """Updater-made ``web.bak-<x.y.z>`` / ``web.new-<x.y.z>`` siblings.
+    """Updater-made ``web.bak-<version>`` / ``web.new-<version>`` siblings.
 
     Returns (backups, stagings), each a list of (version_tuple, path)
     newest first. Manual names (``web.bak-antes-do-tema``) are not
@@ -1333,7 +1381,7 @@ def _web_sibling_candidates(web):
     for entry in entries:
         for kind, found in ((".bak-", backups), (".new-", stagings)):
             prefix = base + kind
-            if entry.startswith(prefix) and _UPDATE_VERSION_RE.fullmatch(
+            if entry.startswith(prefix) and _UPDATE_FROM_VERSION_RE.fullmatch(
                 entry[len(prefix):]
             ):
                 found.append(
@@ -1495,7 +1543,7 @@ def perform_server_update(
         file_lock = _acquire_update_file_lock(script)
         _refuse_if_update_pending(script)
         target = target_version or _latest_release_version(fetch)
-        if _version_tuple(target) <= _version_tuple(current):
+        if _stable_version_tuple(target) <= _version_tuple(current):
             raise CliError(
                 f"version {target} is not newer than the running {current}",
                 409,
@@ -1757,8 +1805,10 @@ def _valid_update_marker(marker, marker_path):
     if os.path.realpath(marker_path) != _update_marker_path(script):
         return False
     try:
+        # ``from`` may be a beta the update started from; ``to`` is
+        # always the stable target it went to.
         _version_tuple(marker.get("from"))
-        _version_tuple(marker.get("to"))
+        _stable_version_tuple(marker.get("to"))
     except CliError:
         return False
     if os.path.realpath(backup) != f"{script}.bak-{marker['from']}":

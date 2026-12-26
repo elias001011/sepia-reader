@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -122,6 +124,101 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  Finder editorField() => find.descendant(
+    of: find.byType(EditorScreen),
+    matching: find.byType(TextField),
+  );
+
+  bool editorHasFocus(WidgetTester tester) =>
+      tester.widget<TextField>(editorField()).focusNode!.hasFocus;
+
+  Offset editorTextPoint(WidgetTester tester) =>
+      tester.getRect(editorField()).topLeft + const Offset(70, 42);
+
+  testWidgets('abrir o editor não foca nem abre o teclado', (tester) async {
+    await openEditor(tester);
+    expect(editorHasFocus(tester), isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('selecionar texto não foca nem abre o teclado', (tester) async {
+    await openEditor(tester);
+    await tester.longPressAt(editorTextPoint(tester));
+    await tester.pumpAndSettle();
+    final controller = tester.widget<TextField>(editorField()).controller!;
+    expect(
+      controller.selection.isCollapsed,
+      isFalse,
+      reason: 'the long-press really selected text',
+    );
+    expect(editorHasFocus(tester), isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(
+      find.byType(AdaptiveTextSelectionToolbar),
+      findsOneWidget,
+      reason: 'selection actions stay available without the keyboard',
+    );
+  });
+
+  testWidgets('toque duplo pra selecionar não mantém o teclado', (
+    tester,
+  ) async {
+    await openEditor(tester);
+    final point = editorTextPoint(tester);
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    final controller = tester.widget<TextField>(editorField()).controller!;
+    expect(controller.selection.isCollapsed, isFalse);
+    expect(editorHasFocus(tester), isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('toque triplo pra selecionar não mantém o teclado', (
+    tester,
+  ) async {
+    await openEditor(tester);
+    final point = editorTextPoint(tester);
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point);
+    await tester.pumpAndSettle();
+    final controller = tester.widget<TextField>(editorField()).controller!;
+    expect(controller.selection.isCollapsed, isFalse);
+    expect(editorHasFocus(tester), isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('desktop: selecionar mantém foco pra digitar por cima', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await openEditor(tester);
+    final point = editorTextPoint(tester);
+    await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    final controller = tester.widget<TextField>(editorField()).controller!;
+    expect(controller.selection.isCollapsed, isFalse);
+    // No soft keyboard on desktop: selection keeps focus so typing
+    // replaces the selected word, as before the guard.
+    expect(editorHasFocus(tester), isTrue);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('tocar pra editar foca e abre o teclado', (tester) async {
+    await openEditor(tester);
+    await tester.tapAt(editorTextPoint(tester));
+    await tester.pumpAndSettle();
+    expect(editorHasFocus(tester), isTrue);
+    expect(tester.testTextInput.isVisible, isTrue);
   });
 
   testWidgets('um documento ausente abre uma tela recuperável', (tester) async {

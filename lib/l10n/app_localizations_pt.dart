@@ -1617,6 +1617,21 @@ class AppLocalizationsPt extends AppLocalizations {
   String get summaryBatchNothing => 'Nada para gerar nesta seleção.';
 
   @override
+  String get summaryBatchTooLarge =>
+      'Seleção grande demais para classificar aqui sem travar a tela. Selecione menos documentos para continuar — nada foi cortado da lista.';
+
+  @override
+  String summaryBatchDetailMore(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '+$count documentos neste lote',
+      one: '+1 documento neste lote',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get summaryBatchNoKey =>
       'O Gemini está escolhido, mas falta a chave da API.';
 
@@ -1872,7 +1887,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get aiChatNeedsFullDocumentHint =>
-      'A IA recebeu só o trecho e o entorno, e não foi suficiente. Você pode enviar o documento completo para ela responder de novo.';
+      'A IA não achou a resposta no material que recebeu. Você pode enviar o documento completo para ela responder de novo.';
 
   @override
   String get aiChatContextTitle => 'Contexto adicional';

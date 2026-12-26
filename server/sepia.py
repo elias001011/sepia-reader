@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "3.0.0-beta.1"
+VERSION = "3.0.0-beta.2"
 # CLI protocol version spoken to /api/cli; bump on breaking changes.
 API_VERSION = 1
 HELP = """ls [pasta]                listar arquivos e pastas

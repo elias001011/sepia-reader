@@ -6,8 +6,10 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../l10n/l10n.dart';
 import '../models/document_ai_chat.dart';
 import '../models/library_document.dart';
+import '../services/ai/ai_config.dart';
 import '../services/ai/document_chat.dart';
 import '../services/ai/gemini_summary_client.dart';
+import '../services/ai/local_model_catalog.dart';
 import '../services/ai/local_summary_engine.dart';
 import '../services/ai/summary_generation_manager.dart';
 import '../state/app_controller.dart';
@@ -144,6 +146,63 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
     }
   }
 
+  /// The current provider's prompt budget, mirroring the
+  /// controller's: Gemini's window, or the local model's chunk.
+  int? get _budgetChars {
+    final config = aiConfig;
+    if (config == null) return null;
+    return config.mode == AiSummaryMode.local
+        ? aiChatBudgetChars(
+            local: true,
+            localChunkChars: localSummaryModelById(config.localModelId)
+                .chunkChars,
+          )
+        : aiChatBudgetChars(local: false);
+  }
+
+  /// Whether sending the full document could actually fit the
+  /// current provider's budget next to the last question and its
+  /// passage (the surroundings are discarded on escalation, so
+  /// they do not count against it). The escalation button (and a
+  /// retry inheriting an escalation) only exists when this holds:
+  /// for a document that never fits, the button would just re-run
+  /// extraction and ask again.
+  bool _escalationPossible(LibraryDocument document) {
+    final budget = _budgetChars;
+    if (budget == null) return false;
+    final last = widget.controller
+        .aiChatForDocument(document.id)
+        ?.lastUserMessage;
+    return aiChatEscalationPossible(
+      documentChars: document.content.length,
+      budgetChars: budget,
+      titleChars: document.title.length,
+      questionChars: last?.text.length ?? 0,
+      excerptChars: last?.excerpt?.length ?? 0,
+    );
+  }
+
+  /// Whether the latest answer asked for the full document *for the
+  /// last question*: an escalation request left over from an older
+  /// question must not turn a retry of a newer one into a full
+  /// document send it never asked for.
+  bool _lastQuestionNeedsFullDocument(LibraryDocument document) {
+    final messages =
+        widget.controller.aiChatForDocument(document.id)?.messages ??
+        const <AiChatMessage>[];
+    final lastUserIndex = messages.lastIndexWhere(
+      (m) => m.role == AiChatRole.user,
+    );
+    if (lastUserIndex < 0) return false;
+    for (var i = messages.length - 1; i > lastUserIndex; i--) {
+      final message = messages[i];
+      if (message.role != AiChatRole.assistant) continue;
+      return message.needsFullDocument ||
+          parseAiChatAnswer(message.text).needsFullDocument;
+    }
+    return false;
+  }
+
   Future<void> _retry(LibraryDocument document) async {
     final config = aiConfig;
     final last = widget.controller
@@ -151,11 +210,6 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
         ?.lastUserMessage;
     if (config == null || last == null || !aiReady) return;
     _stickToBottom = true;
-    final lastAnswer = widget.controller
-        .aiChatForDocument(document.id)
-        ?.messages
-        .where((m) => m.role == AiChatRole.assistant)
-        .lastOrNull;
     await widget.controller.startAiChatQuestion(
       document: document,
       config: config,
@@ -163,8 +217,12 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
       question: last.text,
       excerpt: last.excerpt,
       retryLastQuestion: true,
-      // Retrying a failed/cancelled escalation stays escalated.
-      forceFullDocument: lastAnswer?.needsFullDocument ?? false,
+      // Retrying a failed/cancelled escalation stays escalated —
+      // only when that escalation belongs to this question and the
+      // document can still actually be sent whole.
+      forceFullDocument:
+          _lastQuestionNeedsFullDocument(document) &&
+          _escalationPossible(document),
       client: widget.client,
       localEngine: widget.localEngine,
     );
@@ -634,6 +692,15 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
     final showNeedsFullDocument =
         !isUser &&
         isLatestAnswer &&
+        // The escalation must belong to the last question: a newer
+        // question that failed/cancelled leaves this answer latest,
+        // and its button would send the full document for a question
+        // that never asked for it.
+        _lastQuestionNeedsFullDocument(document) &&
+        // A saved request from before the criterion existed (or
+        // under a roomier provider) must not offer a send that
+        // cannot fit: it would only re-run extraction.
+        _escalationPossible(document) &&
         ((parsed?.needsFullDocument ?? false) ||
             (message.needsFullDocument &&
                 !message.text.contains(aiChatNeedsFullDocumentMarker)));

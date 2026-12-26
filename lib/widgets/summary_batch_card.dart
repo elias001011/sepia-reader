@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../l10n/l10n.dart';
 import '../screens/summary_batch_sheet.dart';
@@ -26,6 +27,7 @@ class SummaryBatchCard extends StatelessWidget {
     required this.controller,
     this.client,
     this.localEngine,
+    this.onHeightChanged,
   });
 
   final AppController controller;
@@ -33,6 +35,13 @@ class SummaryBatchCard extends StatelessWidget {
   /// Injectable for tests; forwarded to the detail sheet.
   final GeminiSummaryClient? client;
   final LocalSummaryEngine? localEngine;
+
+  /// Reports the card's laid-out height (0 while no batch shows), so
+  /// the screen under it can leave compensating bottom padding and
+  /// its last row / end of text can scroll clear of the card instead
+  /// of hiding behind it. The height varies with the active lines,
+  /// so it is measured, never estimated.
+  final ValueChanged<double>? onHeightChanged;
 
   void _openDetail(BuildContext context) {
     showAppSheet<void>(
@@ -52,7 +61,7 @@ class SummaryBatchCard extends StatelessWidget {
       listenable: controller.summaryGeneration,
       builder: (context, _) {
         final batch = controller.summaryGeneration.batch;
-        return SepiaSwitcher(
+        final switcher = SepiaSwitcher(
           slideOffset: const Offset(0, .18),
           child: batch == null
               ? const SizedBox.shrink(key: ValueKey('summary-batch-hidden'))
@@ -61,6 +70,9 @@ class SummaryBatchCard extends StatelessWidget {
                   child: _card(context, batch),
                 ),
         );
+        final onHeightChanged = this.onHeightChanged;
+        if (onHeightChanged == null) return switcher;
+        return _MeasureHeight(onChange: onHeightChanged, child: switcher);
       },
     );
   }
@@ -240,5 +252,42 @@ class SummaryBatchCard extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// Reports the child's laid-out height after the frame, whenever it
+/// changes — the same measuring the library header uses for its
+/// floating bar.
+class _MeasureHeight extends SingleChildRenderObjectWidget {
+  const _MeasureHeight({required this.onChange, required super.child});
+
+  final ValueChanged<double> onChange;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _MeasureHeightRenderObject(onChange);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _MeasureHeightRenderObject renderObject,
+  ) {
+    renderObject.onChange = onChange;
+  }
+}
+
+class _MeasureHeightRenderObject extends RenderProxyBox {
+  _MeasureHeightRenderObject(this.onChange);
+
+  ValueChanged<double> onChange;
+  double? _previous;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = child?.size.height ?? 0;
+    if (height == _previous) return;
+    _previous = height;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onChange(height));
   }
 }

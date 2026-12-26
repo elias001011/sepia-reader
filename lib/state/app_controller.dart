@@ -905,12 +905,21 @@ class AppController extends ChangeNotifier {
   SummaryBatchPlan summaryBatchPlan(
     List<LibraryDocument> documents, {
     required bool includeStale,
-  }) => planSummaryBatch(
-    documents,
-    includeStale: includeStale,
-    summaryFor: summaryForDocument,
-    isGenerating: summaryGeneration.isActive,
-  );
+  }) {
+    // One map for the whole selection: a linear summary lookup per
+    // document made classifying a giant folder quadratic on the UI
+    // thread before the hash budget even came into it.
+    final summariesById = {
+      for (final summary in _summaries)
+        if (!summary.isDeleted) summary.documentId: summary,
+    };
+    return planSummaryBatch(
+      documents,
+      includeStale: includeStale,
+      summaryFor: (id) => summariesById[id],
+      isGenerating: summaryGeneration.isActive,
+    );
+  }
 
   /// Starts a batch of summaries for the expanded selection (3.0).
   /// The plan is recomputed here and the cap enforced here: over
@@ -931,7 +940,13 @@ class AppController extends ChangeNotifier {
       return SummaryBatchStartResult.notReady;
     }
     final plan = summaryBatchPlan(documents, includeStale: includeStale);
-    if (plan.overCap) return SummaryBatchStartResult.overCap;
+    // A truncated plan with stale included never starts: the
+    // unclassified tail could bust the cap. With stale excluded
+    // the tail is skip either way (up to date or stale-excluded),
+    // the new ones are counted exactly, and the cap still holds.
+    if (plan.overCap || (plan.truncated && includeStale)) {
+      return SummaryBatchStartResult.overCap;
+    }
     if (plan.generateCount == 0) {
       return SummaryBatchStartResult.nothingToGenerate;
     }
@@ -1952,9 +1967,13 @@ class AppController extends ChangeNotifier {
         // A document deleted on a client from before summaries existed
         // leaves its summary alive on the server. Tombstone orphans here
         // so the text of a deleted document does not linger forever.
+        // The stamp outranks the record's own updatedAt: a summary
+        // written by a fast clock sits in the future, and plain `now`
+        // would lose the next merge and resurrect it.
         if (!summary.isDeleted &&
             !liveDocumentIds.contains(summary.documentId)) {
-          return summary.copyWith(updatedAt: now, deletedAt: now);
+          final stamp = tombstoneStampAfter(summary, now);
+          return summary.copyWith(updatedAt: stamp, deletedAt: stamp);
         }
         return summary;
       }).toList(),
@@ -1980,9 +1999,11 @@ class AppController extends ChangeNotifier {
     final mergedAiChats = purgeExpiredTombstones(
       mergeAiChatCollections(_aiChats, result.aiChats).map((chat) {
         // Same orphan rule as summaries: a chat whose document is gone
-        // must not keep the conversation alive on the server.
+        // must not keep the conversation alive on the server, stamped
+        // above its own updatedAt for the same fast-clock reason.
         if (!chat.isDeleted && !liveDocumentIds.contains(chat.documentId)) {
-          return chat.copyWith(updatedAt: now, deletedAt: now);
+          final stamp = tombstoneStampAfter(chat, now);
+          return chat.copyWith(updatedAt: stamp, deletedAt: stamp);
         }
         return chat;
       }).toList(),

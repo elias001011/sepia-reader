@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -166,6 +167,200 @@ class _EditorScreenState extends State<EditorScreen>
   bool _editingTitle = false;
   final FocusNode _titleFocus = FocusNode();
 
+  /// Selecting text must not raise the keyboard.
+  ///
+  /// EditableText requests focus on every selection change that is
+  /// not keyboard-driven (long-press, drag, double-tap, handle
+  /// drag), and focus on a text field means the soft keyboard — so
+  /// merely selecting a passage to copy or ask about popped the
+  /// keyboard over the document. Only a short, still tap is an
+  /// explicit "edit here".
+  ///
+  /// While a pointer is down on the field and the field was not
+  /// already focused, a guard timer (and any drag past touch slop)
+  /// blocks the focus request EditableText is about to make. The
+  /// block stays in place after a selection gesture ends, so
+  /// dragging the selection handles cannot raise the keyboard
+  /// either; the next pointer down on the field re-arms it, and a
+  /// tap then focuses explicitly on release. A double-tap whose
+  /// first tap was what focused the field is selection too, so
+  /// focus is handed back once the word is selected. Selecting
+  /// while already editing changes nothing: the keyboard was
+  /// asked for before the selection started.
+  Timer? _editorSelectionGuardTimer;
+  int? _editorPointerId;
+  Offset? _editorPointerDownPosition;
+  Duration? _editorPointerDownStamp;
+  bool _editorFocusedAtPointerDown = false;
+  bool _editorGuardFired = false;
+  Duration? _lastEditorTapStamp;
+  Offset? _lastEditorTapPosition;
+  bool _lastEditorTapGainedFocus = false;
+
+  /// The double-tap that selected a word, so a third tap right
+  /// after it (paragraph selection) is still selection and does
+  /// not fall through to the single-tap edit focus.
+  Duration? _lastEditorSelectionTapStamp;
+  Offset? _lastEditorSelectionTapPosition;
+
+  /// Driven through the TextField's own canRequestFocus: mutating
+  /// the node directly is overwritten on the next rebuild.
+  bool _editorCanRequestFocus = true;
+
+  void _setEditorCanRequestFocus(bool value) {
+    _editorFocus.canRequestFocus = value;
+    if (_editorCanRequestFocus != value && mounted) {
+      setState(() => _editorCanRequestFocus = value);
+    }
+  }
+
+  /// Desktop has no soft keyboard to keep down, and selection
+  /// there is routinely followed by typing over it (double-click
+  /// a word, type the replacement): the guard would hand focus
+  /// away and eat that. It only applies where focus raises a
+  /// virtual keyboard.
+  bool get _selectionGuardApplies =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  void _onEditorPointerDown(PointerDownEvent event) {
+    if (!_selectionGuardApplies) return;
+    if (_editorPointerId != null || event.buttons != kPrimaryButton) return;
+    _editorPointerId = event.pointer;
+    _editorPointerDownPosition = event.position;
+    _editorPointerDownStamp = event.timeStamp;
+    _editorFocusedAtPointerDown = _editorFocus.hasFocus;
+    _editorGuardFired = false;
+    if (_editorFocusedAtPointerDown) return;
+    // Re-arm after a previous selection gesture left focus blocked;
+    // the guard below re-blocks if this press turns into selection.
+    _setEditorCanRequestFocus(true);
+    // A press still down after this is heading for a long-press
+    // selection (which fires at 500 ms and would request focus).
+    _editorSelectionGuardTimer = Timer(const Duration(milliseconds: 250), () {
+      if (_editorPointerId == event.pointer && !_editorFocus.hasFocus) {
+        _editorGuardFired = true;
+        _setEditorCanRequestFocus(false);
+      }
+    });
+  }
+
+  void _onEditorPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _editorPointerId ||
+        _editorFocusedAtPointerDown ||
+        _editorPointerDownPosition == null) {
+      return;
+    }
+    if ((event.position - _editorPointerDownPosition!).distance <= 18) return;
+    // A drag is a selection (or a scroll), never an edit request.
+    _editorSelectionGuardTimer?.cancel();
+    _setEditorCanRequestFocus(false);
+    if (_editorFocus.hasFocus) _screenFocus.requestFocus();
+  }
+
+  void _onEditorPointerUp(PointerUpEvent event) {
+    if (event.pointer != _editorPointerId) return;
+    _editorSelectionGuardTimer?.cancel();
+    _editorPointerId = null;
+    final downStamp = _editorPointerDownStamp;
+    final downPosition = _editorPointerDownPosition;
+    _editorPointerDownStamp = null;
+    _editorPointerDownPosition = null;
+    if (downStamp == null || downPosition == null) return;
+    final still = (event.position - downPosition).distance <= 18;
+    if (!still) {
+      _lastEditorTapStamp = null;
+      _lastEditorTapPosition = null;
+      _lastEditorTapGainedFocus = false;
+      // Leave canRequestFocus blocked (see above) when this was a
+      // selection from an unfocused field; the recognizers that run
+      // after this listener, and later handle drags, must not focus.
+      return;
+    }
+    final heldLong =
+        _editorGuardFired ||
+        event.timeStamp - downStamp >= const Duration(milliseconds: 500);
+    if (heldLong && !_editorFocusedAtPointerDown) {
+      _lastEditorTapStamp = null;
+      _lastEditorTapPosition = null;
+      _lastEditorTapGainedFocus = false;
+      // A long press that selected text is selection: leave focus
+      // blocked. One that selected nothing was a slow tap to edit,
+      // so focus once the recognizers have had their say.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_editorFocus.hasFocus &&
+            _contentController.selection.isCollapsed) {
+          _setEditorCanRequestFocus(true);
+          _editorFocus.requestFocus();
+        }
+      });
+      return;
+    }
+    final selectionStamp = _lastEditorSelectionTapStamp;
+    final selectionPosition = _lastEditorSelectionTapPosition;
+    if (!_editorFocusedAtPointerDown &&
+        selectionStamp != null &&
+        selectionPosition != null &&
+        event.timeStamp - selectionStamp < const Duration(milliseconds: 350) &&
+        (event.position - selectionPosition).distance <= 40) {
+      // Third (or later) tap of a selection sequence: paragraph
+      // selection, still not editing. Keep the keyboard down and
+      // the block in place for the handles.
+      _lastEditorSelectionTapStamp = event.timeStamp;
+      _lastEditorSelectionTapPosition = event.position;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (!_contentController.selection.isCollapsed) {
+          _setEditorCanRequestFocus(false);
+          if (_editorFocus.hasFocus) _screenFocus.requestFocus();
+        }
+      });
+      return;
+    }
+    final lastStamp = _lastEditorTapStamp;
+    final lastPosition = _lastEditorTapPosition;
+    final isDoubleTap =
+        lastStamp != null &&
+        lastPosition != null &&
+        event.timeStamp - lastStamp < const Duration(milliseconds: 350) &&
+        (event.position - lastPosition).distance <= 40;
+    if (isDoubleTap && _lastEditorTapGainedFocus) {
+      // The second tap selected a word; that is selection, not
+      // editing, so hand focus back and keep the keyboard down.
+      _lastEditorTapStamp = null;
+      _lastEditorTapPosition = null;
+      _lastEditorTapGainedFocus = false;
+      _lastEditorSelectionTapStamp = event.timeStamp;
+      _lastEditorSelectionTapPosition = event.position;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_editorFocus.hasFocus &&
+            !_contentController.selection.isCollapsed) {
+          _setEditorCanRequestFocus(false);
+          _screenFocus.requestFocus();
+        }
+      });
+      return;
+    }
+    _lastEditorTapStamp = event.timeStamp;
+    _lastEditorTapPosition = event.position;
+    _lastEditorTapGainedFocus = !_editorFocusedAtPointerDown;
+    if (!_editorFocusedAtPointerDown) {
+      _setEditorCanRequestFocus(true);
+      _editorFocus.requestFocus();
+    }
+  }
+
+  void _onEditorPointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _editorPointerId) return;
+    _editorSelectionGuardTimer?.cancel();
+    _editorPointerId = null;
+    _editorPointerDownStamp = null;
+    _editorPointerDownPosition = null;
+    if (_editorFocusedAtPointerDown) _setEditorCanRequestFocus(true);
+  }
+
   /// Long documents are edited one section at a time.
   ///
   /// Flutter's EditableText lays out the whole string on every keystroke and
@@ -226,6 +421,12 @@ class _EditorScreenState extends State<EditorScreen>
   /// `.html` is shown as a rendered preview by default, with the source one
   /// tap away. The conversion is memoised because it walks the whole file.
   var _showMarkupSource = false;
+
+  /// Measured height of the floating summary-batch card (0 while no
+  /// batch shows or the keyboard hides it), so the editor and the
+  /// preview can leave compensating bottom padding and the end of
+  /// the text can scroll clear of the card.
+  double _batchCardHeight = 0;
   String? _markupSource;
   String? _markupResult;
   LibraryDocument? _readerSourceSnapshot;
@@ -295,6 +496,7 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   void dispose() {
     _openingAnimation?.removeStatusListener(_onOpeningStatus);
+    _editorSelectionGuardTimer?.cancel();
     _findTimer?.cancel();
     _findRevision++;
     _findController.dispose();
@@ -483,10 +685,19 @@ class _EditorScreenState extends State<EditorScreen>
 
   void _reshapeEditor(int index) {
     final content = _fullContent;
+    final wasEditing = _editorFocus.hasFocus;
     setState(() {
       _configureSections(content, index: index);
       _replaceEditorText(_sectionText(content));
     });
+    if (!wasEditing && _selectionGuardApplies) {
+      // The field is rebuilt under a new key; focus restoration must
+      // not land on it and raise the keyboard for a section switch
+      // the user made without asking to edit.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _editorFocus.hasFocus) _screenFocus.requestFocus();
+      });
+    }
   }
 
   void _replaceEditorText(String text) {
@@ -1289,6 +1500,16 @@ class _EditorScreenState extends State<EditorScreen>
       },
   };
 
+  /// Extra bottom room the editor/preview leave for the floating
+  /// batch card: its measured height plus its offset from the
+  /// bottom, so the end of the text scrolls clear of it. Zero while
+  /// no batch shows, and while the keyboard is up (the card steps
+  /// aside for it).
+  double _batchCardClearance(BuildContext context) =>
+      _batchCardHeight <= 0 || MediaQuery.viewInsetsOf(context).bottom > 0
+      ? 0
+      : _batchCardHeight + 44;
+
   Widget _editorScaffold(BuildContext context) {
     return Scaffold(
       appBar: _editorAppBar(context),
@@ -1307,7 +1528,15 @@ class _EditorScreenState extends State<EditorScreen>
                 alignment: Alignment.bottomCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 520),
-                  child: SummaryBatchCard(controller: widget.controller),
+                  child: SummaryBatchCard(
+                    controller: widget.controller,
+                    onHeightChanged: (height) {
+                      if (!mounted) return;
+                      if ((height - _batchCardHeight).abs() > 0.5) {
+                        setState(() => _batchCardHeight = height);
+                      }
+                    },
+                  ),
                 ),
               ),
             ),
@@ -1320,10 +1549,10 @@ class _EditorScreenState extends State<EditorScreen>
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 900;
-        // The secondary chrome is one floating card under the top bar
-        // (3.0), not three full-width bands with three backgrounds:
-        // formatting tools, the section row and the mobile edit/preview
-        // tabs are rows of the same card, split by hairlines.
+        // Dry, compact chrome (Elias's call after the floating 3.0
+        // stack): formatting tools, the section row and the mobile
+        // edit/preview tabs are plain rows on the surface, split by
+        // hairlines — no floating card, no margins eating the text.
         final chromeRows = <Widget>[
           if (wide || !_showPreview)
             _editorToolbar(context, includeMarkdownTools: _stored!.isMarkdown),
@@ -1333,14 +1562,20 @@ class _EditorScreenState extends State<EditorScreen>
         return Column(
           children: [
             if (chromeRows.isNotEmpty)
-              _editorCard(
-                context,
-                cardKey: const ValueKey('editor-chrome-card'),
-                margin: const EdgeInsets.fromLTRB(12, 2, 12, 4),
-                // Rows come and go (preview hides the tools on mobile);
-                // the card resizing smoothly keeps the text below from
-                // jumping. The child itself is never duplicated, so the
-                // field's focus and scroll state are untouched.
+              DecoratedBox(
+                key: const ValueKey('editor-chrome'),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
+                ),
+                // Rows come and go (preview hides the tools on
+                // mobile); resizing smoothly keeps the text below
+                // from jumping. The child itself is never duplicated,
+                // so the field's focus and scroll state are untouched.
                 child: AnimatedSize(
                   duration: context.motionDuration(SepiaMotion.standard),
                   curve: SepiaMotion.curve,
@@ -1349,8 +1584,7 @@ class _EditorScreenState extends State<EditorScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (var i = 0; i < chromeRows.length; i++) ...[
-                        if (i > 0)
-                          const Divider(height: 1, indent: 12, endIndent: 12),
+                        if (i > 0) const Divider(height: 1),
                         chromeRows[i],
                       ],
                     ],
@@ -1376,218 +1610,198 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  /// The editor's top bar is the shared floating card (3.0), same as the
-  /// library's; searching swaps the card's contents for the find bar
-  /// instead of bringing a third shape. The [AppBar] is only the host
-  /// that reserves the space and the status-bar inset — it paints nothing.
+  /// The editor's header is dry and compact — a plain surface bar
+  /// with a hairline under it, in the pre-3.0 spirit, keeping the
+  /// modern tokens (40 px buttons, discreet switch animation). The
+  /// floating card stack read as a menu hovering over the writing;
+  /// the library and reading keep theirs. Searching swaps the bar's
+  /// contents for the find bar in the same height.
   PreferredSizeWidget _editorAppBar(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 620;
+    final scheme = Theme.of(context).colorScheme;
     return AppBar(
       automaticallyImplyLeading: false,
-      backgroundColor: Colors.transparent,
+      backgroundColor: scheme.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
-      toolbarHeight: SepiaTopBar.height + 12,
+      toolbarHeight: 52,
       titleSpacing: 0,
-      title: SepiaTopBar(
-        cardKey: const ValueKey('editor-toolbar'),
-        child: SepiaSwitcher(
-          child: _findTarget == null
-              ? KeyedSubtree(
-                  key: const ValueKey('editor-bar-normal'),
-                  child: Row(
-                    children: [
-                      SepiaTopBarButton(
-                        tooltip: context.l10n.backToLibrary,
-                        onPressed: _close,
-                        icon: Icons.arrow_back_rounded,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(child: _title(context)),
-                      SepiaTopBarButton(
-                        tooltip: _findTooltip,
-                        onPressed: _toggleFind,
-                        icon: Icons.search_rounded,
-                      ),
-                      if (wide)
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _dirty,
-                          builder: (context, dirty, _) => AnimatedSwitcher(
-                            duration: context.motionDuration(
-                              SepiaMotion.standard,
-                            ),
-                            child: _reportedSaveFailure
-                                ? SepiaTopBarButton(
-                                    key: const ValueKey('save-failed'),
-                                    tooltip: context.l10n.saveFailed,
-                                    icon: Icons.error_outline_rounded,
-                                    onPressed: _save,
-                                  )
-                                : dirty
-                                ? const Padding(
-                                    key: ValueKey('saving'),
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                    ),
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+      shape: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+      title: SizedBox(
+        key: const ValueKey('editor-toolbar'),
+        height: 52,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: SepiaSwitcher(
+            child: _findTarget == null
+                ? KeyedSubtree(
+                    key: const ValueKey('editor-bar-normal'),
+                    child: Row(
+                      children: [
+                        SepiaTopBarButton(
+                          tooltip: context.l10n.backToLibrary,
+                          onPressed: _close,
+                          icon: Icons.arrow_back_rounded,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(child: _title(context)),
+                        SepiaTopBarButton(
+                          tooltip: _findTooltip,
+                          onPressed: _toggleFind,
+                          icon: Icons.search_rounded,
+                        ),
+                        if (wide)
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _dirty,
+                            builder: (context, dirty, _) => AnimatedSwitcher(
+                              duration: context.motionDuration(
+                                SepiaMotion.standard,
+                              ),
+                              child: _reportedSaveFailure
+                                  ? SepiaTopBarButton(
+                                      key: const ValueKey('save-failed'),
+                                      tooltip: context.l10n.saveFailed,
+                                      icon: Icons.error_outline_rounded,
+                                      onPressed: _save,
+                                    )
+                                  : dirty
+                                  ? const Padding(
+                                      key: ValueKey('saving'),
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      child: SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                    )
+                                  : Padding(
+                                      key: const ValueKey('saved'),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      child: Icon(
+                                        Icons.cloud_done_outlined,
+                                        size: 20,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
                                       ),
                                     ),
-                                  )
-                                : Padding(
-                                    key: const ValueKey('saved'),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                    ),
-                                    child: Icon(
-                                      Icons.cloud_done_outlined,
-                                      size: 20,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
-                                    ),
-                                  ),
+                            ),
                           ),
-                        ),
-                      if (!wide)
-                        Builder(
-                          builder: (context) => SepiaTopBarButton(
-                            tooltip: context.l10n.adjustments,
-                            icon: Icons.more_vert_rounded,
-                            onPressed: () async {
-                              final value = await showSheetChoices<String>(
-                                context: context,
-                                title: context.l10n.adjustments,
-                                choices: [
-                                  SheetChoice(
-                                    value: 'reader-settings',
-                                    label: context.l10n.readingSettings,
-                                    icon: Icons.text_fields_rounded,
-                                  ),
-                                  if (_sectionable)
+                        if (!wide)
+                          Builder(
+                            builder: (context) => SepiaTopBarButton(
+                              tooltip: context.l10n.adjustments,
+                              icon: Icons.more_vert_rounded,
+                              onPressed: () async {
+                                final value = await showSheetChoices<String>(
+                                  context: context,
+                                  title: context.l10n.adjustments,
+                                  choices: [
                                     SheetChoice(
-                                      value: 'chapter-separator',
-                                      label:
-                                          context.l10n.chapterSeparatorToggle,
-                                      icon:
-                                          widget
-                                              .controller
-                                              .settings
-                                              .sectionedEditing
-                                          ? Icons.toggle_on_rounded
-                                          : Icons.toggle_off_rounded,
+                                      value: 'reader-settings',
+                                      label: context.l10n.readingSettings,
+                                      icon: Icons.text_fields_rounded,
                                     ),
-                                  SheetChoice(
-                                    value: 'export',
-                                    label: context.l10n.exportLabel,
-                                    icon: Icons.download_rounded,
-                                  ),
-                                ],
-                              );
-                              if (!mounted) return;
-                              switch (value) {
-                                case 'reader-settings':
-                                  _openReaderSettings();
-                                case 'export':
-                                  await _export();
-                                case 'chapter-separator':
-                                  await _toggleChapterSeparator();
-                              }
-                            },
-                          ),
-                        )
-                      else ...[
-                        SepiaTopBarButton(
-                          tooltip: context.l10n.readingSettings,
-                          onPressed: _openReaderSettings,
-                          icon: Icons.text_fields_rounded,
-                        ),
-                        if (_sectionable)
+                                    if (_sectionable)
+                                      SheetChoice(
+                                        value: 'chapter-separator',
+                                        label:
+                                            context.l10n.chapterSeparatorToggle,
+                                        icon:
+                                            widget
+                                                .controller
+                                                .settings
+                                                .sectionedEditing
+                                            ? Icons.toggle_on_rounded
+                                            : Icons.toggle_off_rounded,
+                                      ),
+                                    SheetChoice(
+                                      value: 'export',
+                                      label: context.l10n.exportLabel,
+                                      icon: Icons.download_rounded,
+                                    ),
+                                  ],
+                                );
+                                if (!mounted) return;
+                                switch (value) {
+                                  case 'reader-settings':
+                                    _openReaderSettings();
+                                  case 'export':
+                                    await _export();
+                                  case 'chapter-separator':
+                                    await _toggleChapterSeparator();
+                                }
+                              },
+                            ),
+                          )
+                        else ...[
                           SepiaTopBarButton(
-                            tooltip: context.l10n.chapterSeparatorToggle,
-                            onPressed: _toggleChapterSeparator,
-                            icon: widget.controller.settings.sectionedEditing
-                                ? Icons.toggle_on_rounded
-                                : Icons.toggle_off_rounded,
+                            tooltip: context.l10n.readingSettings,
+                            onPressed: _openReaderSettings,
+                            icon: Icons.text_fields_rounded,
                           ),
-                        SepiaTopBarButton(
-                          tooltip: context.l10n.exportLabel,
-                          onPressed: _export,
-                          icon: Icons.download_rounded,
-                        ),
+                          if (_sectionable)
+                            SepiaTopBarButton(
+                              tooltip: context.l10n.chapterSeparatorToggle,
+                              onPressed: _toggleChapterSeparator,
+                              icon: widget.controller.settings.sectionedEditing
+                                  ? Icons.toggle_on_rounded
+                                  : Icons.toggle_off_rounded,
+                            ),
+                          SepiaTopBarButton(
+                            tooltip: context.l10n.exportLabel,
+                            onPressed: _export,
+                            icon: Icons.download_rounded,
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        if (!wide)
+                          IconButton.filledTonal(
+                            tooltip: context.l10n.readingMode,
+                            onPressed: _enterReadingMode,
+                            iconSize: SepiaTopBar.iconSize,
+                            style: IconButton.styleFrom(
+                              fixedSize: const Size.square(
+                                SepiaTopBar.buttonSize,
+                              ),
+                              minimumSize: const Size.square(
+                                SepiaTopBar.buttonSize,
+                              ),
+                              maximumSize: const Size.square(
+                                SepiaTopBar.buttonSize,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: EdgeInsets.zero,
+                            ),
+                            icon: const Icon(Icons.menu_book_rounded),
+                          )
+                        else
+                          FilledButton.tonalIcon(
+                            onPressed: _enterReadingMode,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(
+                                0,
+                                SepiaTopBar.buttonSize,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: const Icon(Icons.menu_book_rounded),
+                            label: Text(context.l10n.readingMode),
+                          ),
                       ],
-                      const SizedBox(width: 4),
-                      if (!wide)
-                        IconButton.filledTonal(
-                          tooltip: context.l10n.readingMode,
-                          onPressed: _enterReadingMode,
-                          iconSize: SepiaTopBar.iconSize,
-                          style: IconButton.styleFrom(
-                            fixedSize: const Size.square(
-                              SepiaTopBar.buttonSize,
-                            ),
-                            minimumSize: const Size.square(
-                              SepiaTopBar.buttonSize,
-                            ),
-                            maximumSize: const Size.square(
-                              SepiaTopBar.buttonSize,
-                            ),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            padding: EdgeInsets.zero,
-                          ),
-                          icon: const Icon(Icons.menu_book_rounded),
-                        )
-                      else
-                        FilledButton.tonalIcon(
-                          onPressed: _enterReadingMode,
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(0, SepiaTopBar.buttonSize),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          icon: const Icon(Icons.menu_book_rounded),
-                          label: Text(context.l10n.readingMode),
-                        ),
-                    ],
+                    ),
+                  )
+                : KeyedSubtree(
+                    key: const ValueKey('editor-bar-search'),
+                    child: _findBar(),
                   ),
-                )
-              : KeyedSubtree(
-                  key: const ValueKey('editor-bar-search'),
-                  child: _findBar(),
-                ),
-        ),
-      ),
-    );
-  }
-
-  /// A floating card in the top bar's measure and style (3.0): same
-  /// 12 px side margins, same 1180 cap, same surface, radius and border
-  /// as [SepiaTopBar], so the editor's secondary chrome and its status
-  /// bar read as part of the same family instead of edge-to-edge bands.
-  Widget _editorCard(
-    BuildContext context, {
-    required Key cardKey,
-    required EdgeInsets margin,
-    required Widget child,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: margin,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1180),
-          child: Material(
-            key: cardKey,
-            color: scheme.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(SepiaRadii.large),
-              side: BorderSide(color: scheme.outlineVariant),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: child,
           ),
         ),
       ),
@@ -1604,7 +1818,7 @@ class _EditorScreenState extends State<EditorScreen>
         ? context.l10n.editSectionPart(section.title)
         : section.title;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+      padding: const EdgeInsets.fromLTRB(12, 0, 4, 0),
       child: Row(
         children: [
           Tooltip(
@@ -1730,9 +1944,9 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  // Pane headers are just quiet labels on the page (3.0) — no band of
-  // their own competing with the cards above; the divider between the
-  // panes already says where one side ends.
+  // Pane headers are just quiet labels on the page — no band of
+  // their own; the divider between the panes already says where one
+  // side ends.
   Widget _paneHeader(BuildContext context, String label, {Widget? trailing}) {
     final scheme = Theme.of(context).colorScheme;
     return SizedBox(
@@ -1802,28 +2016,40 @@ class _EditorScreenState extends State<EditorScreen>
     },
     child: ColoredBox(
       color: Theme.of(context).colorScheme.surface,
-      child: Builder(
-        key: _editorFieldKey,
-        builder: (context) => TextField(
-          focusNode: _editorFocus,
-          controller: _contentController,
-          undoController: _undoController,
-          expands: true,
-          maxLines: null,
-          minLines: null,
-          keyboardType: TextInputType.multiline,
-          textAlignVertical: TextAlignVertical.top,
-          style: const TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 15.5,
-            height: 1.65,
-          ),
-          decoration: InputDecoration(
-            filled: false,
-            border: InputBorder.none,
-            enabledBorder: InputBorder.none,
-            contentPadding: const EdgeInsets.all(24),
-            hintText: context.l10n.startWriting,
+      child: Listener(
+        onPointerDown: _onEditorPointerDown,
+        onPointerMove: _onEditorPointerMove,
+        onPointerUp: _onEditorPointerUp,
+        onPointerCancel: _onEditorPointerCancel,
+        child: Builder(
+          key: _editorFieldKey,
+          builder: (context) => TextField(
+            focusNode: _editorFocus,
+            canRequestFocus: _editorCanRequestFocus,
+            controller: _contentController,
+            undoController: _undoController,
+            expands: true,
+            maxLines: null,
+            minLines: null,
+            keyboardType: TextInputType.multiline,
+            textAlignVertical: TextAlignVertical.top,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 15.5,
+              height: 1.65,
+            ),
+            decoration: InputDecoration(
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              contentPadding: EdgeInsets.fromLTRB(
+                24,
+                24,
+                24,
+                24 + _batchCardClearance(context),
+              ),
+              hintText: context.l10n.startWriting,
+            ),
           ),
         ),
       ),
@@ -1848,6 +2074,14 @@ class _EditorScreenState extends State<EditorScreen>
                 itemScrollController: _previewScroll,
                 searchMatch: finding ? _activeMatch : null,
                 searchLineKey: finding ? _findLineKey : null,
+                // Same compensating room as the editor field, over
+                // DocumentView's default padding.
+                padding: EdgeInsets.fromLTRB(
+                  28,
+                  44,
+                  28,
+                  44 + _batchCardClearance(context),
+                ),
               );
             },
           ),
@@ -1857,6 +2091,11 @@ class _EditorScreenState extends State<EditorScreen>
     padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
     child: SegmentedButton<bool>(
       showSelectedIcon: false,
+      style: const ButtonStyle(
+        minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+      ),
       segments: [
         ButtonSegment(
           value: false,
@@ -1954,36 +2193,45 @@ class _EditorScreenState extends State<EditorScreen>
       ],
     ];
     return SizedBox(
-      height: 48,
+      height: 44,
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         scrollDirection: Axis.horizontal,
         itemCount: actions.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 4),
-        itemBuilder: (context, index) => IconButton.outlined(
+        separatorBuilder: (_, _) => const SizedBox(width: 2),
+        // Plain compact buttons on the surface — the outlined pills
+        // were part of the floating-card look.
+        itemBuilder: (context, index) => IconButton(
           tooltip: actions[index].label,
           onPressed: actions[index].onTap,
           icon: Icon(actions[index].icon, size: 19),
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+          padding: EdgeInsets.zero,
         ),
       ),
     );
   }
 
-  /// The counters sit in the same floating card as the rest of the
-  /// editor chrome (3.0) instead of a band glued to the bottom edge.
-  /// The bottom margin keeps the gesture area clear; with the keyboard
-  /// up the inset takes over and the margin is just the breathing room.
-  Widget _statusBar(BuildContext context) => _editorCard(
-    context,
-    cardKey: const ValueKey('editor-status-card'),
-    margin: EdgeInsets.fromLTRB(
-      12,
-      4,
-      12,
-      6 + MediaQuery.paddingOf(context).bottom,
+  /// The counters sit in a dry strip under a hairline, like the rest
+  /// of the editor chrome — no floating card. The bottom padding
+  /// keeps the gesture area clear; with the keyboard up the inset
+  /// takes over and it is just breathing room.
+  Widget _statusBar(BuildContext context) => DecoratedBox(
+    key: const ValueKey('editor-status-bar'),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border(
+        top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
     ),
     child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        5,
+        16,
+        5 + MediaQuery.paddingOf(context).bottom,
+      ),
       child: ValueListenableBuilder<({int words, int minutes})>(
         valueListenable: _stats,
         builder: (context, stats, _) => Row(

@@ -47,6 +47,16 @@ List<T> purgeExpiredTombstones<T extends SyncableRecord>(
       .toList(growable: false);
 }
 
+/// The stamp for tombstoning [record] at [now]: strictly above the
+/// record's own [SyncableRecord.updatedAt], even when that sits in
+/// the future (a device with a fast clock wrote it). Stamping plain
+/// wall-clock `now` there loses the next merge against the live
+/// copy, and the orphaned summary/chat resurrects.
+DateTime tombstoneStampAfter(SyncableRecord record, DateTime now) =>
+    record.updatedAt.isBefore(now)
+    ? now
+    : record.updatedAt.toUtc().add(const Duration(microseconds: 1));
+
 /// The records a user should actually see: everything that is not a tombstone.
 List<T> live<T extends SyncableRecord>(Iterable<T> records) =>
     records.where((record) => !record.isDeleted).toList(growable: false);

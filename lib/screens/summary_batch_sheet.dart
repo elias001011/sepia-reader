@@ -230,7 +230,11 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
     return SheetPrimaryFooter(
       label: context.l10n.summaryBatchGenerate(_generateCount),
       icon: Icons.auto_awesome_rounded,
-      onPressed: aiConfig == null || _overCap || _generateCount == 0
+      onPressed:
+          aiConfig == null ||
+              _overCap ||
+              (_plan.truncated && _includeStale) ||
+              _generateCount == 0
           ? null
           : _start,
     );
@@ -280,13 +284,14 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
         note(l10n.summaryBatchAlreadyRunning),
         const SizedBox(height: 12),
       ],
-      if (newCount > 0)
-        row(
-          Icons.auto_awesome_rounded,
-          l10n.summaryBatchNew(newCount),
-          color: scheme.primary,
-        ),
-      if (_staleCount > 0)
+      // A truncated plan's counts are partial: showing them as the
+      // classification would lie, so the only honest line is the
+      // ask for a smaller selection.
+      if (_plan.truncated) ...[
+        note(l10n.summaryBatchTooLarge, warning: true),
+        const SizedBox(height: 12),
+        // Excluding stale makes the unclassified tail skip either
+        // way, so the exactly-counted new ones can still generate.
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           secondary: Icon(
@@ -302,34 +307,75 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
           value: _includeStale,
           onChanged: (value) => setState(() => _includeStale = value),
         ),
-      if (upToDate > 0)
-        row(
-          Icons.check_circle_outline_rounded,
-          l10n.summaryBatchSkipUpToDate(upToDate),
-        ),
-      if (active > 0)
-        row(Icons.hourglass_top_rounded, l10n.summaryBatchSkipActive(active)),
-      if (empty > 0)
-        row(Icons.description_outlined, l10n.summaryBatchSkipEmpty(empty)),
-      const SizedBox(height: 12),
-      if (aiConfig == null)
-        const Center(child: CircularProgressIndicator())
-      else if (notReady != null)
-        note(notReady)
-      else if (_generateCount == 0)
-        note(l10n.summaryBatchNothing)
-      else
-        note(_providerLine(context)),
-      if (_overCap) ...[
+        if (!_includeStale && newCount > 0)
+          row(
+            Icons.auto_awesome_rounded,
+            l10n.summaryBatchNew(newCount),
+            color: scheme.primary,
+          ),
+        if (!_includeStale && _generateCount > 0) ...[
+          const SizedBox(height: 12),
+          note(_providerLine(context)),
+        ],
+        if (_overCap) ...[
+          const SizedBox(height: 12),
+          note(
+            l10n.summaryBatchCap(_generateCount, summaryBatchCap),
+            warning: true,
+          ),
+        ],
+      ] else ...[
+        if (newCount > 0)
+          row(
+            Icons.auto_awesome_rounded,
+            l10n.summaryBatchNew(newCount),
+            color: scheme.primary,
+          ),
+        if (_staleCount > 0)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: Icon(
+              Icons.update_rounded,
+              color: _includeStale ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            title: Text(l10n.summaryBatchStaleToggle(_staleCount)),
+            subtitle: Text(
+              _includeStale
+                  ? l10n.summaryBatchStaleOn
+                  : l10n.summaryBatchStaleOff,
+            ),
+            value: _includeStale,
+            onChanged: (value) => setState(() => _includeStale = value),
+          ),
+        if (upToDate > 0)
+          row(
+            Icons.check_circle_outline_rounded,
+            l10n.summaryBatchSkipUpToDate(upToDate),
+          ),
+        if (active > 0)
+          row(Icons.hourglass_top_rounded, l10n.summaryBatchSkipActive(active)),
+        if (empty > 0)
+          row(Icons.description_outlined, l10n.summaryBatchSkipEmpty(empty)),
         const SizedBox(height: 12),
-        note(
-          l10n.summaryBatchCap(_generateCount, summaryBatchCap),
-          warning: true,
-        ),
-      ],
-      if (_notice != null) ...[
-        const SizedBox(height: 12),
-        note(_notice!, warning: true),
+        if (aiConfig == null)
+          const Center(child: CircularProgressIndicator())
+        else if (notReady != null)
+          note(notReady)
+        else if (_generateCount == 0)
+          note(l10n.summaryBatchNothing)
+        else
+          note(_providerLine(context)),
+        if (_overCap) ...[
+          const SizedBox(height: 12),
+          note(
+            l10n.summaryBatchCap(_generateCount, summaryBatchCap),
+            warning: true,
+          ),
+        ],
+        if (_notice != null) ...[
+          const SizedBox(height: 12),
+          note(_notice!, warning: true),
+        ],
       ],
     ];
   }
@@ -421,7 +467,32 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
         ),
       ],
       const SizedBox(height: 8),
-      for (final item in batch.items) _detailRow(context, item),
+      // Row cap: skipped lines can number in the hundreds for a
+      // folder selection, and this body builds every row it is
+      // given. The counts above and the retry button stay exact;
+      // only the listing is capped, and it says so. Lines that
+      // generated (or are generating, or failed) come first — at
+      // most the batch cap of them — so the cap can never hide a
+      // failure behind sixty skipped rows that preceded it in the
+      // selection; skipped lines fill what is left.
+      for (final item in [
+        ...batch.items.where(
+          (item) => item.state != SummaryGenerationState.skipped,
+        ),
+        ...batch.items.where(
+          (item) => item.state == SummaryGenerationState.skipped,
+        ),
+      ].take(60))
+        _detailRow(context, item),
+      if (batch.items.length > 60)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            l10n.summaryBatchDetailMore(batch.items.length - 60),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
     ];
   }
 

@@ -67,6 +67,17 @@ Fim.
       expect(chapterCountOf(sections), 2);
     });
 
+    test('um # de título sobre só ### conta os subcapítulos', () {
+      final sections = sectionsOf(
+        doc(
+          '# Trinta e Um\n\n'
+          '${[for (var i = 1; i <= 10; i++) '### Volta $i\n\nTexto.'].join('\n\n')}',
+        ),
+      );
+      // Not "1 capítulo" over a list of ten subchapters.
+      expect(chapterCountOf(sections), 10);
+    });
+
     test('texto antes do primeiro título vira uma seção de abertura', () {
       final sections = sectionsOf(
         doc('Nota do autor.\n\n# Capítulo um\n\nTexto.'),

@@ -4,6 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:sepia_reader/models/app_settings.dart';
+import 'package:sepia_reader/models/document_ai_chat.dart';
+import 'package:sepia_reader/models/document_summary.dart';
+import 'package:sepia_reader/services/sync_merge.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 
 import 'support/offline_updates.dart';
@@ -148,5 +151,60 @@ void main() {
 
     expect(reopened.documents, hasLength(1));
     expect(reopened.documents.single.title, 'Bem-vindo ao Sépia');
+  });
+
+  test('tombstone órfão carimba acima do updatedAt futuro', () {
+    // A summary/chat written by a device with a fast clock: its
+    // updatedAt sits in the future, so an orphan tombstone stamped
+    // with plain wall-clock now would lose the next merge and the
+    // record would resurrect.
+    final now = DateTime.utc(2026, 12, 26);
+    final future = now.add(const Duration(days: 30));
+    final summary = DocumentSummary(
+      documentId: 'doc-1',
+      text: 'resumo órfão',
+      locale: 'pt-BR',
+      provider: 'gemini',
+      model: 'm',
+      sourceHash: 'h',
+      createdAt: future,
+      updatedAt: future,
+    );
+    final chat = DocumentAiChat(
+      documentId: 'doc-1',
+      messages: const [],
+      contextAttachments: const [],
+      createdAt: future,
+      updatedAt: future,
+    );
+    for (final record in [summary, chat]) {
+      final stamp = tombstoneStampAfter(record, now);
+      expect(stamp.isAfter(record.updatedAt), isTrue);
+    }
+    // And the tombstone stamped that way actually wins the merge
+    // against the live future-dated copy.
+    final stamp = tombstoneStampAfter(summary, now);
+    final tombstone = summary.copyWith(updatedAt: stamp, deletedAt: stamp);
+    final merged = mergeById([summary], [tombstone]);
+    expect(merged.single.deletedAt, isNotNull);
+    // A record older than now keeps the plain stamp.
+    final old = summary.copyWith(updatedAt: now);
+    expect(
+      tombstoneStampAfter(
+        DocumentSummary(
+          documentId: 'doc-1',
+          text: '',
+          locale: '',
+          provider: '',
+          model: '',
+          sourceHash: '',
+          createdAt: now,
+          updatedAt: now.subtract(const Duration(days: 1)),
+        ),
+        now,
+      ),
+      now,
+    );
+    expect(old.updatedAt, now);
   });
 }

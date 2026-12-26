@@ -11,6 +11,7 @@ import 'package:sepia_reader/l10n/app_localizations.dart';
 import 'package:sepia_reader/models/app_settings.dart';
 import 'package:sepia_reader/models/document_summary.dart';
 import 'package:sepia_reader/models/library_document.dart';
+import 'package:sepia_reader/screens/editor_screen.dart';
 import 'package:sepia_reader/screens/summary_batch_sheet.dart';
 import 'package:sepia_reader/services/ai/ai_config.dart';
 import 'package:sepia_reader/services/ai/gemini_summary_client.dart';
@@ -19,6 +20,7 @@ import 'package:sepia_reader/services/ai/local_summary_types.dart';
 import 'package:sepia_reader/services/ai/summary_batch.dart';
 import 'package:sepia_reader/services/ai/summary_generation_manager.dart';
 import 'package:sepia_reader/state/app_controller.dart';
+import 'package:sepia_reader/widgets/markdown_view.dart';
 import 'package:sepia_reader/widgets/summary_batch_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -264,6 +266,51 @@ void main() {
       expect(isFatalSummaryFailure(SummaryFailure.network), isFalse);
       expect(isFatalSummaryFailure(SummaryFailure.provider), isFalse);
       expect(isFatalSummaryFailure(SummaryFailure.emptyResult), isFalse);
+    });
+
+    test('classificação gigante tem teto de hashes', () {
+      final docs = [for (var i = 0; i < 10; i++) doc('doc-$i')];
+      final summaries = {for (final d in docs) d.id: summaryFor(d)};
+      final plan = planSummaryBatch(
+        docs,
+        includeStale: true,
+        summaryFor: (id) => summaries[id],
+        isGenerating: (_) => false,
+        maxHashes: 3,
+      );
+      expect(plan.truncated, isTrue);
+      expect(plan.countOf(SummaryBatchCategory.unclassified), 7);
+      expect(plan.countOf(SummaryBatchCategory.skipUpToDate), 3);
+    });
+
+    test('desatualizados acima do teto não truncam o plano', () {
+      // Stale alone busting the cap must not truncate classification
+      // (within the hash budget): the sheet shows exact counts and
+      // its toggle can still exclude the stale ones. Truncating
+      // here hid that toggle and blocked even a new-only batch.
+      final docs = [for (var i = 0; i < 40; i++) doc('stale-$i'), doc('novo')];
+      final summaries = {
+        for (final d in docs.take(40)) d.id: summaryFor(d, stale: true),
+      };
+      final plan = planSummaryBatch(
+        docs,
+        includeStale: true,
+        summaryFor: (id) => summaries[id],
+        isGenerating: (_) => false,
+      );
+      expect(plan.truncated, isFalse);
+      expect(plan.overCap, isTrue);
+      expect(plan.countOf(SummaryBatchCategory.generateStale), 40);
+      expect(plan.countOf(SummaryBatchCategory.generateNew), 1);
+      final withoutStale = planSummaryBatch(
+        docs,
+        includeStale: false,
+        summaryFor: (id) => summaries[id],
+        isGenerating: (_) => false,
+      );
+      expect(withoutStale.truncated, isFalse);
+      expect(withoutStale.generateCount, 1);
+      expect(withoutStale.overCap, isFalse);
     });
 
     test('estimativa de chamadas conta partes e combinação', () {
@@ -1031,6 +1078,310 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Configurar IA'), findsOneWidget);
+    });
+  });
+
+  group('revisão pré-beta.2', () {
+    Widget app(Widget home) => MaterialApp(
+      locale: const Locale('pt'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: home),
+    );
+
+    test('regeneração individual reflete na linha do lote', () async {
+      final controller = await makeController(geminiConfig);
+      final docs = await makeDocs(controller, ['A', 'B']);
+      final fake = FakeGemini()
+        ..statusFor = (title) => title == 'A' ? 500 : 200;
+      controller.startSummaryBatch(
+        documents: docs,
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitBatchIdle(controller);
+      expect(
+        batchItem(controller, docs[0].id).state,
+        SummaryGenerationState.failed,
+      );
+      expect(controller.summaryGeneration.batch!.failedCount, 1);
+
+      // Regenerating A on its own: the batch line follows the run
+      // and only settles done when it actually succeeds.
+      fake.statusFor = null;
+      controller.startSummaryGeneration(
+        document: docs[0],
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitUntil(
+        () =>
+            batchItem(controller, docs[0].id).state ==
+            SummaryGenerationState.done,
+        'linha do lote vira done',
+      );
+      expect(controller.summaryGeneration.batch!.failedCount, 0);
+      expect(controller.summaryForDocument(docs[0].id), isNotNull);
+      controller.dispose();
+    });
+
+    test('regeneração que falha de novo não afirma falha resolvida', () async {
+      final controller = await makeController(geminiConfig);
+      final docs = await makeDocs(controller, ['A']);
+      final fake = FakeGemini()..statusFor = (_) => 500;
+      controller.startSummaryBatch(
+        documents: docs,
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitBatchIdle(controller);
+      controller.startSummaryGeneration(
+        document: docs[0],
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitUntil(
+        () =>
+            batchItem(controller, docs[0].id).state ==
+                SummaryGenerationState.failed &&
+            !controller.summaryGeneration.isActive(docs[0].id),
+        'linha volta a failed',
+      );
+      expect(controller.summaryGeneration.batch!.failedCount, 1);
+      controller.dispose();
+    });
+
+    test('regeneração fatal não marca lote encerrado como parado', () async {
+      final controller = await makeController(geminiConfig);
+      final docs = await makeDocs(controller, ['A']);
+      final fake = FakeGemini()..statusFor = (_) => 500;
+      controller.startSummaryBatch(
+        documents: docs,
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitBatchIdle(controller);
+      expect(controller.summaryGeneration.batch!.fatalFailure, isNull);
+      // The individual regeneration hits quota: the line fails with
+      // it, but the already-finished batch was not "stopped".
+      fake.statusFor = (_) => 429;
+      controller.startSummaryGeneration(
+        document: docs[0],
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitUntil(
+        () =>
+            batchItem(controller, docs[0].id).state ==
+                SummaryGenerationState.failed &&
+            !controller.summaryGeneration.isActive(docs[0].id),
+        'linha volta a failed com quota',
+      );
+      expect(batchItem(controller, docs[0].id).failure, SummaryFailure.quota);
+      expect(controller.summaryGeneration.batch!.fatalFailure, isNull);
+      controller.dispose();
+    });
+
+    test('excluir resumo/documento reflete na linha do lote', () async {
+      final controller = await makeController(geminiConfig);
+      final docs = await makeDocs(controller, ['A', 'B']);
+      final fake = FakeGemini()
+        ..statusFor = (title) => title == 'A' ? 500 : 200;
+      controller.startSummaryBatch(
+        documents: docs,
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await waitBatchIdle(controller);
+      expect(controller.summaryGeneration.batch!.failedCount, 1);
+      expect(controller.summaryGeneration.batch!.doneCount, 1);
+
+      // Deleting the failed one's summary: no retry left claiming
+      // the failure, and deleting the done one's document drops
+      // the done claim too.
+      await controller.deleteDocumentSummary(docs[0].id);
+      expect(
+        batchItem(controller, docs[0].id).state,
+        SummaryGenerationState.cancelled,
+      );
+      expect(controller.summaryGeneration.batch!.failedCount, 0);
+      await controller.deleteDocument(docs[1].id);
+      expect(
+        batchItem(controller, docs[1].id).state,
+        SummaryGenerationState.cancelled,
+      );
+      expect(controller.summaryGeneration.batch!.doneCount, 0);
+      controller.dispose();
+    });
+
+    testWidgets('card reporta altura e editor deixa padding compensatório', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = await makeController(geminiConfig);
+      final docs = await makeDocs(controller, ['A', 'B']);
+      final fake = FakeGemini()..gate = Completer<void>();
+      controller.startSummaryBatch(
+        documents: docs,
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      final heights = <double>[];
+      await tester.pumpWidget(
+        app(
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: SummaryBatchCard(
+              controller: controller,
+              client: fake.client,
+              onHeightChanged: heights.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(heights.last, greaterThan(80));
+
+      // In the editor, the field's bottom padding grows by the
+      // card's height plus its offset, so the end of the text can
+      // scroll clear of it; the preview gets the same room.
+      await tester.pumpWidget(
+        app(EditorScreen(controller: controller, documentId: docs[0].id)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final field = tester.widget<TextField>(find.byType(TextField).last);
+      final padding = field.decoration!.contentPadding! as EdgeInsets;
+      expect(padding.bottom, greaterThan(24 + 80));
+
+      await tester.tap(find.text('Visualizar'));
+      await tester.pumpAndSettle();
+      final preview = tester.widget<DocumentView>(
+        find.byType(DocumentView).first,
+      );
+      expect(preview.padding.bottom, greaterThan(44 + 80));
+
+      controller.summaryGeneration.cancelBatch();
+      fake.gate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      controller.dispose();
+    });
+
+    testWidgets('biblioteca: última fileira rola pra cima do card', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({
+        'sepia.settings.v1': jsonEncode(
+          const AppSettings(localeCode: 'pt_BR').toJson(),
+        ),
+      });
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      await controller.aiSummaryConfig.save(geminiConfig);
+      final docs = await makeDocs(controller, [
+        for (var i = 0; i < 30; i++) 'Doc $i',
+      ]);
+      final fake = FakeGemini()..gate = Completer<void>();
+      controller.startSummaryBatch(
+        documents: docs.take(2).toList(),
+        includeStale: true,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: fake.client,
+      );
+      await tester.pumpWidget(SepiaApp(controller: controller));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('summary-batch-card')), findsOneWidget);
+
+      // Scroll the library to its very end: the last document's
+      // card must end above the floating batch card, not behind it.
+      final scrollable = find.byType(Scrollable).first;
+      final position = tester.state<ScrollableState>(scrollable).position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      // Recent first: Doc 0 sits in the last row.
+      final lastCard = find.text('Doc 0.md');
+      expect(lastCard, findsOneWidget);
+      final batchCard = find.byKey(const ValueKey('summary-batch-card'));
+      expect(
+        tester.getBottomLeft(lastCard).dy,
+        lessThan(tester.getTopLeft(batchCard).dy),
+      );
+      expect(tester.takeException(), isNull);
+
+      controller.summaryGeneration.cancelBatch();
+      fake.gate!.complete();
+      await tester.pump();
+      // SepiaApp owns and disposes the controller.
+    });
+
+    testWidgets('detalhe do lote tem teto de linhas', (tester) async {
+      final controller = await makeController(geminiConfig);
+      controller.summaryGeneration.startBatch([
+        for (var i = 0; i < 70; i++)
+          SummaryBatchEntry.skipped(
+            documentId: 'doc-$i',
+            title: 'Doc $i',
+            skipReason: SummarySkipReason.upToDate,
+          ),
+      ], parallelLimit: 1);
+      await tester.pumpWidget(
+        app(SummaryBatchSheet(controller: controller, openDetail: true)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('+10 documentos neste lote'), findsOneWidget);
+      expect(find.text('Doc 69'), findsNothing);
+      controller.dispose();
+    });
+
+    testWidgets('detalhe não esconde falha atrás de pulados', (tester) async {
+      final controller = await makeController(geminiConfig);
+      controller.summaryGeneration.startBatch([
+        for (var i = 0; i < 70; i++)
+          SummaryBatchEntry.skipped(
+            documentId: 'doc-$i',
+            title: 'Doc $i',
+            skipReason: SummarySkipReason.upToDate,
+          ),
+        SummaryBatchEntry.generate(
+          documentId: 'falhou',
+          title: 'Falhou',
+          run: (token, onProgress, onPhase) async =>
+              throw const SummaryException(SummaryFailure.provider),
+        ),
+      ], parallelLimit: 1);
+      await tester.pumpWidget(
+        app(SummaryBatchSheet(controller: controller, openDetail: true)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      // The failed line came after 70 skipped ones in the selection;
+      // the row cap must not hide it.
+      expect(find.text('Falhou'), findsOneWidget);
+      expect(find.text('+11 documentos neste lote'), findsOneWidget);
+      controller.dispose();
     });
   });
 }

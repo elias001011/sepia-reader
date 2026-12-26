@@ -35,10 +35,10 @@ const geminiConfig = AiSummaryConfig(
 GeminiSummaryClient fakeGemini(String Function(String prompt) answer) {
   return GeminiSummaryClient(
     client: MockClient((request) async {
-      // Explicit caching refused, like the free tier: the client must
+      // Explicit caching refused by the provider: the client must
       // fall back to a plain request carrying the whole prompt.
       if (request.url.path.endsWith('/cachedContents')) {
-        return http.Response('{}', 429);
+        return http.Response('{}', 400);
       }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       final contents = body['contents'] as List;

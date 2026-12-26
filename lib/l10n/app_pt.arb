@@ -823,6 +823,15 @@
     }
   },
   "summaryBatchNothing": "Nada para gerar nesta seleção.",
+  "summaryBatchTooLarge": "Seleção grande demais para classificar aqui sem travar a tela. Selecione menos documentos para continuar — nada foi cortado da lista.",
+  "summaryBatchDetailMore": "{count, plural, =1{+1 documento neste lote} other{+{count} documentos neste lote}}",
+  "@summaryBatchDetailMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "summaryBatchNoKey": "O Gemini está escolhido, mas falta a chave da API.",
   "summaryBatchNoConsent": "Ainda falta autorizar o envio dos documentos ao Google (Gemini).",
   "summaryBatchLocalMissing": "O modelo local ainda não foi baixado neste aparelho.",
@@ -977,7 +986,7 @@
   "aiChatNeedsContext": "Enviar contexto adicional",
   "aiChatNeedsContextHint": "A IA não achou a resposta no material atual. Você pode anexar o resumo de outros documentos para ela entender o contexto.",
   "aiChatNeedsFullDocument": "Enviar documento completo",
-  "aiChatNeedsFullDocumentHint": "A IA recebeu só o trecho e o entorno, e não foi suficiente. Você pode enviar o documento completo para ela responder de novo.",
+  "aiChatNeedsFullDocumentHint": "A IA não achou a resposta no material que recebeu. Você pode enviar o documento completo para ela responder de novo.",
   "aiChatContextTitle": "Contexto adicional",
   "aiChatContextDescription": "Escolha documentos para anexar. O que vai para a IA é o resumo de cada um, nunca o texto inteiro. Se algum ainda não tiver resumo, ele é gerado antes e fica salvo como resumo normal daquele documento.",
   "aiChatContextHasSummary": "Resumo salvo · será anexado",

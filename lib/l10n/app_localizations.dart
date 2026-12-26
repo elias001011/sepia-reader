@@ -2591,6 +2591,18 @@ abstract class AppLocalizations {
   /// **'Nothing to generate in this selection.'**
   String get summaryBatchNothing;
 
+  /// No description provided for @summaryBatchTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Selection too large to classify here without freezing the screen. Select fewer documents to continue — nothing was cut from the list.'**
+  String get summaryBatchTooLarge;
+
+  /// No description provided for @summaryBatchDetailMore.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{+1 document in this batch} other{+{count} documents in this batch}}'**
+  String summaryBatchDetailMore(int count);
+
   /// No description provided for @summaryBatchNoKey.
   ///
   /// In en, this message translates to:
@@ -3032,7 +3044,7 @@ abstract class AppLocalizations {
   /// No description provided for @aiChatNeedsFullDocumentHint.
   ///
   /// In en, this message translates to:
-  /// **'The AI only received the passage and its surroundings, and that was not enough. You can send the full document so it answers again.'**
+  /// **'The AI could not find the answer in the material it received. You can send the full document so it answers again.'**
   String get aiChatNeedsFullDocumentHint;
 
   /// No description provided for @aiChatContextTitle.

@@ -40,8 +40,11 @@ const _androidExportChannel = MethodChannel('dev.elias.sepia_reader/export');
 /// out as `*/*`, the picker created a 0-byte file, the plugin's write
 /// never landed on the device — and it still reported success. The
 /// channel passes the real mime type, writes through
-/// `openOutputStream(uri, "wt")` itself, and verifies the resulting
-/// size before reporting saved. iOS/desktop/web keep file_picker,
+/// `openFileDescriptor(uri, "wt")` itself (flush + sync before
+/// close), verifies the resulting size before reporting saved, and
+/// nudges the provider (notify + media scan) when its reported size
+/// is stale — the Downloads root registers new files as 0 B and its
+/// listing reads that column. iOS/desktop/web keep file_picker,
 /// which works there.
 Future<ExportOutcome> exportDocument(LibraryDocument document) =>
     exportDocumentForTest(
