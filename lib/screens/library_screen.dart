@@ -14,6 +14,7 @@ import '../models/library_folder.dart';
 import '../services/document_drop.dart';
 import '../services/document_kind.dart';
 import '../services/library_index.dart';
+import '../services/library_sort.dart';
 import '../services/html_preview.dart';
 import '../services/document_io.dart';
 import '../services/folder_importer.dart';
@@ -368,15 +369,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final allDocuments = widget.controller.documents;
     final allFolders = widget.controller.folders;
     final index = _indexFor(allDocuments, allFolders);
-    final documents = searching
-        ? allDocuments
-              .where((document) => _searchResultIds.contains(document.id))
-              .toList(growable: false)
-        : index.documentsByFolder[_currentFolderId] ??
-              const <LibraryDocument>[];
+    final sort = LibrarySort.parse(settings.librarySort);
+    final sortAscending = settings.librarySortAscending;
+    // Sorted copies: the index lists are shared and must not be
+    // mutated. Folders stay before documents in the grid; the chosen
+    // order applies within each group (see sortLibraryFolders).
+    final documents = sortLibraryDocuments(
+      searching
+          ? allDocuments
+                .where((document) => _searchResultIds.contains(document.id))
+                .toList(growable: false)
+          : index.documentsByFolder[_currentFolderId] ??
+                const <LibraryDocument>[],
+      sort: sort,
+      ascending: sortAscending,
+      lastOpened: widget.controller.lastOpened,
+    );
     final folders = searching
         ? const <LibraryFolder>[]
-        : index.foldersByParent[_currentFolderId] ?? const <LibraryFolder>[];
+        : sortLibraryFolders(
+            index.foldersByParent[_currentFolderId] ?? const <LibraryFolder>[],
+            sort: sort,
+            ascending: sortAscending,
+          );
     final folderById = index.folderById;
     final childFolderCounts = index.childFolderCounts;
     final folderDocumentCounts = index.folderDocumentCounts;
@@ -419,12 +434,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     edgeOffset: headerSpace,
                     onRefresh: _forceSync,
                     child: SepiaContentFade(
-                      // Entering a folder or switching grid/list fades the
-                      // incoming content in; the scroll view itself is
-                      // never duplicated, so its position survives.
-                      changeKey:
-                          '${_currentFolderId ?? ''}|'
-                          '${widget.controller.settings.libraryLayout}',
+                      // Only a layout switch fades the content in.
+                      // Entering or leaving a folder used to be in
+                      // this key, so every folder navigation restarted
+                      // the fade from transparent — the list blinked
+                      // on each tap. Folder content swaps in place
+                      // now; the scroll view is never duplicated, so
+                      // its position survives either way.
+                      changeKey: widget.controller.settings.libraryLayout,
                       child: CustomScrollView(
                         controller: _libraryScroll,
                         key: PageStorageKey(
@@ -1266,6 +1283,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
           },
         ),
       ),
+      IconButton(
+        tooltip: context.l10n.librarySort,
+        icon: const Icon(Icons.sort_rounded),
+        onPressed: _showSortSheet,
+      ),
       // One row that scrolls sideways when it does not fit, like the breadcrumbs.
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -1289,6 +1311,85 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     ],
   );
+
+  /// Ordering choices in the shared sheet pattern. Picking a field
+  /// applies at once (in that field's natural direction) and keeps
+  /// the sheet open, so the direction below can still be flipped
+  /// without reopening; the library behind reorders live.
+  Future<void> _showSortSheet() async {
+    await showAppSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        var sort = LibrarySort.parse(widget.controller.settings.librarySort);
+        var ascending = widget.controller.settings.librarySortAscending;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final l10n = context.l10n;
+            Future<void> apply(LibrarySort next, bool nextAscending) async {
+              setSheetState(() {
+                sort = next;
+                ascending = nextAscending;
+              });
+              await widget.controller.updateSettings(
+                widget.controller.settings.copyWith(
+                  librarySort: next.name,
+                  librarySortAscending: nextAscending,
+                ),
+              );
+            }
+
+            final choices = <(LibrarySort, String, IconData)>[
+              (LibrarySort.recent, l10n.sortRecent, Icons.history_rounded),
+              (LibrarySort.name, l10n.sortName, Icons.sort_by_alpha_rounded),
+              (
+                LibrarySort.created,
+                l10n.sortCreated,
+                Icons.calendar_month_outlined,
+              ),
+              (LibrarySort.edited, l10n.sortEdited, Icons.edit_outlined),
+              (LibrarySort.opened, l10n.sortOpened, Icons.menu_book_outlined),
+              (LibrarySort.size, l10n.sortSize, Icons.data_usage_rounded),
+              (LibrarySort.type, l10n.sortType, Icons.description_outlined),
+            ];
+            return SheetScaffold(
+              title: l10n.librarySort,
+              children: [
+                for (final (value, label, icon) in choices)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(icon),
+                    title: Text(label),
+                    trailing: value == sort
+                        ? const Icon(Icons.check_rounded)
+                        : null,
+                    selected: value == sort,
+                    onTap: () => apply(value, value.naturalAscending),
+                  ),
+                const Divider(),
+                SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(
+                      value: true,
+                      label: Text(l10n.sortAscending),
+                      icon: const Icon(Icons.arrow_upward_rounded),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      label: Text(l10n.sortDescending),
+                      icon: const Icon(Icons.arrow_downward_rounded),
+                    ),
+                  ],
+                  selected: {ascending},
+                  onSelectionChanged: (value) => apply(sort, value.first),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
 
   void _enterFolder(String? folderId) {
     _clearSearch();
@@ -1767,6 +1868,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _leaveSearchField();
     _openingDocument = true;
     _dismissedFirstIntro = true;
+    widget.controller.markDocumentOpened(document.id);
     // Do not rebuild the hidden library for every editor autosave.
     widget.controller.removeListener(_refresh);
     try {

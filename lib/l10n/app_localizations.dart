@@ -1799,6 +1799,66 @@ abstract class AppLocalizations {
   /// **'Compact list'**
   String get layoutList;
 
+  /// No description provided for @librarySort.
+  ///
+  /// In en, this message translates to:
+  /// **'Sort library'**
+  String get librarySort;
+
+  /// No description provided for @sortRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent (favourites first)'**
+  String get sortRecent;
+
+  /// No description provided for @sortName.
+  ///
+  /// In en, this message translates to:
+  /// **'Name'**
+  String get sortName;
+
+  /// No description provided for @sortCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Creation date'**
+  String get sortCreated;
+
+  /// No description provided for @sortEdited.
+  ///
+  /// In en, this message translates to:
+  /// **'Last edited'**
+  String get sortEdited;
+
+  /// No description provided for @sortOpened.
+  ///
+  /// In en, this message translates to:
+  /// **'Last opened'**
+  String get sortOpened;
+
+  /// No description provided for @sortSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Size'**
+  String get sortSize;
+
+  /// No description provided for @sortType.
+  ///
+  /// In en, this message translates to:
+  /// **'File type'**
+  String get sortType;
+
+  /// No description provided for @sortAscending.
+  ///
+  /// In en, this message translates to:
+  /// **'Ascending'**
+  String get sortAscending;
+
+  /// No description provided for @sortDescending.
+  ///
+  /// In en, this message translates to:
+  /// **'Descending'**
+  String get sortDescending;
+
   /// No description provided for @keepScreenOn.
   ///
   /// In en, this message translates to:
@@ -2597,6 +2657,18 @@ abstract class AppLocalizations {
   /// **'Selection too large to classify here without freezing the screen. Select fewer documents to continue — nothing was cut from the list.'**
   String get summaryBatchTooLarge;
 
+  /// No description provided for @summaryBatchTooLargeNewOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Selection too large to classify everything here without freezing the screen. With outdated summaries off, the new documents generate and the rest stays as it is — nothing was cut from the list.'**
+  String get summaryBatchTooLargeNewOnly;
+
+  /// No description provided for @summaryBatchStaleToggleUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Regenerate outdated summaries'**
+  String get summaryBatchStaleToggleUnknown;
+
   /// No description provided for @summaryBatchDetailMore.
   ///
   /// In en, this message translates to:
@@ -2704,6 +2776,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Skipped · empty document'**
   String get summaryBatchSkippedEmpty;
+
+  /// No description provided for @summaryBatchSkippedUnclassified.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped · selection too large to classify'**
+  String get summaryBatchSkippedUnclassified;
 
   /// No description provided for @summaryBatchCancelBatch.
   ///

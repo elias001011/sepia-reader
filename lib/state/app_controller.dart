@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -189,6 +190,33 @@ class AppController extends ChangeNotifier {
     return _visibleDocuments = List.unmodifiable(sorted);
   }
 
+  /// When each document was last opened on this device (see
+  /// `StorageService.loadLastOpened`). Local only: never synced,
+  /// never part of the document record.
+  Map<String, DateTime> _lastOpened = {};
+
+  Map<String, DateTime> get lastOpened => Map.unmodifiable(_lastOpened);
+
+  DateTime? lastOpenedAt(String documentId) => _lastOpened[documentId];
+
+  /// Records an opening for the library's "last opened" order. The
+  /// in-memory record updates at once; persistence is best-effort and
+  /// must never delay or block opening the document. No notification:
+  /// the library refreshes when the editor closes, and nothing else
+  /// reads this.
+  void markDocumentOpened(String documentId, {DateTime? at}) {
+    _lastOpened[documentId] = at ?? DateTime.now();
+    // Prune openings of documents that are gone, so the record does
+    // not grow forever with ids nothing can open again.
+    final liveIds = {for (final document in live(_documents)) document.id};
+    _lastOpened.removeWhere((id, _) => !liveIds.contains(id));
+    unawaited(
+      _storage.saveLastOpened(_lastOpened).catchError((Object error) {
+        debugPrint('sepia: could not save last-opened record: $error');
+      }),
+    );
+  }
+
   AppSettings get settings => _settings;
   bool get firstLibraryIntro => _firstLibraryIntro;
 
@@ -264,6 +292,7 @@ class AppController extends ChangeNotifier {
     _bookmarks.addAll(await _storage.loadLocalBookmarks());
     _summaries.addAll(await _storage.loadLocalSummaries());
     _aiChats.addAll(await _storage.loadLocalAiChats());
+    _lastOpened = await _storage.loadLastOpened();
     _firstLibraryIntro = await _storage.claimFirstLibraryIntro();
     _observeMutationTimes();
     // "Empty" means no *live* documents: a library whose documents were all
@@ -1614,18 +1643,42 @@ class AppController extends ChangeNotifier {
           token.throwIfCancelled();
           onProgress(i, missing.length);
           final candidate = missing[i];
+          // A summary for this document may already be queued or
+          // generating (batch or individual): wait for that job and
+          // reuse its result instead of paying for a second call
+          // for the same summary. Cancelling the attach still works
+          // while waiting.
+          while (summaryGeneration.isActive(candidate.id)) {
+            token.throwIfCancelled();
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          token.throwIfCancelled();
+          // Freshness is judged against the document as it is now,
+          // not the picker snapshot: edited meanwhile, the summary
+          // the waited job saved is for the current text.
+          final current = documentById(candidate.id);
+          if (current == null) {
+            unavailableIds.add(candidate.id);
+            onProgress(i + 1, missing.length);
+            continue;
+          }
+          final existing = summaryForDocument(candidate.id);
+          if (existing != null && !existing.isStaleFor(current)) {
+            onProgress(i + 1, missing.length);
+            continue;
+          }
           final String text;
           if (config.mode == AiSummaryMode.local) {
             final model = localSummaryModelById(config.localModelId);
             text = await (localEngine ?? createLocalSummaryEngine()).summarize(
-              candidate,
+              current,
               model: model,
               localeTag: localeTag,
               cancelToken: token,
             );
           } else {
             text = await (client ?? GeminiSummaryClient()).summarize(
-              candidate,
+              current,
               config: config,
               localeTag: localeTag,
               cancelToken: token,
@@ -1633,7 +1686,7 @@ class AppController extends ChangeNotifier {
           }
           token.throwIfCancelled();
           final savedSummary = await saveDocumentSummary(
-            document: candidate,
+            document: current,
             text: text,
             locale: localeTag,
             provider: provider.provider,

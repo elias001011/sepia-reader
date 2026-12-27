@@ -1104,6 +1104,36 @@ class AppLocalizationsPt extends AppLocalizations {
   String get layoutList => 'Lista compacta';
 
   @override
+  String get librarySort => 'Ordenar biblioteca';
+
+  @override
+  String get sortRecent => 'Recentes (favoritos primeiro)';
+
+  @override
+  String get sortName => 'Nome';
+
+  @override
+  String get sortCreated => 'Data de criação';
+
+  @override
+  String get sortEdited => 'Última edição';
+
+  @override
+  String get sortOpened => 'Última abertura';
+
+  @override
+  String get sortSize => 'Tamanho';
+
+  @override
+  String get sortType => 'Tipo de arquivo';
+
+  @override
+  String get sortAscending => 'Crescente';
+
+  @override
+  String get sortDescending => 'Decrescente';
+
+  @override
   String get keepScreenOn => 'Manter a tela ligada durante a leitura';
 
   @override
@@ -1621,6 +1651,13 @@ class AppLocalizationsPt extends AppLocalizations {
       'Seleção grande demais para classificar aqui sem travar a tela. Selecione menos documentos para continuar — nada foi cortado da lista.';
 
   @override
+  String get summaryBatchTooLargeNewOnly =>
+      'Seleção grande demais para classificar tudo aqui sem travar a tela. Com os desatualizados desligados, os documentos novos geram e o resto fica como está — nada foi cortado da lista.';
+
+  @override
+  String get summaryBatchStaleToggleUnknown => 'Regenerar os desatualizados';
+
+  @override
   String summaryBatchDetailMore(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -1690,6 +1727,10 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get summaryBatchSkippedEmpty => 'Pulado · documento vazio';
+
+  @override
+  String get summaryBatchSkippedUnclassified =>
+      'Pulado · seleção grande demais pra classificar';
 
   @override
   String get summaryBatchCancelBatch => 'Cancelar lote';

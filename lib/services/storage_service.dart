@@ -84,6 +84,7 @@ class StorageService {
   static const _aiChatsKey = 'sepia.aiChats.v1';
   static const _syncConfigKey = 'sepia.syncconfig.v1';
   static const _lastSyncKey = 'sepia.lastsync.v1';
+  static const _lastOpenedKey = 'sepia.lastOpened.v1';
 
   // A real sync may carry multi-megabyte documents over a sleepy phone's
   // Wi-Fi. Six seconds was short enough to turn an otherwise healthy server
@@ -301,6 +302,43 @@ class StorageService {
   Future<List<DocumentAiChat>> loadLocalAiChats() async {
     final prefs = await SharedPreferences.getInstance();
     return _decodeListRaw(prefs.getString(_aiChatsKey), _decodeAiChats);
+  }
+
+  /// When each document was last opened *on this device*, by id.
+  ///
+  /// Deliberately a local record, not a document field: opening a
+  /// document must not bump its `updatedAt` (that would churn sync
+  /// and move it in edited order), and a synced field without a
+  /// clock bump would be silently dropped by the merge. Per-device
+  /// is also the honest meaning of "last opened" for sorting here.
+  /// A missing or unreadable record is just "nothing opened yet".
+  Future<Map<String, DateTime>> loadLastOpened() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_lastOpenedKey);
+    if (raw == null) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.value is String &&
+              DateTime.tryParse(entry.value as String) != null)
+            entry.key.toString(): DateTime.parse(entry.value as String),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveLastOpened(Map<String, DateTime> lastOpened) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _lastOpenedKey,
+      jsonEncode({
+        for (final entry in lastOpened.entries)
+          entry.key: entry.value.toUtc().toIso8601String(),
+      }),
+    );
   }
 
   Future<AppSettings> loadLocalSettings() async {

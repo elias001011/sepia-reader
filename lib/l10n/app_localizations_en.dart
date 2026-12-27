@@ -1103,6 +1103,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get layoutList => 'Compact list';
 
   @override
+  String get librarySort => 'Sort library';
+
+  @override
+  String get sortRecent => 'Recent (favourites first)';
+
+  @override
+  String get sortName => 'Name';
+
+  @override
+  String get sortCreated => 'Creation date';
+
+  @override
+  String get sortEdited => 'Last edited';
+
+  @override
+  String get sortOpened => 'Last opened';
+
+  @override
+  String get sortSize => 'Size';
+
+  @override
+  String get sortType => 'File type';
+
+  @override
+  String get sortAscending => 'Ascending';
+
+  @override
+  String get sortDescending => 'Descending';
+
+  @override
   String get keepScreenOn => 'Keep screen on while reading';
 
   @override
@@ -1618,6 +1648,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Selection too large to classify here without freezing the screen. Select fewer documents to continue — nothing was cut from the list.';
 
   @override
+  String get summaryBatchTooLargeNewOnly =>
+      'Selection too large to classify everything here without freezing the screen. With outdated summaries off, the new documents generate and the rest stays as it is — nothing was cut from the list.';
+
+  @override
+  String get summaryBatchStaleToggleUnknown => 'Regenerate outdated summaries';
+
+  @override
   String summaryBatchDetailMore(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -1686,6 +1723,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get summaryBatchSkippedEmpty => 'Skipped · empty document';
+
+  @override
+  String get summaryBatchSkippedUnclassified =>
+      'Skipped · selection too large to classify';
 
   @override
   String get summaryBatchCancelBatch => 'Cancel batch';

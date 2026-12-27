@@ -288,7 +288,12 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
       // classification would lie, so the only honest line is the
       // ask for a smaller selection.
       if (_plan.truncated) ...[
-        note(l10n.summaryBatchTooLarge, warning: true),
+        note(
+          _includeStale
+              ? l10n.summaryBatchTooLarge
+              : l10n.summaryBatchTooLargeNewOnly,
+          warning: _includeStale,
+        ),
         const SizedBox(height: 12),
         // Excluding stale makes the unclassified tail skip either
         // way, so the exactly-counted new ones can still generate.
@@ -298,7 +303,7 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
             Icons.update_rounded,
             color: _includeStale ? scheme.primary : scheme.onSurfaceVariant,
           ),
-          title: Text(l10n.summaryBatchStaleToggle(_staleCount)),
+          title: Text(l10n.summaryBatchStaleToggleUnknown),
           subtitle: Text(
             _includeStale
                 ? l10n.summaryBatchStaleOn
@@ -544,6 +549,8 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
           SummarySkipReason.staleExcluded => l10n.summaryBatchSkippedStale,
           SummarySkipReason.alreadyGenerating => l10n.summaryBatchSkippedActive,
           SummarySkipReason.empty || null => l10n.summaryBatchSkippedEmpty,
+          SummarySkipReason.unclassified =>
+            l10n.summaryBatchSkippedUnclassified,
         },
       ),
     };

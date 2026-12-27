@@ -41,11 +41,19 @@ class AppSettings {
     this.checkForUpdates = true,
     this.sectionedEditing = true,
     this.libraryLayout = 'standard',
+    this.librarySort = 'recent',
+    this.librarySortAscending = false,
     this.showLibraryIntro = false,
     this.keepScreenOn = false,
     this.settingsUpdatedAt,
   });
   final String libraryLayout;
+
+  /// Library ordering field (a `LibrarySort` name) and its direction.
+  /// 'recent' descending is the order the library always had, so the
+  /// default changes nothing for existing libraries.
+  final String librarySort;
+  final bool librarySortAscending;
   final bool showLibraryIntro;
   final bool keepScreenOn;
   final String localeCode;
@@ -159,6 +167,8 @@ class AppSettings {
     bool? checkForUpdates,
     bool? sectionedEditing,
     String? libraryLayout,
+    String? librarySort,
+    bool? librarySortAscending,
     bool? showLibraryIntro,
     bool? keepScreenOn,
     DateTime? settingsUpdatedAt,
@@ -194,6 +204,8 @@ class AppSettings {
     checkForUpdates: checkForUpdates ?? this.checkForUpdates,
     sectionedEditing: sectionedEditing ?? this.sectionedEditing,
     libraryLayout: libraryLayout ?? this.libraryLayout,
+    librarySort: librarySort ?? this.librarySort,
+    librarySortAscending: librarySortAscending ?? this.librarySortAscending,
     showLibraryIntro: showLibraryIntro ?? this.showLibraryIntro,
     keepScreenOn: keepScreenOn ?? this.keepScreenOn,
     settingsUpdatedAt: settingsUpdatedAt ?? this.settingsUpdatedAt,
@@ -201,6 +213,8 @@ class AppSettings {
 
   Map<String, dynamic> toJson() => {
     'libraryLayout': libraryLayout,
+    'librarySort': librarySort,
+    'librarySortAscending': librarySortAscending,
     'showLibraryIntro': showLibraryIntro,
     'keepScreenOn': keepScreenOn,
     'localeCode': localeCode,
@@ -239,6 +253,12 @@ class AppSettings {
     final modeName = json['themeMode'] as String? ?? 'system';
     return AppSettings(
       libraryLayout: json['libraryLayout'] as String? ?? 'standard',
+      librarySort: json['librarySort'] is String
+          ? json['librarySort'] as String
+          : 'recent',
+      librarySortAscending: json['librarySortAscending'] is bool
+          ? json['librarySortAscending'] as bool
+          : false,
       showLibraryIntro: json['showLibraryIntro'] == true,
       keepScreenOn: json['keepScreenOn'] as bool? ?? false,
       localeCode: json['localeCode'] as String? ?? 'system',

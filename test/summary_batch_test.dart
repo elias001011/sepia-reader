@@ -344,6 +344,50 @@ void main() {
     });
 
     test(
+      'plano truncado sem desatualizados gera os novos e pula a cauda',
+      () async {
+        final controller = await makeController(geminiConfig);
+        final summarized = await makeDocs(controller, [
+          for (var i = 0; i < summaryBatchMaxClassifiedHashes + 1; i++)
+            'Resumido $i',
+        ]);
+        for (final document in summarized) {
+          await controller.saveDocumentSummary(
+            document: document,
+            text: 'Já tinha.',
+            locale: 'pt-BR',
+            provider: 'gemini',
+            model: 'm',
+          );
+        }
+        final novo = await controller.createDocument(
+          title: 'Novo',
+          content: 'Texto novo.',
+        );
+        final fake = FakeGemini();
+        final result = controller.startSummaryBatch(
+          documents: [...summarized, novo],
+          includeStale: false,
+          config: geminiConfig,
+          localeTag: 'pt-BR',
+          client: fake.client,
+        );
+        expect(result, SummaryBatchStartResult.started);
+        await waitBatchIdle(controller);
+        expect(fake.calls, 1);
+        expect(
+          batchItem(controller, summarized.last.id).skipReason,
+          SummarySkipReason.unclassified,
+        );
+        expect(
+          batchItem(controller, novo.id).state,
+          SummaryGenerationState.done,
+        );
+        controller.dispose();
+      },
+    );
+
+    test(
       'pula atualizado, vazio e desatualizado com toggle desligado',
       () async {
         final controller = await makeController(geminiConfig);
