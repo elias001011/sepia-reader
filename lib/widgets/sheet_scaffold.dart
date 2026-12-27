@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
-import '../theme/sepia_motion.dart';
 import '../theme/sepia_theme.dart';
 
 /// The widest the content of a panel gets, however wide the window is.
@@ -210,7 +209,6 @@ class SheetScaffold extends StatelessWidget {
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
-    this.contentChangeKey,
   }) : itemCount = null,
        itemBuilder = null;
 
@@ -229,7 +227,6 @@ class SheetScaffold extends StatelessWidget {
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
-    this.contentChangeKey,
   }) : children = const [];
 
   final String title;
@@ -250,10 +247,6 @@ class SheetScaffold extends StatelessWidget {
   /// Lets a sheet drive its own body scroll (the chat opens at the
   /// newest message and follows sends).
   final ScrollController? scrollController;
-
-  /// When this changes, the body fades in (loading → ready in the AI
-  /// sheets) without duplicating it, so scroll position survives.
-  final Object? contentChangeKey;
 
   static const _bodyPadding = EdgeInsets.fromLTRB(18, 4, 18, 14);
 
@@ -319,29 +312,26 @@ class SheetScaffold extends StatelessWidget {
                   ),
                 ),
                 Flexible(
-                  child: SepiaContentFade(
-                    changeKey: contentChangeKey,
-                    child: itemBuilder == null
-                        ? SingleChildScrollView(
-                            controller: scrollController,
-                            padding: _bodyPadding,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [?intro, ...children],
-                            ),
-                          )
-                        : ListView.builder(
-                            controller: scrollController,
-                            padding: _bodyPadding,
-                            shrinkWrap: true,
-                            itemCount: itemCount! + (intro == null ? 0 : 1),
-                            itemBuilder: intro == null
-                                ? itemBuilder!
-                                : (context, index) => index == 0
-                                      ? intro
-                                      : itemBuilder!(context, index - 1),
+                  child: itemBuilder == null
+                      ? SingleChildScrollView(
+                          controller: scrollController,
+                          padding: _bodyPadding,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [?intro, ...children],
                           ),
-                  ),
+                        )
+                      : ListView.builder(
+                          controller: scrollController,
+                          padding: _bodyPadding,
+                          shrinkWrap: true,
+                          itemCount: itemCount! + (intro == null ? 0 : 1),
+                          itemBuilder: intro == null
+                              ? itemBuilder!
+                              : (context, index) => index == 0
+                                    ? intro
+                                    : itemBuilder!(context, index - 1),
+                        ),
                 ),
                 if (footer != null)
                   Padding(

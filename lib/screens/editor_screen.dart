@@ -1709,7 +1709,7 @@ class _EditorScreenState extends State<EditorScreen>
         : section.title;
     return Container(
       width: double.infinity,
-      color: scheme.surfaceContainerHigh,
+      color: scheme.surfaceContainerLow,
       padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
       child: Row(
         children: [
@@ -1856,7 +1856,12 @@ class _EditorScreenState extends State<EditorScreen>
           ],
         ),
       ),
-      const VerticalDivider(width: 1),
+      VerticalDivider(
+        width: 1,
+        thickness: 1,
+        color: Theme.of(context).colorScheme.outlineVariant
+            .withValues(alpha: .35),
+      ),
       Expanded(
         child: Column(
           children: [
@@ -1983,6 +1988,18 @@ class _EditorScreenState extends State<EditorScreen>
     color: Theme.of(context).colorScheme.surfaceContainerLow,
     child: SegmentedButton<bool>(
       showSelectedIcon: false,
+      // Current-app surfaces, no hard outline: the pre-3.0 layout with
+      // the dated borders stripped (Elias's call).
+      style: SegmentedButton.styleFrom(
+        side: BorderSide.none,
+        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+        selectedBackgroundColor: Theme.of(context)
+            .colorScheme
+            .secondaryContainer,
+        selectedForegroundColor: Theme.of(context)
+            .colorScheme
+            .onSecondaryContainer,
+      ),
       segments: [
         ButtonSegment(
           value: false,
@@ -2088,10 +2105,20 @@ class _EditorScreenState extends State<EditorScreen>
           scrollDirection: Axis.horizontal,
           itemCount: actions.length,
           separatorBuilder: (_, _) => const SizedBox(width: 4),
-          itemBuilder: (context, index) => IconButton.outlined(
+          itemBuilder: (context, index) => IconButton(
             tooltip: actions[index].label,
             onPressed: actions[index].onTap,
             icon: Icon(actions[index].icon, size: 19),
+            style: IconButton.styleFrom(
+              backgroundColor: Theme.of(context)
+                  .colorScheme
+                  .surfaceContainerHigh,
+              disabledBackgroundColor: Theme.of(context)
+                  .colorScheme
+                  .surfaceContainerHigh
+                  .withValues(alpha: .5),
+              shape: const CircleBorder(),
+            ),
           ),
         ),
       ),
@@ -2108,7 +2135,6 @@ class _EditorScreenState extends State<EditorScreen>
     ),
     decoration: BoxDecoration(
       color: Theme.of(context).colorScheme.surfaceContainerLow,
-      border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
     ),
     child: ValueListenableBuilder<({int words, int minutes})>(
       valueListenable: _stats,
@@ -2321,17 +2347,14 @@ class _EditorScreenState extends State<EditorScreen>
                     alignment: Alignment.bottomCenter,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 520),
-                      child: SepiaSwitcher(
-                        slideOffset: const Offset(0, .18),
-                        child: speech.isActive
-                            ? KeyedSubtree(
-                                key: const ValueKey('tts-player'),
-                                child: _playerBar(context, compact),
-                              )
-                            : const SizedBox.shrink(
-                                key: ValueKey('tts-player-hidden'),
-                              ),
-                      ),
+                      child: speech.isActive
+                          ? KeyedSubtree(
+                              key: const ValueKey('tts-player'),
+                              child: _playerBar(context, compact),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('tts-player-hidden'),
+                            ),
                     ),
                   ),
                 ),
@@ -2454,10 +2477,8 @@ class _EditorScreenState extends State<EditorScreen>
                         : controller.isPlaying
                         ? controller.pause
                         : controller.resume,
-                    icon: SepiaSwitcher(
-                      duration: SepiaMotion.fast,
-                      slideOffset: Offset.zero,
-                      scaleBegin: .8,
+                    icon: AnimatedSwitcher(
+                      duration: context.motionDuration(SepiaMotion.fast),
                       child: Icon(
                         controller.isPlaying
                             ? Icons.pause_rounded

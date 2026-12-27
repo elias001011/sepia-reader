@@ -170,13 +170,6 @@ class _DocumentSummarySheetState extends State<DocumentSummarySheet>
           description: document == null
               ? null
               : '${document.title}.${document.extension}',
-          contentChangeKey: generating
-              ? 'generating'
-              : summary != null
-              ? 'summary'
-              : config == null
-              ? 'loading'
-              : 'empty',
           children: [
             if (document != null) ...[
               Align(
