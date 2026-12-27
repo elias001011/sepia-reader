@@ -433,132 +433,118 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     // The spinner drops in below the floating header, not under it.
                     edgeOffset: headerSpace,
                     onRefresh: _forceSync,
-                    child: SepiaContentFade(
-                      // Only a layout switch fades the content in.
-                      // Entering or leaving a folder used to be in
-                      // this key, so every folder navigation restarted
-                      // the fade from transparent — the list blinked
-                      // on each tap. Folder content swaps in place
-                      // now; the scroll view is never duplicated, so
-                      // its position survives either way.
-                      changeKey: widget.controller.settings.libraryLayout,
-                      child: CustomScrollView(
-                        controller: _libraryScroll,
-                        key: PageStorageKey(
-                          'library-${widget.controller.settings.libraryLayout}',
+                    child: CustomScrollView(
+                      controller: _libraryScroll,
+                      key: PageStorageKey(
+                        'library-${widget.controller.settings.libraryLayout}',
+                      ),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        // Reserve the room the pinned header floats in; the library
+                        // scrolls under it.
+                        SliverToBoxAdapter(
+                          child: SizedBox(height: headerSpace),
                         ),
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        slivers: [
-                          // Reserve the room the pinned header floats in; the library
-                          // scrolls under it.
-                          SliverToBoxAdapter(
-                            child: SizedBox(height: headerSpace),
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: _libraryGutter,
                           ),
-                          SliverPadding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: _libraryGutter,
-                            ),
-                            sliver: SliverToBoxAdapter(
-                              child: Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: _libraryMaxWidth,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (showIntro) ...[
-                                        _libraryIntro(
-                                          context,
-                                          dismissible:
-                                              !settings.showLibraryIntro,
-                                        ),
-                                        const SizedBox(height: 12),
-                                      ],
-                                      _sectionHeader(
+                          sliver: SliverToBoxAdapter(
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: _libraryMaxWidth,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (showIntro) ...[
+                                      _libraryIntro(
                                         context,
-                                        documentCount: documents.length,
-                                        folderCount: folders.length,
+                                        dismissible: !settings.showLibraryIntro,
                                       ),
-                                      const SizedBox(height: 16),
-                                      if (_searchRunning)
-                                        const LinearProgressIndicator()
-                                      else if (documents.isEmpty &&
-                                          folders.isEmpty)
-                                        _emptyState(context),
+                                      const SizedBox(height: 12),
                                     ],
-                                  ),
+                                    _sectionHeader(
+                                      context,
+                                      documentCount: documents.length,
+                                      folderCount: folders.length,
+                                    ),
+                                    const SizedBox(height: 16),
+                                    if (_searchRunning)
+                                      const LinearProgressIndicator()
+                                    else if (documents.isEmpty &&
+                                        folders.isEmpty)
+                                      _emptyState(context),
+                                  ],
                                 ),
                               ),
                             ),
                           ),
-                          // Marks where the grid starts, so the section chips can
-                          // scroll to the folders or the files.
-                          SliverToBoxAdapter(
-                            key: _gridAnchorKey,
-                            child: const SizedBox.shrink(),
-                          ),
-                          if (documents.isNotEmpty || folders.isNotEmpty)
-                            SliverLayoutBuilder(
-                              builder: (context, constraints) {
-                                final grid = _libraryGridMetrics(
-                                  context,
-                                  constraints.crossAxisExtent,
-                                );
-                                return SliverPadding(
-                                  padding: EdgeInsets.fromLTRB(
-                                    grid.side,
-                                    0,
-                                    grid.side,
-                                    // Compensating room for the floating
-                                    // batch card: its offset from the
-                                    // bottom plus its measured height,
-                                    // so the last row scrolls clear of
-                                    // it instead of hiding behind it.
-                                    _batchCardHeight <= 0
-                                        ? 48
-                                        : MediaQuery.paddingOf(context).bottom +
-                                              (MediaQuery.sizeOf(context)
-                                                          .width <
-                                                      620
-                                                  ? 92
-                                                  : 20) +
-                                              _batchCardHeight +
-                                              16,
-                                  ),
-                                  sliver: SliverGrid(
-                                    gridDelegate:
-                                        SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: grid.columns,
-                                          mainAxisExtent: grid.mainAxisExtent,
-                                          crossAxisSpacing: _libraryCardGap,
-                                          mainAxisSpacing: _libraryCardGap,
-                                        ),
-                                    delegate: SliverChildBuilderDelegate(
-                                      (context, index) => _libraryCard(
-                                        index: index,
-                                        folders: folders,
-                                        documents: documents,
-                                        searching: searching,
-                                        folderById: folderById,
-                                        folderDocumentCounts:
-                                            folderDocumentCounts,
-                                        childFolderCounts: childFolderCounts,
+                        ),
+                        // Marks where the grid starts, so the section chips can
+                        // scroll to the folders or the files.
+                        SliverToBoxAdapter(
+                          key: _gridAnchorKey,
+                          child: const SizedBox.shrink(),
+                        ),
+                        if (documents.isNotEmpty || folders.isNotEmpty)
+                          SliverLayoutBuilder(
+                            builder: (context, constraints) {
+                              final grid = _libraryGridMetrics(
+                                context,
+                                constraints.crossAxisExtent,
+                              );
+                              return SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  grid.side,
+                                  0,
+                                  grid.side,
+                                  // Compensating room for the floating
+                                  // batch card: its offset from the
+                                  // bottom plus its measured height,
+                                  // so the last row scrolls clear of
+                                  // it instead of hiding behind it.
+                                  _batchCardHeight <= 0
+                                      ? 48
+                                      : MediaQuery.paddingOf(context).bottom +
+                                            (MediaQuery.sizeOf(context).width <
+                                                    620
+                                                ? 92
+                                                : 20) +
+                                            _batchCardHeight +
+                                            16,
+                                ),
+                                sliver: SliverGrid(
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: grid.columns,
+                                        mainAxisExtent: grid.mainAxisExtent,
+                                        crossAxisSpacing: _libraryCardGap,
+                                        mainAxisSpacing: _libraryCardGap,
                                       ),
-                                      childCount:
-                                          folders.length + documents.length,
+                                  delegate: SliverChildBuilderDelegate(
+                                    (context, index) => _libraryCard(
+                                      index: index,
+                                      folders: folders,
+                                      documents: documents,
+                                      searching: searching,
+                                      folderById: folderById,
+                                      folderDocumentCounts:
+                                          folderDocumentCounts,
+                                      childFolderCounts: childFolderCounts,
                                     ),
+                                    childCount:
+                                        folders.length + documents.length,
                                   ),
-                                );
-                              },
-                            )
-                          else
-                            const SliverToBoxAdapter(
-                              child: SizedBox(height: 48),
-                            ),
-                        ],
-                      ),
+                                ),
+                              );
+                            },
+                          )
+                        else
+                          const SliverToBoxAdapter(child: SizedBox(height: 48)),
+                      ],
                     ),
                   ),
                 ),
@@ -613,20 +599,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
             if (_isDraggingFiles) _dropOverlay(context),
           ],
         ),
-        floatingActionButton: SepiaSwitcher(
-          slideOffset: const Offset(0, .25),
-          child: MediaQuery.sizeOf(context).width < 620 && !_selecting
-              ? FloatingActionButton.extended(
-                  key: const ValueKey('library-fab'),
-                  // The switcher keeps the outgoing FAB for a frame; a
-                  // shared hero tag would collide with itself.
-                  heroTag: null,
-                  onPressed: _showLibraryActions,
-                  icon: const Icon(Icons.add_rounded),
-                  label: Text(context.l10n.newLabel),
-                )
-              : const SizedBox.shrink(key: ValueKey('library-fab-hidden')),
-        ),
+        floatingActionButton:
+            MediaQuery.sizeOf(context).width < 620 && !_selecting
+            ? FloatingActionButton.extended(
+                key: const ValueKey('library-fab'),
+                // No hero flight to the document route.
+                heroTag: null,
+                onPressed: _showLibraryActions,
+                icon: const Icon(Icons.add_rounded),
+                label: Text(context.l10n.newLabel),
+              )
+            : const SizedBox.shrink(key: ValueKey('library-fab-hidden')),
       ),
     );
     return _withShortcuts(screen);
@@ -759,13 +742,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final trailing = _selecting
         ? const SizedBox(width: 48, height: 48)
         : _EntryMenu(actions: actions);
-    final leading = SepiaSwitcher(
-      scaleBegin: .8,
-      child: Icon(
-        selected && _selecting ? Icons.check_circle : icon,
-        key: ValueKey(selected && _selecting),
-        color: selected && _selecting ? scheme.primary : iconColor,
-      ),
+    final leading = Icon(
+      selected && _selecting ? Icons.check_circle : icon,
+      key: ValueKey(selected && _selecting),
+      color: selected && _selecting ? scheme.primary : iconColor,
     );
     return _AnimatedCard(
       selected: selected,
@@ -920,39 +900,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   context,
                   child: _selecting ? _selectionBar(context) : _topBar(context),
                 ),
-                AnimatedSize(
-                  duration: context.motionDuration(SepiaMotion.standard),
-                  curve: SepiaMotion.emphasizedCurve,
-                  alignment: Alignment.topCenter,
-                  child: _currentFolderId == null
-                      ? const SizedBox(width: double.infinity)
-                      : Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                            _libraryGutter,
-                            6,
-                            _libraryGutter,
-                            0,
-                          ),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: _libraryMaxWidth,
-                              ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: SepiaSwitcher(
-                                  child: KeyedSubtree(
-                                    key: ValueKey(
-                                      'breadcrumbs-$_currentFolderId',
-                                    ),
-                                    child: _breadcrumbs(context),
-                                  ),
-                                ),
+                _currentFolderId == null
+                    ? const SizedBox(width: double.infinity)
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          _libraryGutter,
+                          6,
+                          _libraryGutter,
+                          0,
+                        ),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: _libraryMaxWidth,
+                            ),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: KeyedSubtree(
+                                key: ValueKey('breadcrumbs-$_currentFolderId'),
+                                child: _breadcrumbs(context),
                               ),
                             ),
                           ),
                         ),
-                ),
+                      ),
                 Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
@@ -1007,11 +978,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       cardKey: const ValueKey('library-toolbar'),
       maxWidth: _libraryMaxWidth,
       highlighted: _selecting,
-      child: SepiaSwitcher(
-        child: KeyedSubtree(
-          key: ValueKey(_selecting ? 'selection-bar' : 'top-bar'),
-          child: child,
-        ),
+      child: KeyedSubtree(
+        key: ValueKey(_selecting ? 'selection-bar' : 'top-bar'),
+        child: child,
       ),
     );
   }
@@ -1056,14 +1025,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
         const SizedBox(width: 8),
         Expanded(
-          child: SepiaSwitcher(
-            child: _searchOpen
-                ? KeyedSubtree(
-                    key: const ValueKey('library-search-open'),
-                    child: _searchField(context, compact: !wide),
-                  )
-                : const SizedBox.shrink(key: ValueKey('library-search-closed')),
-          ),
+          child: _searchOpen
+              ? KeyedSubtree(
+                  key: const ValueKey('library-search-open'),
+                  child: _searchField(context, compact: !wide),
+                )
+              : const SizedBox.shrink(key: ValueKey('library-search-closed')),
         ),
         TextFieldTapRegion(
           groupId: _searchFocus,
@@ -1872,32 +1839,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Do not rebuild the hidden library for every editor autosave.
     widget.controller.removeListener(_refresh);
     try {
-      final duration = context.motionDuration(SepiaMotion.slow);
+      // The system's own page transition (and predictive back on
+      // Android): the 3.0 fade-and-rise read worse than the platform
+      // animation it replaced, so opening a document is a plain
+      // Material route again.
       await Navigator.of(context).push(
-        PageRouteBuilder<void>(
-          transitionDuration: duration,
-          reverseTransitionDuration: duration,
-          pageBuilder: (_, _, _) => EditorScreen(
+        MaterialPageRoute<void>(
+          builder: (_) => EditorScreen(
             controller: widget.controller,
             documentId: document.id,
           ),
-          transitionsBuilder: (_, animation, _, child) {
-            final curved = CurvedAnimation(
-              parent: animation,
-              curve: SepiaMotion.emphasizedCurve,
-              reverseCurve: SepiaMotion.curve,
-            );
-            return FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, .015),
-                  end: Offset.zero,
-                ).animate(curved),
-                child: child,
-              ),
-            );
-          },
         ),
       );
     } finally {
@@ -2287,14 +2238,11 @@ class _FolderCard extends StatelessWidget {
                       color: scheme.primaryContainer,
                       borderRadius: BorderRadius.circular(16),
                     ),
-                    child: SepiaSwitcher(
-                      scaleBegin: .8,
-                      child: Icon(
-                        selected ? Icons.check_rounded : Icons.folder_rounded,
-                        key: ValueKey(selected),
-                        size: 30,
-                        color: scheme.onPrimaryContainer,
-                      ),
+                    child: Icon(
+                      selected ? Icons.check_rounded : Icons.folder_rounded,
+                      key: ValueKey(selected),
+                      size: 30,
+                      color: scheme.onPrimaryContainer,
                     ),
                   ),
                   const Spacer(),
@@ -2433,15 +2381,12 @@ class _DocumentCard extends StatelessWidget {
                       SizedBox(
                         width: 48,
                         height: 48,
-                        child: SepiaSwitcher(
-                          scaleBegin: .8,
-                          child: Icon(
-                            selected
-                                ? Icons.check_circle_rounded
-                                : Icons.circle_outlined,
-                            key: ValueKey(selected),
-                            color: selected ? scheme.primary : scheme.outline,
-                          ),
+                        child: Icon(
+                          selected
+                              ? Icons.check_circle_rounded
+                              : Icons.circle_outlined,
+                          key: ValueKey(selected),
+                          color: selected ? scheme.primary : scheme.outline,
                         ),
                       )
                     else ...[

@@ -9,6 +9,7 @@ import 'package:sepia_reader/models/app_settings.dart';
 import 'package:sepia_reader/state/app_controller.dart';
 import 'package:sepia_reader/theme/sepia_motion.dart';
 import 'package:sepia_reader/widgets/document_search_bar.dart';
+import 'package:sepia_reader/widgets/sheet_scaffold.dart';
 import 'package:sepia_reader/widgets/top_bar.dart';
 
 import 'support/offline_updates.dart';
@@ -106,13 +107,7 @@ void main() {
           builder: (context) {
             standard = context.motionDuration(SepiaMotion.standard);
             return const Scaffold(
-              body: Column(
-                children: [
-                  SepiaTopBar(child: Text('bar')),
-                  SepiaSwitcher(child: Text('state', key: ValueKey('state'))),
-                  SepiaContentFade(changeKey: 'a', child: Text('content')),
-                ],
-              ),
+              body: Column(children: [SepiaTopBar(child: Text('bar'))]),
             );
           },
         ),
@@ -121,10 +116,6 @@ void main() {
 
     expect(standard, Duration.zero);
     expect(
-      tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)).duration,
-      Duration.zero,
-    );
-    expect(
       tester
           .widget<TweenAnimationBuilder<double>>(
             find.byWidgetPredicate((w) => w is TweenAnimationBuilder<double>),
@@ -132,22 +123,6 @@ void main() {
           .duration,
       Duration.zero,
     );
-
-    // A content-key change lands at full opacity in the same frame.
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(disableAnimations: true),
-          child: child!,
-        ),
-        home: const Scaffold(
-          body: SepiaContentFade(changeKey: 'b', child: Text('content')),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(tester.widget<Opacity>(find.byType(Opacity)).opacity, 1);
-    expect(find.text('content'), findsOneWidget);
   });
 
   testWidgets('transições não quebram a navegação editor/leitura/biblioteca', (
@@ -155,6 +130,13 @@ void main() {
   ) async {
     await pumpLibrary(tester);
     await openDocument(tester);
+
+    // Opening a document uses the platform's own page transition
+    // (Material route + predictive back), not the 3.0 fade-and-rise.
+    final route = ModalRoute.of(
+      tester.element(find.byKey(const ValueKey('editor-toolbar'))),
+    );
+    expect(route, isA<MaterialPageRoute<void>>());
 
     await tester.tap(find.widgetWithText(FilledButton, 'Reading mode'));
     await tester.pumpAndSettle();
@@ -219,7 +201,8 @@ void main() {
 
     final scheme = Theme.of(tester.element(topBar)).colorScheme;
     // The formatting band and the tabs band are tinted full-width
-    // strips, the tools are outlined pills again.
+    // strips; the tools are borderless filled circles on the
+    // current surfaces, not the dated outlined pills.
     final bold = find.byTooltip('Bold');
     expect(bold, findsOneWidget);
     final toolbarBand = find.ancestor(
@@ -248,6 +231,18 @@ void main() {
     expect(
       (statusBox.decoration! as BoxDecoration).color,
       scheme.surfaceContainerLow,
+    );
+    // Pre-3.0 layout, current colours, no hard dated borders.
+    expect((statusBox.decoration! as BoxDecoration).border, isNull);
+    final segmented = tester.widget<SegmentedButton<bool>>(tabs);
+    expect(segmented.style?.side?.resolve({}), BorderSide.none);
+    final boldButton = tester.widget<IconButton>(
+      find.ancestor(of: bold, matching: find.byType(IconButton)),
+    );
+    expect(boldButton.style?.side?.resolve({}), isNull);
+    expect(
+      boldButton.style?.backgroundColor?.resolve({}),
+      scheme.surfaceContainerHigh,
     );
     expect(
       find.descendant(of: status, matching: find.text('.md')),
@@ -301,14 +296,14 @@ void main() {
     expect(tester.getSize(status).width, 1200);
 
     final scheme = Theme.of(tester.element(status)).colorScheme;
-    // The section band is the darker tint, full width, with the
-    // formatting band above it; no mobile tabs in the wide layout.
+    // The section band shares the other bands' tint, full width,
+    // with the formatting band above it; no mobile tabs when wide.
     final sectionLabel = find.text('1/2');
     expect(sectionLabel, findsOneWidget);
     final sectionBand = find.ancestor(
       of: sectionLabel,
       matching: find.byWidgetPredicate(
-        (w) => w is Container && w.color == scheme.surfaceContainerHigh,
+        (w) => w is Container && w.color == scheme.surfaceContainerLow,
       ),
     );
     expect(sectionBand, findsOneWidget);
@@ -344,6 +339,44 @@ void main() {
     expect(find.text('2/2'), findsOneWidget);
     final textField = tester.widget<TextField>(find.byType(TextField).last);
     expect(textField.controller!.text, contains('# Two'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('folha abre com o deslize do sistema, sem fade próprio', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showAppSheet<void>(
+                context: context,
+                builder: (_) => const SheetScaffold(
+                  title: 'Folha',
+                  children: [Text('conteúdo')],
+                ),
+              ),
+              child: const Text('abrir'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('abrir'));
+    await tester.pump();
+    // Mid-animation the sheet is sliding (the platform bottom-sheet
+    // transition), and nothing inside it fades on its own.
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SheetScaffold),
+        matching: find.byType(FadeTransition),
+      ),
+      findsNothing,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('conteúdo'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

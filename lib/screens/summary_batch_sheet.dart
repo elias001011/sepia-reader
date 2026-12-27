@@ -195,11 +195,6 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
           title: detail
               ? context.l10n.summaryBatchDetailTitle
               : context.l10n.summaryBatchTitle,
-          contentChangeKey: detail
-              ? 'batch-detail'
-              : aiConfig == null
-              ? 'batch-loading'
-              : 'batch-confirm',
           footer: detail
               ? _detailFooter(context, batch)
               : _confirmFooter(context),

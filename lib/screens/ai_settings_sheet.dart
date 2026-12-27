@@ -161,7 +161,6 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
         icon: Icons.check_rounded,
         onPressed: _ready ? _save : null,
       ),
-      contentChangeKey: _ready,
       children: [
         if (!_ready)
           const Center(child: CircularProgressIndicator())

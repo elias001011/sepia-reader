@@ -7,7 +7,6 @@ import '../services/ai/gemini_summary_client.dart';
 import '../services/ai/local_summary_engine.dart';
 import '../services/ai/summary_generation_manager.dart';
 import '../state/app_controller.dart';
-import '../theme/sepia_motion.dart';
 import '../theme/sepia_theme.dart';
 import 'sheet_scaffold.dart';
 
@@ -61,18 +60,15 @@ class SummaryBatchCard extends StatelessWidget {
       listenable: controller.summaryGeneration,
       builder: (context, _) {
         final batch = controller.summaryGeneration.batch;
-        final switcher = SepiaSwitcher(
-          slideOffset: const Offset(0, .18),
-          child: batch == null
-              ? const SizedBox.shrink(key: ValueKey('summary-batch-hidden'))
-              : KeyedSubtree(
-                  key: const ValueKey('summary-batch-card'),
-                  child: _card(context, batch),
-                ),
-        );
+        final content = batch == null
+            ? const SizedBox.shrink(key: ValueKey('summary-batch-hidden'))
+            : KeyedSubtree(
+                key: const ValueKey('summary-batch-card'),
+                child: _card(context, batch),
+              );
         final onHeightChanged = this.onHeightChanged;
-        if (onHeightChanged == null) return switcher;
-        return _MeasureHeight(onChange: onHeightChanged, child: switcher);
+        if (onHeightChanged == null) return content;
+        return _MeasureHeight(onChange: onHeightChanged, child: content);
       },
     );
   }

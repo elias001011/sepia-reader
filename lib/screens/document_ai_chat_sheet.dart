@@ -565,7 +565,6 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
               ? null
               : _composer(context, document, generating: generating),
           scrollController: _scrollController,
-          contentChangeKey: aiConfig == null ? 'loading' : 'ready',
           itemCount: items.length,
           itemBuilder: (context, index) => items[index](context),
         );
