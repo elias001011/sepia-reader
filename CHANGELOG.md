@@ -1,5 +1,15 @@
 # Histórico
 
+## 3.0.0 — 2026-12-27
+
+- **3.0 estável**, substituindo a 2.11.0 e encerrando as betas. Visual unificado (barra flutuante na biblioteca e nas folhas), animações padrão do Android no aplicativo inteiro com gesto de voltar preditivo, e editor no layout de sempre com as cores atuais, sem bordas datadas e sem abrir o teclado ao selecionar texto.
+- **Resumos em lote** com cartãozinho flutuante de progresso, cancelamento por item ou do lote e detalhe por documento; atualizado e vazio são pulados.
+- **Chat de IA lê o documento inteiro** no Gemini, trecho referenciado vai com o entorno e a resposta pode acionar o botão **Enviar documento completo**; marcador interno de contexto não vaza mais. **Cache do Gemini** reusa o documento por até uma hora com retorno ao envio normal se recusado — o consentimento atualizado (v3) precisa ser aceito de novo nas configurações, e revogar para o próximo envio.
+- **Capítulos**: `###` como subcapítulo indentado na lista e no Ouvir.
+- **Biblioteca**: ordenação por recentes, nome, criação, última edição, última abertura, tamanho e tipo; abrir pasta não pisca a lista; `...` dos cartões alinhados.
+- **Exportar no Android** espera o registro do sistema atualizar (o 0 B era tamanho desatualizado dele) e sanitiza o nome; **importação** com tetos, arquivo ilegível pulado e contado, Latin-1 reconhecido e rollback sem duplicar.
+- Correções da revisão completa desde a 2.11: sync parcial não tombstona resumos/chats órfãos, corrida sync × geração não apaga resumo novo, attach planeja antes de gerar e não duplica chamada, healthz do servidor não importa o bundle de voz opcional.
+
 ## 3.0.0-beta.2 — 2026-12-26 (pre-release)
 
 - **Beta da 3.0, só para teste**: não é oferecida pela atualização automática do aplicativo nem pelo atualizador do servidor; a 2.11.0 segue sendo a versão estável. Inclui tudo da beta.1 (visual unificado, animações, resumos em lote).

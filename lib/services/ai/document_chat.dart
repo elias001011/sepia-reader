@@ -82,6 +82,13 @@ bool _saysItCouldNotAnswer(String text) {
     'não há informação',
     'não há informações',
     'não tenho essa informação',
+    'não tenho informações suficientes',
+    'não tenho informação suficiente',
+    'informações insuficientes',
+    'informação insuficiente',
+    'não há informações suficientes',
+    'não há dados suficientes',
+    'dados insuficientes para',
     'não dá para saber',
     'não foi mencionado',
     'não foi mencionada',
@@ -122,6 +129,8 @@ bool _saysItCouldNotAnswer(String text) {
     'não foi suficiente',
     'insuficiente para responder',
     'not enough information',
+    'insufficient information',
+    'not enough data',
     'insufficient to answer',
     'cannot tell from',
     "can't tell from",
@@ -259,11 +268,15 @@ AiChatContextPlan planAiChatContext({
       overBudget.add(document.title);
       continue;
     }
-    if (used + summary.length > budgetChars) {
+    final cost = aiChatAttachmentChars(
+      title: document.title,
+      summaryText: summary,
+    );
+    if (used + cost > budgetChars) {
       overBudget.add(document.title);
       continue;
     }
-    used += summary.length;
+    used += cost;
     attachments.add(
       AiChatContextAttachment(
         documentId: document.id,
@@ -714,9 +727,10 @@ Future<String> answerDocumentQuestion({
   final skeletonChars = aiChatPromptSkeletonChars + promptTitle.length;
 
   int attachmentChars(AiChatContextAttachment attachment) =>
-      attachment.summaryText.length +
-      capAiChatText(attachment.title, 200).length +
-      80;
+      aiChatAttachmentChars(
+        title: attachment.title,
+        summaryText: attachment.summaryText,
+      );
   int historyChars(List<AiChatMessage> messages) => messages.fold(
     0,
     (total, message) =>

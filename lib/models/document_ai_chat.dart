@@ -125,6 +125,17 @@ class AiChatMessage {
   }
 }
 
+/// What one attached summary costs in the prompt: its text, its
+/// title (capped as the prompt renders it) and the label around it.
+/// The one account every budget check shares — attach planning used
+/// to count the text alone while the answer counted title + label,
+/// so an attachment could be accepted and then silently dropped
+/// from the very answer it was attached for.
+int aiChatAttachmentChars({
+  required String title,
+  required String summaryText,
+}) => summaryText.length + capAiChatText(title, 200).length + 80;
+
 /// Extra context attached to a chat: always another document's saved
 /// summary, never its full text — questions about the main document
 /// already spend most of the context budget. The summary text is
@@ -187,10 +198,16 @@ class DocumentAiChat implements SyncableRecord {
   @override
   final DateTime? deletedAt;
 
-  /// Total characters of attached summaries, for the context budget.
+  /// Total prompt cost of the attached summaries, for the context
+  /// budget — the same account attach planning and the answer use.
   int get attachedContextChars => contextAttachments.fold(
     0,
-    (total, attachment) => total + attachment.summaryText.length,
+    (total, attachment) =>
+        total +
+        aiChatAttachmentChars(
+          title: attachment.title,
+          summaryText: attachment.summaryText,
+        ),
   );
 
   AiChatMessage? get lastUserMessage {

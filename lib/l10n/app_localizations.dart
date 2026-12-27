@@ -3293,6 +3293,12 @@ abstract class AppLocalizations {
   /// **'Server updated to version {version}.'**
   String serverUpdateDone(String version);
 
+  /// No description provided for @serverUpdateAuxiliaryWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'The server\'s optional TTS bundle ({names}) is not compatible with this server version, so server voices stay off until that bundle is updated manually. Sync is unaffected.'**
+  String serverUpdateAuxiliaryWarning(String names);
+
   /// No description provided for @serverUpdateUnreachable.
   ///
   /// In en, this message translates to:

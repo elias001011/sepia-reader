@@ -216,6 +216,12 @@ class GeminiSummaryClient {
     required String localeTag,
     SummaryCancelToken? cancelToken,
     void Function(int done, int total)? onProgress,
+
+    /// Revalidated before every request this makes — each chunk and
+    /// the combine step are separate sends, and consent revoked (or
+    /// the mode/key changed) mid-document must stop the next one,
+    /// not just the next job.
+    Future<void> Function()? beforeSend,
   }) async {
     if (!config.geminiReady) {
       throw const SummaryException(SummaryFailure.notConfigured);
@@ -224,7 +230,8 @@ class GeminiSummaryClient {
       document,
       localeTag: localeTag,
       chunkChars: 100000,
-      generate: (prompt) => _generate(config, prompt, cancelToken),
+      generate: (prompt) =>
+          _generate(config, prompt, cancelToken, beforeSend: beforeSend),
       onProgress: onProgress,
     );
   }
@@ -235,11 +242,12 @@ class GeminiSummaryClient {
     AiSummaryConfig config,
     String prompt, {
     SummaryCancelToken? cancelToken,
+    Future<void> Function()? beforeSend,
   }) async {
     if (!config.geminiReady) {
       throw const SummaryException(SummaryFailure.notConfigured);
     }
-    return _generate(config, prompt, cancelToken);
+    return _generate(config, prompt, cancelToken, beforeSend: beforeSend);
   }
 
   /// Cache handles by content hash, shared across client instances:
@@ -294,12 +302,22 @@ class GeminiSummaryClient {
     required String prefix,
     required String suffix,
     SummaryCancelToken? cancelToken,
+
+    /// Revalidated before every request, cache creation included:
+    /// creating the cache is itself a send of the whole document,
+    /// so a revocation that lands before it must prevent it.
+    Future<void> Function()? beforeSend,
   }) async {
     if (!config.geminiReady) {
       throw const SummaryException(SummaryFailure.notConfigured);
     }
     if (prefix.length < _minCachePrefixChars) {
-      return _generate(config, prefix + suffix, cancelToken);
+      return _generate(
+        config,
+        prefix + suffix,
+        cancelToken,
+        beforeSend: beforeSend,
+      );
     }
     final model = config.geminiModel.trim();
     final cacheKey = sha256
@@ -314,7 +332,12 @@ class GeminiSummaryClient {
         .toString();
     final refusedUntil = _cacheRefusedUntil[refusalKey];
     if (refusedUntil != null && refusedUntil.isAfter(now)) {
-      return _generate(config, prefix + suffix, cancelToken);
+      return _generate(
+        config,
+        prefix + suffix,
+        cancelToken,
+        beforeSend: beforeSend,
+      );
     }
     _cacheHandles.removeWhere((_, entry) => !entry.expires.isAfter(now));
     _cacheRefusedUntil.removeWhere((_, until) => !until.isAfter(now));
@@ -325,7 +348,13 @@ class GeminiSummaryClient {
     }
     if (handle == null) {
       try {
-        handle = await _createCache(config, model, prefix, cancelToken);
+        handle = await _createCache(
+          config,
+          model,
+          prefix,
+          cancelToken,
+          beforeSend: beforeSend,
+        );
         _cacheHandles[cacheKey] = handle;
         _cacheRefusedUntil.remove(refusalKey);
       } on SummaryException catch (error) {
@@ -340,7 +369,12 @@ class GeminiSummaryClient {
           rethrow;
         }
         _cacheRefusedUntil[refusalKey] = now.add(const Duration(minutes: 10));
-        return _generate(config, prefix + suffix, cancelToken);
+        return _generate(
+          config,
+          prefix + suffix,
+          cancelToken,
+          beforeSend: beforeSend,
+        );
       }
     }
     try {
@@ -349,6 +383,7 @@ class GeminiSummaryClient {
         suffix,
         cancelToken,
         cachedContent: handle.name,
+        beforeSend: beforeSend,
       );
     } on SummaryException catch (error) {
       if (error.failure != SummaryFailure.provider) {
@@ -366,7 +401,12 @@ class GeminiSummaryClient {
       _cacheRefusedUntil[refusalKey] = DateTime.now().add(
         const Duration(minutes: 10),
       );
-      return _generate(config, prefix + suffix, cancelToken);
+      return _generate(
+        config,
+        prefix + suffix,
+        cancelToken,
+        beforeSend: beforeSend,
+      );
     }
   }
 
@@ -374,8 +414,9 @@ class GeminiSummaryClient {
     AiSummaryConfig config,
     String model,
     String prefix,
-    SummaryCancelToken? cancelToken,
-  ) async {
+    SummaryCancelToken? cancelToken, {
+    Future<void> Function()? beforeSend,
+  }) async {
     final response = await _post(
       config,
       Uri.https('generativelanguage.googleapis.com', '/v1beta/cachedContents'),
@@ -395,6 +436,7 @@ class GeminiSummaryClient {
         'displayName': 'sepia-document',
       },
       cancelToken,
+      beforeSend: beforeSend,
     );
     _throwForStatus(response.statusCode);
     // A 200 with a malformed body (proxy error page, shape change)
@@ -440,6 +482,7 @@ class GeminiSummaryClient {
     String prompt,
     SummaryCancelToken? cancelToken, {
     String? cachedContent,
+    Future<void> Function()? beforeSend,
   }) async {
     final model = config.geminiModel.trim();
     final response = await _post(
@@ -461,6 +504,7 @@ class GeminiSummaryClient {
         'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 4096},
       },
       cancelToken,
+      beforeSend: beforeSend,
     );
     cancelToken?.throwIfCancelled();
     _throwForStatus(response.statusCode);
@@ -475,8 +519,15 @@ class GeminiSummaryClient {
     AiSummaryConfig config,
     Uri uri,
     Map<String, Object?> body,
-    SummaryCancelToken? cancelToken,
-  ) async {
+    SummaryCancelToken? cancelToken, {
+    Future<void> Function()? beforeSend,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    // The one choke point every send passes — generation, cache
+    // creation, plain fallback after a cache failure — so the
+    // consent/config revalidation cannot be bypassed by a path
+    // that forgot to check.
+    await beforeSend?.call();
     cancelToken?.throwIfCancelled();
     // Abortable, like the remote speech client: cancelling (or the
     // timeout) tears the request down instead of leaving the job

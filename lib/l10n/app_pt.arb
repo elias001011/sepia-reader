@@ -1101,6 +1101,14 @@
       }
     }
   },
+  "serverUpdateAuxiliaryWarning": "O bundle opcional de TTS do servidor ({names}) não é compatível com esta versão do servidor, então as vozes do servidor ficam desligadas até esse bundle ser atualizado manualmente. A sincronização não é afetada.",
+  "@serverUpdateAuxiliaryWarning": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
   "serverUpdateUnreachable": "Não foi possível consultar o servidor para saber a versão dele.",
   "serverUpdateUnauthorized": "O servidor recusou: confira o token de acesso. Sem token configurado nele, a atualização remota fica bloqueada.",
   "serverUpdateRejected": "O servidor recusou a atualização: {error}",

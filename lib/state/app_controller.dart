@@ -15,6 +15,7 @@ import '../models/reading_voice.dart';
 import '../models/syncable.dart';
 import '../services/bundled_reader_fonts.dart';
 import '../services/document_kind.dart';
+import '../services/folder_import_rules.dart';
 import '../services/custom_fonts.dart';
 import '../services/ai/ai_config.dart';
 import '../services/ai/document_chat.dart';
@@ -350,11 +351,10 @@ class AppController extends ChangeNotifier {
     try {
       await _persistDocument(document);
     } catch (_) {
-      // The write never landed: keeping the document in memory would
-      // show it in the library unsaved, and a later save would
-      // persist a creation the user was told had failed.
-      _documents.remove(document);
-      _visibleDocuments = null;
+      // The write failed: undo the creation instead of showing it
+      // in the library unsaved, to persist on the next save as if
+      // the user had not been told it failed.
+      await _rollbackCreated(documents: [document]);
       rethrow;
     }
     notifyListeners();
@@ -365,13 +365,24 @@ class AppController extends ChangeNotifier {
   /// lands in memory first, then the library is written, pushed and
   /// announced once. Creating them one by one rewrote (and re-pushed)
   /// the whole library per file, like folder import never did.
+  ///
+  /// The batch caps hold here too, whatever the caller collected:
+  /// files past [maxImportedFiles] or [maxImportedTotalBytes] are
+  /// left out, and the return count is what actually landed so the
+  /// caller can report the rest as skipped.
   Future<int> importDocuments(
     List<({String title, String extension, String content})> files, {
     String? folderId,
   }) async {
     if (files.isEmpty) return 0;
     final created = <LibraryDocument>[];
+    var totalChars = 0;
     for (final file in files) {
+      if (created.length >= maxImportedFiles ||
+          totalChars + file.content.length > maxImportedTotalBytes) {
+        continue;
+      }
+      totalChars += file.content.length;
       final document = _buildDocument(
         title: file.title,
         extension: file.extension,
@@ -381,18 +392,16 @@ class AppController extends ChangeNotifier {
       _documents.add(document);
       created.add(document);
     }
+    if (created.isEmpty) return 0;
     try {
       await _persistDocuments(changed: created);
     } catch (_) {
-      // Same rollback as createDocument, for the whole batch: a
-      // failed import must not leave its files in the library
-      // unsaved, to surface (and persist) on the next save.
-      _documents.removeWhere(created.contains);
-      _visibleDocuments = null;
+      // Same rollback as createDocument, for the whole batch.
+      await _rollbackCreated(documents: created);
       rethrow;
     }
     notifyListeners();
-    return files.length;
+    return created.length;
   }
 
   LibraryDocument _buildDocument({
@@ -737,7 +746,8 @@ class AppController extends ChangeNotifier {
 
   /// Imports a picked folder tree. [rejected] counts files that looked
   /// importable by name but turned out to hold binary data — see
-  /// [isBinaryPayload].
+  /// [isBinaryPayload] — plus any past the batch caps, which hold
+  /// here whatever the picker collected.
   Future<({int imported, int rejected})> importFolder(
     FolderImportSelection selection, {
     String? parentId,
@@ -752,14 +762,19 @@ class AppController extends ChangeNotifier {
     // files turned out to be binary) can be rolled back instead of leaving
     // an empty folder tree behind and syncing it up.
     final createdFolderIds = <String>{root.id};
+    final createdDocuments = <LibraryDocument>[];
     var imported = 0;
     var rejected = 0;
+    var totalBytes = 0;
 
     for (final file in selection.files) {
-      if (isBinaryPayload(file.bytes)) {
+      if (isBinaryPayload(file.bytes) ||
+          imported >= maxImportedFiles ||
+          totalBytes + file.bytes.length > maxImportedTotalBytes) {
         rejected++;
         continue;
       }
+      totalBytes += file.bytes.length;
       final parts = file.relativePath
           .replaceAll('\\', '/')
           .split('/')
@@ -785,23 +800,38 @@ class AppController extends ChangeNotifier {
           ? nameParts.removeLast().toLowerCase()
           : 'txt';
       final title = nameParts.join('.');
-      _createDocumentInMemory(
-        title: title,
-        extension: extension,
-        content: utf8.decode(file.bytes, allowMalformed: true),
-        folderId: currentFolderId,
+      createdDocuments.add(
+        _createDocumentInMemory(
+          title: title,
+          extension: extension,
+          content: decodeImportedText(file.bytes),
+          folderId: currentFolderId,
+        ),
       );
       imported++;
     }
 
     if (imported == 0) {
-      // Nothing landed: undo the folders we speculatively created so the
-      // library (and the server) are left exactly as before.
+      // Nothing landed: undo the folders we speculatively created so
+      // the library is left exactly as before. The loop above never
+      // awaited, so no other save could have persisted them either;
+      // removing them from memory is the whole undo.
       _folders.removeWhere((folder) => createdFolderIds.contains(folder.id));
+      _visibleFolders = null;
       return (imported: 0, rejected: rejected);
     }
 
-    await _persistLibrary();
+    try {
+      await _persistLibrary();
+    } catch (_) {
+      // One collection may have landed before the other failed:
+      // compensate both, like importDocuments does for its batch.
+      await _rollbackCreated(
+        documents: createdDocuments,
+        folderIds: createdFolderIds,
+      );
+      rethrow;
+    }
     notifyListeners();
     return (imported: imported, rejected: rejected);
   }
@@ -899,6 +929,31 @@ class AppController extends ChangeNotifier {
 
   static bool _summaryConfigReady(AiSummaryConfig config) =>
       config.geminiReady || config.mode == AiSummaryMode.local;
+
+  /// Revalidation run before every Gemini send of a job started
+  /// under [config]: consent revoked, mode switched, key or model
+  /// changed while the job runs (chat extraction rounds, attach
+  /// summaries, batch chunks, cache creation) stops the next send
+  /// as not-configured instead of letting the job keep sending
+  /// under the snapshot it started with. A request already on the
+  /// wire finishes — it was sent under the consent of its moment —
+  /// but nothing new leaves the device. With no stored config
+  /// there is nothing the user could have revoked, so the job's
+  /// own config stands.
+  Future<void> Function() _geminiSendGuard(AiSummaryConfig config) {
+    return () async {
+      final stored = await aiSummaryConfig.load();
+      if (!aiSummaryConfig.hasStoredConfig) return;
+      final unchanged =
+          stored.mode == config.mode &&
+          stored.geminiApiKey.trim() == config.geminiApiKey.trim() &&
+          stored.geminiModel.trim() == config.geminiModel.trim() &&
+          stored.geminiConsentVersion == config.geminiConsentVersion;
+      if (!unchanged || !stored.geminiReady) {
+        throw const SummaryException(SummaryFailure.notConfigured);
+      }
+    };
+  }
 
   /// Starts generating [document]'s summary in the background. Safe to
   /// call while one is already running for the same document: the
@@ -1076,18 +1131,28 @@ class AppController extends ChangeNotifier {
     required bool inBatch,
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
+
+    /// When the user asked, for a caller (attach) whose request
+    /// predates this job: a summary deleted after that moment must
+    /// discard the result even if the job itself started later.
+    DateTime? startedAt,
+
+    /// Attach only needs a fresh summary to exist: one that landed
+    /// between its check and this job starting is reused, not
+    /// regenerated — the same courtesy batch lines already had.
+    bool skipIfFresh = false,
   }) {
     // Stamped when the user asked, not when the queue reaches it: a
     // summary tombstone newer than this (deleted while queued, here
     // or synced from another device) discards the result at save.
-    final generationStartedAt = _nextMutationTime();
+    final generationStartedAt = startedAt ?? _nextMutationTime();
     return (token, onProgress, _) async {
       token.throwIfCancelled();
       final current = documentById(document.id);
       if (current == null) {
         throw const SummaryException(SummaryFailure.cancelled);
       }
-      if (inBatch) {
+      if (inBatch || skipIfFresh) {
         final summary = summaryForDocument(document.id);
         if (summary != null && !summary.isStaleFor(current)) return true;
       }
@@ -1135,6 +1200,7 @@ class AppController extends ChangeNotifier {
           localeTag: localeTag,
           cancelToken: token,
           onProgress: onProgress,
+          beforeSend: _geminiSendGuard(effective),
         );
         provider = 'gemini';
         model = effective.geminiModel.trim();
@@ -1376,8 +1442,13 @@ class AppController extends ChangeNotifier {
       );
     }
     final gemini = client ?? GeminiSummaryClient();
-    Future<String> generate(String prompt) =>
-        gemini.generateText(config, prompt, cancelToken: token);
+    final guard = _geminiSendGuard(config);
+    Future<String> generate(String prompt) => gemini.generateText(
+      config,
+      prompt,
+      cancelToken: token,
+      beforeSend: guard,
+    );
     return (
       generate: generate,
       generateBatch: (prompts) async => [
@@ -1389,6 +1460,7 @@ class AppController extends ChangeNotifier {
             prefix: prefix,
             suffix: suffix,
             cancelToken: token,
+            beforeSend: guard,
           ),
     );
   }
@@ -1601,6 +1673,96 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Whether [documentId]'s summary carries a tombstone newer than
+  /// [moment] — deleted after an attach began, here or synced in.
+  bool _summaryDeletedAfter(String documentId, DateTime moment) {
+    for (final summary in _summaries) {
+      if (summary.documentId != documentId) continue;
+      return summary.isDeleted &&
+          (summary.deletedAt ?? summary.updatedAt).isAfter(moment);
+    }
+    return false;
+  }
+
+  /// Generates [candidate]'s missing summary for an attach, through
+  /// the shared summary queue: the job is registered like any other
+  /// summary generation, so a batch classifies the document as
+  /// already generating, an individual request joins instead of
+  /// paying for a second call, and the provider's parallelism (one
+  /// local model, two Gemini) holds across attach and batch alike.
+  /// A job already running for the document is waited on and its
+  /// result reused; only its non-fatal failure earns one retry of
+  /// our own, as the old wait-then-generate path did. Returns
+  /// whether this call started a generation of its own, so the
+  /// attach cap counts what it paid for and not a reused job.
+  Future<bool> _generateSummaryForAttach({
+    required LibraryDocument candidate,
+    required AiSummaryConfig config,
+    required String localeTag,
+    required GeminiSummaryClient? client,
+    required LocalSummaryEngine? localEngine,
+    required SummaryCancelToken token,
+    required DateTime attachStartedAt,
+  }) async {
+    var attempts = 0;
+    var startedOwn = false;
+    while (true) {
+      attempts++;
+      final startedHere = !summaryGeneration.isActive(candidate.id);
+      startedOwn = startedOwn || startedHere;
+      if (startedHere) {
+        summaryGeneration.start(
+          candidate.id,
+          _summaryRun(
+            document: candidate,
+            config: config,
+            localeTag: localeTag,
+            client: client,
+            localEngine: localEngine,
+            inBatch: false,
+            startedAt: attachStartedAt,
+            skipIfFresh: true,
+          ),
+          parallelLimit: _summaryParallelLimit(config),
+          title: candidate.title,
+        );
+      }
+      try {
+        while (summaryGeneration.isActive(candidate.id)) {
+          token.throwIfCancelled();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      } on SummaryException {
+        // The attach was cancelled: a job started only for it stops
+        // with it instead of sending on in the background.
+        if (startedHere) summaryGeneration.cancel(candidate.id);
+        rethrow;
+      }
+      token.throwIfCancelled();
+      final current = documentById(candidate.id);
+      final summary = summaryForDocument(candidate.id);
+      if (current != null && summary != null && !summary.isStaleFor(current)) {
+        return startedOwn;
+      }
+      final job = summaryGeneration.jobFor(candidate.id);
+      if (job == null || job.documentChanged) {
+        // Discarded (summary/document deleted) or the document
+        // changed under the generation: the caller reports the
+        // candidate unavailable from its own revalidation.
+        return startedOwn;
+      }
+      final failure = job.failure;
+      if (startedHere ||
+          attempts >= 2 ||
+          (failure != null && isFatalSummaryFailure(failure))) {
+        if (failure != null) throw SummaryException(failure);
+        return startedOwn;
+      }
+      // The job we waited on failed non-fatally: one attempt of
+      // our own, registered the same way.
+    }
+  }
+
   Future<AiChatContextPlan?> _attachAiChatContext({
     required LibraryDocument document,
     required AiSummaryConfig config,
@@ -1624,82 +1786,119 @@ class AppController extends ChangeNotifier {
     };
     _aiChatAttachInvolved[document.id] = involved;
     aiChatGeneration.start(document.id, (token, onProgress, onPhase) async {
-      // Generate the missing summaries first, one at a time: parallel
-      // local generations would fight over memory, and sequential keeps
-      // the progress honest.
-      // Missing or stale summaries are (re)generated first: attaching
-      // a summary of an older version of the document would quietly
+      // Plan before generating: walk the chosen documents in order,
+      // reserving budget for the summaries that already exist, and
+      // generate a missing one only while it could still fit and
+      // the generation cap allows. Generating everything first and
+      // planning after paid for summaries the budget then threw
+      // away — and with no cap at all, attaching a whole folder
+      // bypassed the batch cap of summaryBatchCap generations.
+      // Missing or stale summaries are (re)generated: attaching a
+      // summary of an older version of the document would quietly
       // answer from text that no longer exists.
-      final missing = [
-        for (final candidate in chosen)
-          if (summaryForDocument(candidate.id) == null ||
-              summaryForDocument(candidate.id)!.isStaleFor(candidate))
-            candidate,
-      ];
+      final budgetChars = aiChatAttachmentBudgetChars(provider.budgetChars);
+      final chatAtStart = aiChatForDocument(document.id);
+      final alreadyAttachedIds = {
+        for (final attachment
+            in chatAtStart?.contextAttachments ??
+                const <AiChatContextAttachment>[])
+          attachment.documentId,
+      };
+      var usedChars = chatAtStart?.attachedContextChars ?? 0;
+      var generations = 0;
       final unavailableIds = <String>{};
-      if (missing.isNotEmpty) {
-        onPhase('summaries');
-        for (var i = 0; i < missing.length; i++) {
-          token.throwIfCancelled();
-          onProgress(i, missing.length);
-          final candidate = missing[i];
-          // A summary for this document may already be queued or
-          // generating (batch or individual): wait for that job and
-          // reuse its result instead of paying for a second call
-          // for the same summary. Cancelling the attach still works
-          // while waiting.
-          while (summaryGeneration.isActive(candidate.id)) {
-            token.throwIfCancelled();
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-          token.throwIfCancelled();
-          // Freshness is judged against the document as it is now,
-          // not the picker snapshot: edited meanwhile, the summary
-          // the waited job saved is for the current text.
-          final current = documentById(candidate.id);
-          if (current == null) {
-            unavailableIds.add(candidate.id);
-            onProgress(i + 1, missing.length);
-            continue;
-          }
-          final existing = summaryForDocument(candidate.id);
-          if (existing != null && !existing.isStaleFor(current)) {
-            onProgress(i + 1, missing.length);
-            continue;
-          }
-          final String text;
-          if (config.mode == AiSummaryMode.local) {
-            final model = localSummaryModelById(config.localModelId);
-            text = await (localEngine ?? createLocalSummaryEngine()).summarize(
-              current,
-              model: model,
-              localeTag: localeTag,
-              cancelToken: token,
-            );
-          } else {
-            text = await (client ?? GeminiSummaryClient()).summarize(
-              current,
-              config: config,
-              localeTag: localeTag,
-              cancelToken: token,
-            );
-          }
-          token.throwIfCancelled();
-          final savedSummary = await saveDocumentSummary(
-            document: current,
-            text: text,
-            locale: localeTag,
-            provider: provider.provider,
-            model: provider.model,
-            generationStartedAt: attachStartedAt,
-          );
-          if (!savedSummary) {
-            // Deleted or edited while its summary generated: reported
-            // as unavailable, not as a context-budget problem.
-            unavailableIds.add(candidate.id);
-          }
-          onProgress(i + 1, missing.length);
+      // Candidates whose summary was fresh at some point during
+      // this attach: if it is stale by the final plan, the
+      // document was edited under us — unavailable, not a budget
+      // outcome. A candidate stale from the start and skipped by
+      // the cap/budget plan never enters this set.
+      final wasFreshIds = <String>{};
+      final missingCount = chosen.where((candidate) {
+        if (alreadyAttachedIds.contains(candidate.id)) return false;
+        final summary = summaryForDocument(candidate.id);
+        return summary == null || summary.isStaleFor(candidate);
+      }).length;
+      var missingDone = 0;
+      if (missingCount > 0) onPhase('summaries');
+      for (final candidate in chosen) {
+        token.throwIfCancelled();
+        if (alreadyAttachedIds.contains(candidate.id)) continue;
+        final current = documentById(candidate.id);
+        if (current == null) {
+          unavailableIds.add(candidate.id);
+          continue;
         }
+        final existing = summaryForDocument(candidate.id);
+        if (existing != null && !existing.isStaleFor(current)) {
+          wasFreshIds.add(candidate.id);
+          final cost = aiChatAttachmentChars(
+            title: current.title,
+            summaryText: existing.text,
+          );
+          if (usedChars + cost <= budgetChars) usedChars += cost;
+          continue;
+        }
+        // Missing or stale: this candidate is one of the missing
+        // the progress counts, whatever happens to it next.
+        onProgress(missingDone, missingCount);
+        missingDone++;
+        // The summary was deleted after this attach began: the user
+        // removed exactly what attaching would regenerate and send.
+        // Report it unavailable instead of undoing the deletion.
+        if (_summaryDeletedAfter(candidate.id, attachStartedAt)) {
+          unavailableIds.add(candidate.id);
+          onProgress(missingDone, missingCount);
+          continue;
+        }
+        // The cheapest this candidate could possibly attach for:
+        // its title and the label, plus a one-character summary.
+        // Checking only "budget not yet full" generated summary
+        // after summary into a remainder smaller than that minimum
+        // — each one discarded by the plan, up to the whole cap —
+        // because a discarded summary never spends the remainder
+        // that should have stopped the next generation.
+        final minimumCost = aiChatAttachmentChars(
+          title: current.title,
+          summaryText: 'x',
+        );
+        if (usedChars + minimumCost > budgetChars) {
+          onProgress(missingDone, missingCount);
+          continue;
+        }
+        // The generation cap counts generations this attach starts.
+        // A job already running for the candidate is reused for
+        // free, so it neither spends the cap nor is blocked by it.
+        if (generations >= summaryBatchCap &&
+            !summaryGeneration.isActive(candidate.id)) {
+          onProgress(missingDone, missingCount);
+          continue;
+        }
+        final startedGeneration = await _generateSummaryForAttach(
+          candidate: current,
+          config: config,
+          localeTag: localeTag,
+          client: client,
+          localEngine: localEngine,
+          token: token,
+          attachStartedAt: attachStartedAt,
+        );
+        if (startedGeneration) generations++;
+        token.throwIfCancelled();
+        final after = documentById(candidate.id);
+        final generated = summaryForDocument(candidate.id);
+        if (after == null || generated == null || generated.isStaleFor(after)) {
+          // Deleted or edited while its summary generated: reported
+          // as unavailable, not as a context-budget problem.
+          unavailableIds.add(candidate.id);
+        } else {
+          wasFreshIds.add(candidate.id);
+          final cost = aiChatAttachmentChars(
+            title: after.title,
+            summaryText: generated.text,
+          );
+          if (usedChars + cost <= budgetChars) usedChars += cost;
+        }
+        onProgress(missingDone, missingCount);
       }
       onPhase(null);
       // Final revalidation, against the documents as they are now —
@@ -1707,18 +1906,26 @@ class AppController extends ChangeNotifier {
       // summary deleted) while another candidate's summary generated
       // must not attach a summary of a version that no longer exists.
       // It is reported unavailable, never as an over-budget problem.
+      // A candidate merely skipped by the cap/budget plan above has
+      // no fresh summary either, but that IS an over-budget outcome:
+      // it stays out of unavailableIds and the plan says so.
       final currentChosen = <LibraryDocument>[];
       final freshSummaries = <String, String>{};
       for (final candidate in chosen) {
         final current = documentById(candidate.id);
         final summary = summaryForDocument(candidate.id);
-        if (current == null || summary == null || summary.isStaleFor(current)) {
+        if (current == null ||
+            _summaryDeletedAfter(candidate.id, attachStartedAt) ||
+            (wasFreshIds.contains(candidate.id) &&
+                (summary == null || summary.isStaleFor(current)))) {
           unavailableIds.add(candidate.id);
           // Keep the snapshot in the plan so the title is reported.
           currentChosen.add(candidate);
-        } else {
+        } else if (summary != null && !summary.isStaleFor(current)) {
           currentChosen.add(current);
           freshSummaries[candidate.id] = summary.text;
+        } else {
+          currentChosen.add(current);
         }
       }
       final chat = aiChatForDocument(document.id);
@@ -2023,7 +2230,14 @@ class AppController extends ChangeNotifier {
         // The stamp outranks the record's own updatedAt: a summary
         // written by a fast clock sits in the future, and plain `now`
         // would lose the next merge and resurrect it.
-        if (!summary.isDeleted &&
+        //
+        // Only when documents actually synced this round: if
+        // /api/documents failed while summaries answered, the live
+        // list is just this device's, and every summary of a
+        // document not pulled yet would look orphaned — tombstoned
+        // here and pushed, deleting it on the server.
+        if (result.documentsSynced &&
+            !summary.isDeleted &&
             !liveDocumentIds.contains(summary.documentId)) {
           final stamp = tombstoneStampAfter(summary, now);
           return summary.copyWith(updatedAt: stamp, deletedAt: stamp);
@@ -2053,8 +2267,11 @@ class AppController extends ChangeNotifier {
       mergeAiChatCollections(_aiChats, result.aiChats).map((chat) {
         // Same orphan rule as summaries: a chat whose document is gone
         // must not keep the conversation alive on the server, stamped
-        // above its own updatedAt for the same fast-clock reason.
-        if (!chat.isDeleted && !liveDocumentIds.contains(chat.documentId)) {
+        // above its own updatedAt for the same fast-clock reason —
+        // and the same documents-synced gate, for the same reason.
+        if (result.documentsSynced &&
+            !chat.isDeleted &&
+            !liveDocumentIds.contains(chat.documentId)) {
           final stamp = tombstoneStampAfter(chat, now);
           return chat.copyWith(updatedAt: stamp, deletedAt: stamp);
         }
@@ -2174,8 +2391,68 @@ class AppController extends ChangeNotifier {
   Future<void> _persistAiChats({List<DocumentAiChat>? changed}) =>
       _storage.saveAiChats(_aiChats, changed: changed);
 
+  /// Persists folders, then documents, in that order. In parallel,
+  /// one collection landing while the other failed left a partial
+  /// import on disk that the in-memory rollback never undid — and
+  /// the merge on the next save resurrected it into the library.
+  /// Sequentially the failure point is known, folders first so a
+  /// process death between the two leaves empty folders the user
+  /// can see and delete, not documents filed under a folder that
+  /// does not exist.
   Future<void> _persistLibrary() async {
-    await Future.wait([_persistDocuments(), _persistFolders()]);
+    await _persistFolders();
+    await _persistDocuments();
+  }
+
+  /// Undoes a creation (one document, an import batch, a folder
+  /// tree) whose persist failed. Removing the records from memory
+  /// is not an undo: the failed persist may have partially landed
+  /// (one collection written, the other not), a concurrent save may
+  /// have snapshotted them in, and either copy merges straight
+  /// back into the library on the next save. So the records are
+  /// tombstoned — newer than any live copy on disk or server, so
+  /// every merge keeps them deleted — and the tombstones are
+  /// persisted as compensation, best effort: if that write fails
+  /// too, the tombstones stay in memory and the next successful
+  /// save carries them instead of resurrecting the creation. The
+  /// original failure is the caller's to rethrow.
+  Future<void> _rollbackCreated({
+    List<LibraryDocument> documents = const [],
+    Set<String> folderIds = const {},
+  }) async {
+    final now = _nextMutationTime();
+    final documentIds = {for (final document in documents) document.id};
+    for (var i = 0; i < _documents.length; i++) {
+      if (documentIds.contains(_documents[i].id) && !_documents[i].isDeleted) {
+        _documents[i] = _documents[i].copyWith(
+          content: '',
+          updatedAt: now,
+          deletedAt: now,
+        );
+      }
+    }
+    for (var i = 0; i < _folders.length; i++) {
+      if (folderIds.contains(_folders[i].id) && !_folders[i].isDeleted) {
+        _folders[i] = _folders[i].copyWith(updatedAt: now, deletedAt: now);
+      }
+    }
+    _visibleDocuments = null;
+    _visibleFolders = null;
+    if (documents.isNotEmpty) {
+      try {
+        await _persistDocuments();
+      } catch (_) {
+        // The tombstones in memory are the compensation that
+        // remains; the next save persists them.
+      }
+    }
+    if (folderIds.isNotEmpty) {
+      try {
+        await _persistFolders();
+      } catch (_) {
+        // Same as above.
+      }
+    }
   }
 
   LibraryFolder _createFolderInMemory({

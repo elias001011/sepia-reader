@@ -105,87 +105,98 @@ class SummaryBatchCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => _openDetail(context),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        // Bounded and scrollable: in a short viewport (landscape,
+        // large text) the card's rows overflowed the screen with
+        // nowhere to go. The measured height the screen pads for
+        // is this capped height, so the padding stays honest.
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.6,
+          ),
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: SizedBox.square(
-                      dimension: 34,
-                      child: Icon(
-                        Icons.auto_awesome_rounded,
-                        color: scheme.onPrimaryContainer,
-                        size: 20,
+                  Row(
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: SizedBox.square(
+                          dimension: 34,
+                          child: Icon(
+                            Icons.auto_awesome_rounded,
+                            color: scheme.onPrimaryContainer,
+                            size: 20,
+                          ),
+                        ),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (batch.isActive)
+                        IconButton(
+                          tooltip: l10n.summaryBatchCancelBatch,
+                          onPressed: controller.summaryGeneration.cancelBatch,
+                          icon: const Icon(Icons.stop_circle_outlined),
+                        )
+                      else
+                        IconButton(
+                          tooltip: l10n.summaryBatchDismiss,
+                          onPressed: controller.summaryGeneration.dismissBatch,
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(SepiaRadii.small),
+                    child: LinearProgressIndicator(
+                      value: batch.total == 0
+                          ? 1
+                          : batch.settledCount / batch.total,
+                      minHeight: 5,
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
+                  for (final item in shown) _activeRow(context, item),
+                  if (moreActive > 0 || !batch.isActive) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      moreActive > 0
+                          ? l10n.summaryBatchCardQueuedMore(moreActive)
+                          : l10n.summaryBatchCardHint,
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
                     ),
-                  ),
-                  if (batch.isActive)
-                    IconButton(
-                      tooltip: l10n.summaryBatchCancelBatch,
-                      onPressed: controller.summaryGeneration.cancelBatch,
-                      icon: const Icon(Icons.stop_circle_outlined),
-                    )
-                  else
-                    IconButton(
-                      tooltip: l10n.summaryBatchDismiss,
-                      onPressed: controller.summaryGeneration.dismissBatch,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(SepiaRadii.small),
-                child: LinearProgressIndicator(
-                  value: batch.total == 0
-                      ? 1
-                      : batch.settledCount / batch.total,
-                  minHeight: 5,
-                ),
-              ),
-              for (final item in shown) _activeRow(context, item),
-              if (moreActive > 0 || !batch.isActive) ...[
-                const SizedBox(height: 6),
-                Text(
-                  moreActive > 0
-                      ? l10n.summaryBatchCardQueuedMore(moreActive)
-                      : l10n.summaryBatchCardHint,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),

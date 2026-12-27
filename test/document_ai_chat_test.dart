@@ -202,7 +202,11 @@ void main() {
         },
         alreadyAttachedIds: {'d'},
         alreadyAttachedChars: 0,
-        budgetChars: 100,
+        // Each attachment costs text + title + label (60 + 7 + 80):
+        // the same account the answer uses, so one fits in 200 and
+        // the second does not — counting the text alone accepted
+        // attachments the answer then dropped.
+        budgetChars: 200,
         now: now,
       );
       expect(plan.attachments.map((a) => a.title), ['Livro A']);

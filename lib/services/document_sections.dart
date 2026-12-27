@@ -126,19 +126,12 @@ List<DocumentSection> sectionsOf(LibraryDocument document) {
 bool hasChapters(List<DocumentSection> sections) =>
     sections.any((section) => section.level > 0);
 
-/// How many chapters to announce: `#`/`##` only, so subchapters listed
-/// under them do not inflate the count. A document cut only into `###`
-/// subchapters counts those instead of announcing zero — and so does
-/// one with a single `#`/`##` title over only `###` subchapters,
-/// which otherwise announced "1 chapter" over a list of ten.
-int chapterCountOf(List<DocumentSection> sections) {
-  final level1 = sections.where((s) => s.level == 1).length;
-  final level2 = sections.where((s) => s.level == 2).length;
-  final level3 = sections.where((s) => s.level == 3).length;
-  if (level1 + level2 <= 1 && level3 > 0) return level3;
-  if (level1 + level2 > 0) return level1 + level2;
-  return level3;
-}
+/// How many chapters to announce: every heading the chapter list
+/// shows — `#`, `##` and `###` alike. Counting only `#`/`##`
+/// announced "3 chapters" over a list of five entries, and the
+/// list is what the user is about to pick from.
+int chapterCountOf(List<DocumentSection> sections) =>
+    sections.where((section) => section.level > 0).length;
 
 /// Extracts prose with the same Markdown grammar as the reader. In
 /// particular, reference links, nested emphasis, tables without outer pipes,

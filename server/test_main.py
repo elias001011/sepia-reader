@@ -897,6 +897,54 @@ class ServerSelfUpdateTest(unittest.TestCase):
                          {"present": True, "api": 1, "compatible": True})
         self.assertEqual(health_payload()["auxiliaries"], status)
 
+    def test_auxiliary_status_never_imports_the_bundle(self):
+        # /healthz is the update watchdog's probe: a bundle whose
+        # import hangs or explodes must not take health down, and a
+        # present-but-broken bundle must read as present/incompatible
+        # (so the update warning fires), not as absent.
+        with tempfile.TemporaryDirectory() as directory:
+            with open(os.path.join(directory, "server_tts.py"), "w") as handle:
+                handle.write("API_VERSION = 1\nraise SystemExit('boom')\n")
+            with open(os.path.join(directory, "tts_manager.py"), "w") as handle:
+                handle.write("def broken(:\n")
+            saved = {name: sys.modules.pop(name, None)
+                     for name in ("server_tts", "tts_manager")}
+            try:
+                with patch.object(main, "BASE_DIR", directory):
+                    status = main._auxiliary_status()
+                self.assertNotIn("server_tts", sys.modules)
+                self.assertNotIn("tts_manager", sys.modules)
+            finally:
+                for name, module in saved.items():
+                    if module is not None:
+                        sys.modules[name] = module
+            self.assertEqual(status["server_tts"],
+                             {"present": True, "api": 1, "compatible": True})
+            self.assertEqual(status["tts_manager"],
+                             {"present": True, "api": None,
+                              "compatible": False})
+
+    def test_auxiliary_api_reads_the_last_assignment(self):
+        # Python keeps the last top-level assignment; the healthz
+        # source read must report the value the module would carry,
+        # not the first marker it sees.
+        cases = [
+            ("API_VERSION = 99\nAPI_VERSION = 1\n", (1, True)),
+            ("API_VERSION = 1\nAPI_VERSION = 99\n", (99, True)),
+            ("API_VERSION = 1\nAPI_VERSION: int = 2\n", (2, True)),
+            ("API_VERSION = 1\nAPI_VERSION: int\n", (1, True)),
+            ("API_VERSION = 1\nAPI_VERSION = 'dois'\n", (None, False)),
+            ("API_VERSION = 'dois'\nAPI_VERSION = 1\n", (1, True)),
+            ("X = 1\n", (None, True)),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "bundle.py")
+            for source, expected in cases:
+                with open(path, "w") as handle:
+                    handle.write(source)
+                self.assertEqual(
+                    main._auxiliary_api_from_source(path), expected, source)
+
     def test_incompatible_tts_bundle_degrades_to_unavailable(self):
         import types
         fake = types.SimpleNamespace(API_VERSION=99)

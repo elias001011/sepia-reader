@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -1330,7 +1329,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ? const Icon(Icons.check_rounded)
                         : null,
                     selected: value == sort,
-                    onTap: () => apply(value, value.naturalAscending),
+                    // Picking a new field applies its natural
+                    // direction; re-tapping the current field flips
+                    // the direction instead of resetting it to
+                    // natural under the user.
+                    onTap: () => apply(
+                      value,
+                      value == sort ? !ascending : value.naturalAscending,
+                    ),
                   ),
                 const Divider(),
                 SegmentedButton<bool>(
@@ -1898,16 +1904,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
       final selected = <DroppedDocumentFile>[];
       var skipped = 0;
+      var totalBytes = 0;
       for (final file in files) {
-        if ((await file.length() ?? maxImportedFileBytes + 1) >
-                maxImportedFileBytes ||
-            !isSupportedDocumentPath(file.name)) {
+        // One unreadable file skips and counts; it used to abort
+        // the whole pick. The batch caps bound the total however
+        // many files were picked.
+        try {
+          final length = await file.length() ?? maxImportedFileBytes + 1;
+          if (length > maxImportedFileBytes ||
+              !isSupportedDocumentPath(file.name) ||
+              selected.length >= maxImportedFiles ||
+              totalBytes + length > maxImportedTotalBytes) {
+            skipped++;
+            continue;
+          }
+          final bytes = await file.readAsBytes();
+          totalBytes += bytes.length;
+          selected.add(DroppedDocumentFile(name: file.name, bytes: bytes));
+        } catch (_) {
           skipped++;
-          continue;
         }
-        selected.add(
-          DroppedDocumentFile(name: file.name, bytes: await file.readAsBytes()),
-        );
       }
       if (mounted && files.isNotEmpty) {
         final imported = await _importDocumentFiles(selected);
@@ -1947,9 +1963,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// not text, kept so the result message can say so specifically.
   int _lastBinaryRejections = 0;
 
+  /// Files the last import left out for the batch caps, counted
+  /// into the result message like the other skips.
+  int _lastOverflowSkips = 0;
+
   Future<int> _importDocumentFiles(List<DroppedDocumentFile> files) async {
     final accepted = <({String title, String extension, String content})>[];
     _lastBinaryRejections = 0;
+    _lastOverflowSkips = 0;
     for (final file in files) {
       // The extension allowlist is not enough on its own: a picker filter is
       // only a hint the user can override, Android content URIs do not
@@ -1969,20 +1990,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
       accepted.add((
         title: title,
         extension: extension,
-        content: utf8.decode(file.bytes, allowMalformed: true),
+        content: decodeImportedText(file.bytes),
       ));
     }
     // One batch: a single library write/push/notify for the whole pick,
     // however many files it held.
-    return widget.controller.importDocuments(
+    final imported = await widget.controller.importDocuments(
       accepted,
       folderId: _currentFolderId,
     );
+    _lastOverflowSkips = accepted.length - imported;
+    return imported;
   }
 
   void _showImportResult(int imported, int skipped) {
     final binary = _lastBinaryRejections;
-    skipped += binary;
+    skipped += binary + _lastOverflowSkips;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -2437,14 +2460,32 @@ class _DocumentCard extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Expanded(
-                child: Text(
-                  preview.isEmpty ? context.l10n.emptyDocument : preview,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    height: 1.45,
-                  ),
+                // Lines from the height actually left: the card is
+                // fixed-height and a two-line title (or a folder
+                // path) squeezes this space below three lines, and
+                // maxLines: 3 then clipped the third line in half
+                // instead of ellipsizing the second.
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final style = Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          height: 1.45,
+                        );
+                    final lineHeight =
+                        (style?.fontSize ?? 14) *
+                        1.45 *
+                        MediaQuery.textScalerOf(context).scale(1);
+                    final lines = (constraints.maxHeight / lineHeight)
+                        .floor()
+                        .clamp(1, 3);
+                    return Text(
+                      preview.isEmpty ? context.l10n.emptyDocument : preview,
+                      maxLines: lines,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    );
+                  },
                 ),
               ),
               const Divider(),

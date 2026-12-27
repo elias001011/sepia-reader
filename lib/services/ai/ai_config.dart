@@ -145,13 +145,26 @@ class AiSummaryConfigStore {
   static const _key = 'sepia.ai-summary.v1';
   AiSummaryConfig? _cached;
 
+  /// Whether a configuration was ever stored (or explicitly saved /
+  /// cleared this session), as opposed to the never-configured
+  /// default. The send guard in the controller uses it to tell
+  /// "the user revoked/changed the stored config mid-job" apart
+  /// from "there is no stored config to compare against".
+  bool _hasStoredConfig = false;
+  bool get hasStoredConfig => _hasStoredConfig;
+
   Future<AiSummaryConfig> load() async {
     if (_cached != null) return _cached!;
     // Browser credentials last only for this session; they never enter
     // localStorage.
     if (kIsWeb) return _cached = const AiSummaryConfig();
     final raw = await _storage.read(key: _key);
+    // A save that landed while this read was in flight is newer
+    // than whatever the read found: never let the stale read
+    // overwrite its cache (a revocation would silently un-revoke).
+    if (_cached != null) return _cached!;
     if (raw == null) return _cached = const AiSummaryConfig();
+    _hasStoredConfig = true;
     try {
       return _cached = AiSummaryConfig.fromJson(
         Map<String, dynamic>.from(jsonDecode(raw) as Map),
@@ -162,14 +175,24 @@ class AiSummaryConfigStore {
   }
 
   Future<void> save(AiSummaryConfig config) async {
+    // The cache moves before the storage write, not after: the
+    // send guard revalidates through [load] before every Gemini
+    // request, and a revocation (or a key/mode change) whose write
+    // is still in flight must already stop the next send. If the
+    // write then fails, the error still reaches the caller and the
+    // session keeps honoring the newest config it was handed.
+    _cached = config;
+    _hasStoredConfig = true;
     if (!kIsWeb) {
       await _storage.write(key: _key, value: jsonEncode(config.toJson()));
     }
-    _cached = config;
   }
 
   Future<void> clear() async {
-    if (!kIsWeb) await _storage.delete(key: _key);
+    // Same order as [save]: cleared means cleared for the next
+    // send, even while the delete is still in flight.
     _cached = const AiSummaryConfig();
+    _hasStoredConfig = true;
+    if (!kIsWeb) await _storage.delete(key: _key);
   }
 }

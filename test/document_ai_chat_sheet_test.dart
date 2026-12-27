@@ -187,8 +187,11 @@ void main() {
       isTrue,
     );
 
-    // A second answer generating: the context button must be disabled,
-    // not a tap that silently does nothing after the picker.
+    // The same question generating again (a retry): the context
+    // button on its needs-context answer must be disabled, not a
+    // tap that silently does nothing after the picker. A newer
+    // question would hide the button instead — attaching re-asks
+    // the last question, so it only belongs on that answer.
     final release = Completer<void>();
     final blocking = GeminiSummaryClient(
       client: MockClient((_) async {
@@ -215,7 +218,8 @@ void main() {
       document: document,
       config: await controller.aiSummaryConfig.load(),
       localeTag: 'pt-BR',
-      question: 'Tem certeza?',
+      question: 'Quem é ela?',
+      retryLastQuestion: true,
       client: blocking,
     );
     expect(controller.aiChatGeneration.isRunning(document.id), isTrue);

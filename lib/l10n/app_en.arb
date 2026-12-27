@@ -1125,6 +1125,14 @@
       }
     }
   },
+  "serverUpdateAuxiliaryWarning": "The server's optional TTS bundle ({names}) is not compatible with this server version, so server voices stay off until that bundle is updated manually. Sync is unaffected.",
+  "@serverUpdateAuxiliaryWarning": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
   "serverUpdateUnreachable": "Could not reach the server to learn its version.",
   "serverUpdateUnauthorized": "The server refused: check the access token. With no token configured on it, remote updates stay blocked.",
   "serverUpdateRejected": "The server refused the update: {error}",

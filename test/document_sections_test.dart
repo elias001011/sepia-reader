@@ -49,8 +49,8 @@ Fim.
         (2, 'Parte 2 — O Dia de Cor'),
       ]);
       expect(hasChapters(sections), isTrue);
-      // A contagem anunciada é de capítulos, sem inflar com subcapítulos.
-      expect(chapterCountOf(sections), 3);
+      // A contagem anunciada é a da lista: # + ## + ###.
+      expect(chapterCountOf(sections), 5);
       expect(sections.first.startChunk, 0);
       // Ouvir a Parte 1 atravessa as voltas: só para na Parte 2.
       final parte1 = sections[1];
@@ -74,8 +74,8 @@ Fim.
           '${[for (var i = 1; i <= 10; i++) '### Volta $i\n\nTexto.'].join('\n\n')}',
         ),
       );
-      // Not "1 capítulo" over a list of ten subchapters.
-      expect(chapterCountOf(sections), 10);
+      // The title plus the ten subchapters the list shows.
+      expect(chapterCountOf(sections), 11);
     });
 
     test('texto antes do primeiro título vira uma seção de abertura', () {
@@ -138,8 +138,8 @@ Fim.
       ),
     );
     await tester.pumpAndSettle();
-    // Contagem de capítulos sem contar o subcapítulo.
-    expect(find.text('2 capítulos'), findsOneWidget);
+    // Contagem de capítulos é a da lista: # + ## + ###.
+    expect(find.text('3 capítulos'), findsOneWidget);
     final parte = tester.getTopLeft(find.text('Parte 1')).dx;
     final volta = tester.getTopLeft(find.text('A quarta vez')).dx;
     expect(volta, greaterThan(parte));

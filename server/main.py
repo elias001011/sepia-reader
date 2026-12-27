@@ -2,6 +2,7 @@
 """Sépia Reader: static web build and small, atomic JSON sync API."""
 
 import argparse
+import ast
 import errno
 import hashlib
 import hmac
@@ -42,7 +43,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "3.0.0-beta.2"
+VERSION = "3.0.0"
 # Auxiliary bundle interface versions (server_tts.py / tts_manager.py
 # declare API_VERSION; the updater swaps only this script + web/, so
 # an old bundle can sit next to a new main.py). AUXILIARY_API is the
@@ -406,30 +407,107 @@ def _auxiliary_compatible(name, module):
     return AUXILIARY_API_MINIMUM[name] <= api <= AUXILIARY_API[name]
 
 
+_auxiliary_status_cache = {}
+
+
+def _auxiliary_api_from_source(path):
+    """The API_VERSION a bundle file declares, read without running it.
+
+    Returns (api, readable): api is the integer literal assigned at
+    top level, or None for a legacy bundle with no marker;
+    readable is False when the file cannot even be parsed, which
+    is a present-but-broken bundle, not an absent one.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read(), filename=path)
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return None, False
+    # The last top-level assignment is the one Python would keep:
+    # a bundle that assigns API_VERSION twice (a generated header
+    # corrected further down, say) must report the value the
+    # module would actually carry, not the first one seen. An
+    # annotation without a value assigns nothing.
+    found = None
+    for node in tree.body:
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        if value is None:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "API_VERSION"
+                   for t in targets):
+            continue
+        if isinstance(value, ast.Constant) and isinstance(value.value, int) \
+                and not isinstance(value.value, bool):
+            found = (value.value, True)
+        else:
+            # A marker that is not a plain integer cannot be read
+            # without importing; report it as unreadable rather
+            # than guessing compatibility.
+            found = (None, False)
+    return found if found is not None else (None, True)
+
+
 def _auxiliary_status():
     """Presence/interface of each optional auxiliary, for /healthz.
 
-    Importing is cached by the interpreter after the first call, and
-    a bundle that fails to import at all (syntax error, missing
-    dependency of its own) reads as absent instead of taking
-    /healthz down with it.
+    Never imports the bundles: /healthz is the update watchdog's
+    liveness probe, and a bundle whose import hangs or explodes
+    must not take a healthy sync server's health (and the update
+    that just landed) down with it. The declared API_VERSION is
+    read from the source next to this script, cached by mtime; a
+    bundle already imported for real TTS work reports the loaded
+    module instead. A present but unparseable bundle reads as
+    present and incompatible — the old import-based check called
+    it absent, so the update warning never fired for exactly the
+    broken-bundle case it exists for.
     """
     status = {}
     for name in AUXILIARY_API:
-        try:
-            module = __import__(name)
-        except Exception:
+        loaded = sys.modules.get(name)
+        if loaded is not None:
+            api = getattr(loaded, "API_VERSION", None)
+            if not isinstance(api, int) or isinstance(api, bool):
+                api = None
+            status[name] = {
+                "present": True,
+                "api": api,
+                "compatible": _auxiliary_compatible(name, loaded),
+            }
+            continue
+        path = os.path.join(BASE_DIR, name + ".py")
+        if not os.path.isfile(path):
+            try:
+                spec = importlib.util.find_spec(name)
+            except Exception:
+                spec = None
+            path = spec.origin if spec is not None else None
+        if not path or not os.path.isfile(path):
             status[name] = {"present": False, "api": None,
                             "compatible": False}
             continue
-        api = getattr(module, "API_VERSION", None)
-        if not isinstance(api, int) or isinstance(api, bool):
-            api = None
-        status[name] = {
+        try:
+            stamp = (path, os.path.getmtime(path), os.path.getsize(path))
+        except OSError:
+            stamp = None
+        cached = _auxiliary_status_cache.get(name)
+        if stamp is not None and cached is not None and cached[0] == stamp:
+            status[name] = dict(cached[1])
+            continue
+        api, readable = _auxiliary_api_from_source(path)
+        entry = {
             "present": True,
             "api": api,
-            "compatible": _auxiliary_compatible(name, module),
+            "compatible": readable and AUXILIARY_API_MINIMUM[name]
+            <= (api if api is not None else 0) <= AUXILIARY_API[name],
         }
+        if stamp is not None:
+            _auxiliary_status_cache[name] = (stamp, entry)
+        status[name] = dict(entry)
     return status
 
 

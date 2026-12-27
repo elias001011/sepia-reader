@@ -239,7 +239,7 @@ class _ServerUpdateSectionState extends State<ServerUpdateSection> {
       _error = null;
     });
     try {
-      await _updater.requestUpdate(
+      final incompatible = await _updater.requestUpdate(
         widget.serverUrl,
         token: widget.token.trim(),
         version: latest,
@@ -255,6 +255,12 @@ class _ServerUpdateSectionState extends State<ServerUpdateSection> {
           selfUpdate: true,
           selfUpdateEnabled: _health?.selfUpdateEnabled ?? false,
           authentication: _health?.authentication ?? false,
+          // The acceptance answer's word on the bundles, when it
+          // gave one — including "compatible", which clears the
+          // warning. Only an acceptance that said nothing falls
+          // back to the health check from before the update.
+          incompatibleAuxiliaries:
+              incompatible ?? _health?.incompatibleAuxiliaries ?? const [],
         );
       });
     } on ServerUpdateException catch (error) {
@@ -353,6 +359,16 @@ class _ServerUpdateSectionState extends State<ServerUpdateSection> {
             Text(
               context.l10n.serverUpdateNeedsToken,
               style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if ((health?.incompatibleAuxiliaries ?? const []).isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              context.l10n.serverUpdateAuxiliaryWarning(
+                health!.incompatibleAuxiliaries.join(', '),
+              ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
             ),
           ],
         ],
