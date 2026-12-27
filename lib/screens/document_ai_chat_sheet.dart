@@ -186,7 +186,28 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
   /// last question*: an escalation request left over from an older
   /// question must not turn a retry of a newer one into a full
   /// document send it never asked for.
-  bool _lastQuestionNeedsFullDocument(LibraryDocument document) {
+  bool _lastQuestionNeedsFullDocument(LibraryDocument document) =>
+      _lastAnswerAsks(
+        document,
+        (message) =>
+            message.needsFullDocument ||
+            parseAiChatAnswer(message.text).needsFullDocument,
+      );
+
+  /// Same, for the attach-context request: attaching re-asks the
+  /// last question, so the button only belongs on the answer to
+  /// that question — on an older answer it re-asked a newer
+  /// question that never asked for context.
+  bool _lastQuestionNeedsContext(LibraryDocument document) => _lastAnswerAsks(
+    document,
+    (message) =>
+        message.needsContext || parseAiChatAnswer(message.text).needsContext,
+  );
+
+  bool _lastAnswerAsks(
+    LibraryDocument document,
+    bool Function(AiChatMessage message) asks,
+  ) {
     final messages =
         widget.controller.aiChatForDocument(document.id)?.messages ??
         const <AiChatMessage>[];
@@ -197,8 +218,7 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
     for (var i = messages.length - 1; i > lastUserIndex; i--) {
       final message = messages[i];
       if (message.role != AiChatRole.assistant) continue;
-      return message.needsFullDocument ||
-          parseAiChatAnswer(message.text).needsFullDocument;
+      return asks(message);
     }
     return false;
   }
@@ -681,6 +701,8 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
     final displayText = parsed?.text ?? message.text;
     final showNeedsContext =
         !isUser &&
+        isLatestAnswer &&
+        _lastQuestionNeedsContext(document) &&
         ((parsed?.needsContext ?? false) ||
             // A saved flag on a clean text is a real request; on a
             // text still carrying the marker it is the old rule

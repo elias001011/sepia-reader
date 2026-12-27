@@ -12,6 +12,7 @@ class ServerHealth {
     required this.selfUpdate,
     required this.selfUpdateEnabled,
     required this.authentication,
+    this.incompatibleAuxiliaries = const [],
   });
 
   final String version;
@@ -28,6 +29,32 @@ class ServerHealth {
 
   /// Whether the server requires the access token.
   final bool authentication;
+
+  /// Optional TTS bundles sitting next to the server script that
+  /// this server version cannot call (present but incompatible or
+  /// broken). The update endpoint has always reported these; the
+  /// app never read them, so TTS vanished after an update with no
+  /// explanation anywhere.
+  final List<String> incompatibleAuxiliaries;
+}
+
+/// Names of the auxiliaries a healthz/update payload reports as
+/// present but incompatible, sorted for a stable message. Null
+/// when the payload says nothing about auxiliaries at all (an
+/// older server, an ambiguous answer): that is "unknown", not
+/// "compatible", and the caller must not read it as the warning
+/// having cleared.
+List<String>? _incompatibleAuxiliaries(Object? decoded) {
+  if (decoded is! Map) return null;
+  final auxiliaries = decoded['auxiliaries'];
+  if (auxiliaries is! Map) return null;
+  return [
+    for (final entry in auxiliaries.entries)
+      if (entry.value is Map &&
+          (entry.value as Map)['present'] == true &&
+          (entry.value as Map)['compatible'] != true)
+        '${entry.key}',
+  ]..sort();
 }
 
 enum ServerUpdateErrorKind {
@@ -125,13 +152,21 @@ class ServerUpdater {
           (decoded['self_update_enabled'] == null &&
               decoded['authentication'] == true),
       authentication: decoded['authentication'] == true,
+      incompatibleAuxiliaries: _incompatibleAuxiliaries(decoded) ?? const [],
     );
   }
 
-  /// Asks the server to update itself to [version]. Returns once the
-  /// server accepted and is restarting; the download and checksum happen
-  /// server-side before it answers, so this can take a while on a slow
-  /// connection.
+  /// Asks the server to update itself to [version]. Returns the
+  /// incompatible auxiliary bundles the server reported with its
+  /// acceptance: empty when it reported its bundles compatible (or
+  /// absent), null when the acceptance said nothing about them —
+  /// an older server, or an ambiguous answer the version wait
+  /// below confirmed instead. Only the null case may fall back to
+  /// the pre-update health check; an acceptance that says
+  /// "compatible" must not resurrect that older warning. Returns
+  /// once the server accepted and is restarting; the download and
+  /// checksum happen server-side before it answers, so this can
+  /// take a while on a slow connection.
   ///
   /// That synchronous download can outlast this request's timeout or a
   /// reverse proxy's (502/504) while the server carries on updating.
@@ -140,7 +175,7 @@ class ServerUpdater {
   /// server itself; the server's own refusals always carry one) falls
   /// through to [waitForVersion] instead of failing. Only if the new
   /// version never answers does this throw, as a timeout.
-  Future<void> requestUpdate(
+  Future<List<String>?> requestUpdate(
     String serverUrl, {
     required String token,
     required String version,
@@ -171,19 +206,23 @@ class ServerUpdater {
         timeout: ambiguousWaitTimeout,
         interval: waitInterval,
       );
-      return;
+      return null;
     } catch (_) {
       throw const ServerUpdateException(ServerUpdateErrorKind.unreachable);
     }
-    if (response.statusCode == 202 || response.statusCode == 200) return;
     String? message;
+    List<String>? incompatible;
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is Map && decoded['error'] is String) {
         message = decoded['error'] as String;
       }
+      incompatible = _incompatibleAuxiliaries(decoded);
     } catch (_) {
       // The status alone still maps to a clear message in the UI.
+    }
+    if (response.statusCode == 202 || response.statusCode == 200) {
+      return incompatible;
     }
     if ((response.statusCode == 502 || response.statusCode == 504) &&
         message == null) {
@@ -195,7 +234,7 @@ class ServerUpdater {
         timeout: ambiguousWaitTimeout,
         interval: waitInterval,
       );
-      return;
+      return null;
     }
     throw ServerUpdateException(switch (response.statusCode) {
       401 || 403 => ServerUpdateErrorKind.unauthorized,

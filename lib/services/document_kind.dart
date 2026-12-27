@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 /// How a document should be presented, derived from its extension.
@@ -77,4 +78,39 @@ bool isBinaryPayload(Uint8List bytes) {
     if (byte < 0x20 && !isTextControl) control++;
   }
   return control / sample.length > 0.05;
+}
+
+/// Decodes an imported text file. UTF-8 first, strictly; a file
+/// that is not valid UTF-8 is usually Latin-1 (a .txt saved by an
+/// older Windows editor, accents and all), and decoding it as
+/// UTF-8 with replacement characters mangled every accented letter
+/// permanently. The choice is scored, not guessed: Latin-1 wins
+/// when the malformed-UTF-8 reading loses more characters than
+/// the Latin-1 reading shows UTF-8 mojibake (Ã followed by a high
+/// character), which keeps a mostly-UTF-8 file with a stray bad
+/// byte on the UTF-8 reading. A leading BOM is dropped either way.
+String decodeImportedText(Uint8List bytes) {
+  final start =
+      bytes.length >= 3 &&
+          bytes[0] == 0xEF &&
+          bytes[1] == 0xBB &&
+          bytes[2] == 0xBF
+      ? 3
+      : 0;
+  final body = start == 0 ? bytes : bytes.sublist(start);
+  try {
+    return utf8.decode(body);
+  } on FormatException {
+    final malformed = utf8.decode(body, allowMalformed: true);
+    final latin = latin1.decode(body);
+    final replacements = '�'.allMatches(malformed).length;
+    var mojibake = 0;
+    for (var i = 0; i + 1 < latin.length; i++) {
+      if (latin.codeUnitAt(i) == 0xC3) {
+        final next = latin.codeUnitAt(i + 1);
+        if (next >= 0x80 && next <= 0xBF) mojibake++;
+      }
+    }
+    return replacements > mojibake ? latin : malformed;
+  }
 }

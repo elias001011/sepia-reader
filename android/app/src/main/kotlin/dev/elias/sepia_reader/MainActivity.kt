@@ -219,7 +219,7 @@ class MainActivity : FlutterActivity() {
             // reading the filesystem, show the real size. The bytes
             // themselves are the ground truth: read them back before
             // declaring the export failed.
-            size = readBackSize(uri) ?: size
+            size = readBackSize(uri, expected) ?: size
         }
         if (size == null) {
             throw IllegalStateException("could not verify the exported file size")
@@ -299,8 +299,21 @@ class MainActivity : FlutterActivity() {
                 }
                 // DownloadStorageProvider: the id is a download row,
                 // and files created in its root live in the public
-                // Downloads directory under their display name.
+                // Downloads directory under their display name. A
+                // file picked in a Downloads subfolder can instead
+                // carry a "raw:" id with its real path — that is
+                // the one to scan, not a same-named file in the root.
                 "com.android.providers.downloads.documents" -> {
+                    val documentId = DocumentsContract.getDocumentId(uri)
+                    if (documentId.startsWith("raw:")) {
+                        val path = documentId.removePrefix("raw:")
+                        if (!path.startsWith("/storage/") ||
+                            path.split('/').contains("..")
+                        ) {
+                            return null
+                        }
+                        return path
+                    }
                     val name = queryDisplayName(uri) ?: return null
                     if (name.contains('/') || name.contains('\\') ||
                         name == "." || name == ".."
@@ -353,12 +366,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun readBackSize(uri: Uri): Long? {
+    /// Counts the bytes actually readable, stopping as soon as the
+    /// count passes [expected]: a provider streaming something
+    /// endless (a pipe, a generated document) must not hold the
+    /// export thread reading forever to verify a size that is
+    /// already known to be wrong.
+    private fun readBackSize(uri: Uri, expected: Long): Long? {
         return try {
             contentResolver.openInputStream(uri)?.use { input ->
                 var total = 0L
                 val buffer = ByteArray(64 * 1024)
-                while (true) {
+                while (total <= expected) {
                     val read = input.read(buffer)
                     if (read < 0) break
                     total += read

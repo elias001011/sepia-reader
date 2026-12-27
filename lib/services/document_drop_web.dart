@@ -68,21 +68,26 @@ class _WebDocumentDropBinding implements DocumentDropBinding {
     if (fileList == null) return;
     final files = <DroppedDocumentFile>[];
     var skipped = 0;
+    var totalBytes = 0;
     for (var index = 0; index < fileList.length; index++) {
       final file = fileList.item(index);
       if (file == null) continue;
       if (!isSupportedDocumentPath(file.name) ||
-          file.size > maxImportedFileBytes) {
+          file.size > maxImportedFileBytes ||
+          files.length >= maxImportedFiles ||
+          totalBytes + file.size > maxImportedTotalBytes) {
         skipped++;
         continue;
       }
-      final buffer = await file.arrayBuffer().toDart;
-      files.add(
-        DroppedDocumentFile(
-          name: file.name,
-          bytes: buffer.toDart.asUint8List(),
-        ),
-      );
+      try {
+        final buffer = await file.arrayBuffer().toDart;
+        final bytes = buffer.toDart.asUint8List();
+        totalBytes += bytes.length;
+        files.add(DroppedDocumentFile(name: file.name, bytes: bytes));
+      } catch (_) {
+        // One unreadable file skips; the drop still lands.
+        skipped++;
+      }
     }
     await onDrop(DocumentDropSelection(files: files, skippedFiles: skipped));
   }

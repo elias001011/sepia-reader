@@ -2038,6 +2038,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String serverUpdateAuxiliaryWarning(String names) {
+    return 'The server\'s optional TTS bundle ($names) is not compatible with this server version, so server voices stay off until that bundle is updated manually. Sync is unaffected.';
+  }
+
+  @override
   String get serverUpdateUnreachable =>
       'Could not reach the server to learn its version.';
 

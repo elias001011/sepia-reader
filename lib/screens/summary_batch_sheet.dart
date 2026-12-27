@@ -313,9 +313,18 @@ class _SummaryBatchSheetState extends State<SummaryBatchSheet>
             l10n.summaryBatchNew(newCount),
             color: scheme.primary,
           ),
+        // Same readiness ladder as the untruncated body: the
+        // provider line reads the loaded config, and toggling
+        // stale off before it loads (or with the AI off) crashed
+        // on aiConfig! / promised Gemini calls that cannot run.
         if (!_includeStale && _generateCount > 0) ...[
           const SizedBox(height: 12),
-          note(_providerLine(context)),
+          if (aiConfig == null)
+            const Center(child: CircularProgressIndicator())
+          else if (notReady != null)
+            note(notReady)
+          else
+            note(_providerLine(context)),
         ],
         if (_overCap) ...[
           const SizedBox(height: 12),

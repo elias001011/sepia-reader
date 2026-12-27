@@ -105,9 +105,26 @@ class StorageService {
   final Map<String, ({LibraryDocument document, String json})>
   _encodedDocuments = {};
 
+  /// The documents snapshot this service last wrote, and the records
+  /// it holds. Saving documents merges with what is on disk (like
+  /// every other collection), but decoding the whole library on
+  /// every autosave to find that out would undo the encode cache
+  /// above: when the disk string is still the very object we wrote,
+  /// its records are already known. Any other writer (a reconcile)
+  /// replaces the string, and the next save decodes once.
+  String? _lastDocumentsRaw;
+  List<LibraryDocument>? _lastDocumentsRecords;
+
   SyncConfig? _cachedSyncConfig;
   Future<void> _pendingPushes = Future.value();
   final _activePushes = <Future<http.Response>>{};
+
+  /// Paths whose last push never landed (offline, server error). A
+  /// later save whose delta is empty — or a delta that only carries
+  /// newer records — must not assume the server is converged: the
+  /// records from the failed push are still missing there, so the
+  /// next save to a dirty path pushes the whole collection instead.
+  final Set<String> _failedPushPaths = {};
 
   /// Pushes waiting out their coalescing window, by path. A burst of
   /// summary saves (a batch generating one after another) used to PUT
@@ -439,6 +456,7 @@ class StorageService {
           .whenComplete(() => _activePushes.remove(request))
           .timeout(_networkTimeout);
       if (response.statusCode == 200) {
+        _failedPushPaths.remove(path);
         dynamic decoded;
         try {
           if (wantBody) {
@@ -452,10 +470,12 @@ class StorageService {
         return (ok: true, body: decoded);
       }
       debugPrint('sepia: PUT $path returned ${response.statusCode}');
+      _failedPushPaths.add(path);
     } catch (error) {
       // Never let one failed push poison the queue: every queued operation
       // completes even when its network request does not.
       debugPrint('sepia: PUT $path failed: $error');
+      _failedPushPaths.add(path);
     }
     return (ok: false, body: null);
   }
@@ -464,7 +484,30 @@ class StorageService {
   /// any snapshot still waiting there. The window is fixed from the
   /// first save, not sliding, so a long burst still pushes regularly
   /// instead of only at the end.
-  Future<bool> _pushJsonCoalesced(String path, Object body) {
+  ///
+  /// [refresh] re-reads the collection at flush time and merges the
+  /// queued snapshot with what is on disk by then. Without it the
+  /// coalesced snapshot jumps the push queue in effect: a reconcile
+  /// that merged newer records from the server (and pushed them)
+  /// while this waited was overwritten on a legacy replace-only
+  /// server when the older snapshot finally flushed.
+  ///
+  /// The refresh runs inside the collection's write queue
+  /// ([writeKey]), and the push is enqueued from in there too:
+  /// refreshing outside the queue could read the disk, then watch a
+  /// reconcile (or a save queued behind one) write and push newer
+  /// records, and only then enqueue this older body behind theirs —
+  /// the exact overwrite the refresh exists to prevent, one race
+  /// later. Inside the queue, refresh and push-enqueue are atomic
+  /// against every other write of the collection, so push order
+  /// matches write order. The push itself is not awaited in there:
+  /// the write queue must not sit out a network timeout.
+  Future<bool> _pushJsonCoalesced(
+    String path,
+    Object body, {
+    Future<Object> Function(Object body)? refresh,
+    String? writeKey,
+  }) {
     // Sync known to be off: scheduling a timer just to discover that
     // at flush time would also leave it pending in widget tests.
     if (_cachedSyncConfig?.enabled == false) return Future.value(false);
@@ -472,10 +515,14 @@ class StorageService {
     if (existing != null) {
       existing
         ..body = body
-        ..generation = _connectionGeneration;
+        ..generation = _connectionGeneration
+        ..refresh = refresh
+        ..writeKey = writeKey;
       return existing.done.future;
     }
-    final pending = _CoalescedPush(body, _connectionGeneration);
+    final pending = _CoalescedPush(body, _connectionGeneration)
+      ..refresh = refresh
+      ..writeKey = writeKey;
     _coalescedPushes[path] = pending;
     pending.timer = Timer(_coalesceWindow, () => _flushCoalescedPush(path));
     return pending.done.future;
@@ -493,11 +540,66 @@ class StorageService {
       pending.done.complete(false);
       return;
     }
+    unawaited(() async {
+      var body = pending.body;
+      Future<bool>? pushed;
+      Future<void> refreshAndEnqueue() async {
+        final refresh = pending.refresh;
+        if (refresh != null) {
+          try {
+            body = await refresh(body);
+          } catch (_) {
+            // Refreshing is a guard, not a gate: the queued snapshot
+            // still pushes rather than the save being lost entirely.
+          }
+        }
+        if (pending.generation != _connectionGeneration) return;
+        // Dropped while the refresh waited (clearServer): pushing
+        // now would resurrect what is being erased.
+        if (pending.done.isCompleted) return;
+        // Enqueued only now, behind every push issued while this
+        // waited, and carrying the refreshed body: the flush can no
+        // longer land an older snapshot after a newer push.
+        pushed = _pushJson(path, body);
+      }
+
+      final writeKey = pending.writeKey;
+      if (writeKey != null) {
+        await _enqueueWrite(writeKey, refreshAndEnqueue);
+      } else {
+        await refreshAndEnqueue();
+      }
+      void complete(bool ok) {
+        if (!pending.done.isCompleted) pending.done.complete(ok);
+      }
+
+      final push = pushed;
+      if (push == null) {
+        complete(false);
+        return;
+      }
+      await push.then(complete, onError: (_) => complete(false));
+    }());
+  }
+
+  /// An empty delta converging a path whose earlier push never
+  /// landed: push the whole collection instead. The failed-path
+  /// check runs inside the push queue, behind every push already in
+  /// flight — checking at save time raced the push that was about
+  /// to fail, saw a clean path, and left the server missing those
+  /// records until some later save happened to carry a delta.
+  /// [full] is only built when the retry actually runs.
+  void _pushFullIfFailed(String path, Object Function() full) {
+    final generation = _connectionGeneration;
     unawaited(
-      _pushJson(path, pending.body).then(
-        pending.done.complete,
-        onError: (_) => pending.done.complete(false),
-      ),
+      _enqueuePush(() async {
+        // The connection changed while this waited: the snapshot
+        // was meant for the old server, and the new one's next
+        // reconcile converges it.
+        if (generation != _connectionGeneration) return;
+        if (!_failedPushPaths.contains(path)) return;
+        await _sendJson(path, full());
+      }),
     );
   }
 
@@ -512,10 +614,16 @@ class StorageService {
   @visibleForTesting
   Future<void> waitForPendingSync() async {
     // A coalesced snapshot is still pending sync; flush it now so
-    // callers waiting for quiescence actually reach it.
+    // callers waiting for quiescence actually reach it. The flush
+    // refreshes its body before enqueueing the push, so wait for
+    // the flush itself, not just the queue as it stands now.
+    final flushing = [
+      for (final pending in _coalescedPushes.values) pending.done.future,
+    ];
     for (final path in _coalescedPushes.keys.toList()) {
       _flushCoalescedPush(path);
     }
+    await Future.wait(flushing);
     await _pendingPushes;
   }
 
@@ -933,35 +1041,85 @@ class StorageService {
   /// Writes one collection locally (through its write queue, so saves
   /// keep their issue order) and pushes it to the server.
   ///
-  /// The push is the whole snapshot by default. With [changed], only
-  /// those records go up when the server merges per record (a legacy
-  /// replace-only server still gets the whole snapshot — sending it a
-  /// delta would erase everything else). With [coalescePush], bursts
-  /// collapse into one push of the newest snapshot.
-  Future<void> _saveCollection<T>({
+  /// The snapshot is merged with what is on disk at write time,
+  /// record by record, instead of replacing it whole. The controller
+  /// hands over its in-memory list, which can predate a sync that
+  /// merged newer records into disk while a generation was running:
+  /// writing that snapshot verbatim erased the just-merged records
+  /// from disk (and, pushed, from a legacy server). Expired
+  /// tombstones on disk stay purged — merging must not resurrect
+  /// what the retention window already dropped.
+  ///
+  /// The push is the whole merged snapshot by default. With
+  /// [changed], only those records go up when the server merges per
+  /// record (a legacy replace-only server still gets the whole
+  /// snapshot — sending it a delta would erase everything else).
+  /// With [coalescePush], bursts collapse into one push of the
+  /// newest snapshot, refreshed against disk when it flushes.
+  Future<void> _saveCollection<T extends SyncableRecord>({
     required String key,
     required String path,
     required List<T> items,
     required Map<String, dynamic> Function(T) encode,
+    required List<T> Function(List<dynamic>) decode,
+    List<T> Function(List<T> snapshot, List<T> disk)? merge,
     List<T>? changed,
     bool coalescePush = false,
   }) async {
-    // Encode before the first await: the controller owns a mutable
+    // Snapshot before the first await: the controller owns a mutable
     // list, and a later edit must not leak into this older snapshot.
-    final json = items.map(encode).toList(growable: false);
+    final snapshot = List<T>.of(items);
     final changedJson = changed?.map(encode).toList(growable: false);
+    late List<Map<String, dynamic>> json;
     await _enqueueWrite(key, () async {
-      await (await SharedPreferences.getInstance()).setString(
-        key,
-        jsonEncode(json),
-      );
+      final prefs = await SharedPreferences.getInstance();
+      var merged = snapshot;
+      final raw = prefs.getString(key);
+      if (raw != null) {
+        try {
+          final disk = purgeExpiredTombstones(
+            _decodeList(await decodeStoredJson(raw) as List<dynamic>, decode),
+          );
+          merged = purgeExpiredTombstones(
+            merge?.call(snapshot, disk) ?? mergeById(snapshot, disk),
+          );
+        } catch (_) {
+          // Unreadable disk state: the snapshot is what we have.
+        }
+      }
+      json = merged.map(encode).toList(growable: false);
+      await prefs.setString(key, jsonEncode(json));
     });
     if (changedJson != null) {
       if (changedJson.isNotEmpty) {
         unawaited(_pushDelta(path, () => json, changedJson));
+      } else {
+        // An empty delta is not a converged server when an earlier
+        // push never landed: retry the whole collection, decided
+        // when the check runs behind the pushes in flight.
+        _pushFullIfFailed(path, () => json);
       }
     } else if (coalescePush) {
-      unawaited(_pushJsonCoalesced(path, json));
+      unawaited(
+        _pushJsonCoalesced(
+          path,
+          json,
+          writeKey: key,
+          refresh: (body) async {
+            final prefs = await SharedPreferences.getInstance();
+            final raw = prefs.getString(key);
+            if (raw == null) return body;
+            final queued = _decodeList(body as List<dynamic>, decode);
+            final disk = purgeExpiredTombstones(
+              _decodeList(await decodeStoredJson(raw) as List<dynamic>, decode),
+            );
+            final merged = purgeExpiredTombstones(
+              merge?.call(queued, disk) ?? mergeById(queued, disk),
+            );
+            return merged.map(encode).toList(growable: false);
+          },
+        ),
+      );
     } else {
       unawaited(_pushJson(path, json));
     }
@@ -973,6 +1131,7 @@ class StorageService {
         path: '/api/bookmarks',
         items: bookmarks,
         encode: (bookmark) => bookmark.toJson(),
+        decode: _decodeBookmarks,
       );
 
   Future<List<DocumentSummary>> loadSummaries({
@@ -1030,6 +1189,7 @@ class StorageService {
         path: '/api/summaries',
         items: summaries,
         encode: (summary) => summary.toJson(),
+        decode: _decodeSummaries,
         coalescePush: true,
       );
 
@@ -1071,11 +1231,16 @@ class StorageService {
     path: '/api/ai-chats',
     items: chats,
     encode: (chat) => chat.toJson(),
+    decode: _decodeAiChats,
+    merge: mergeAiChatCollections,
     changed: changed,
   );
 
   /// With [changed], only those records go up when the server merges
-  /// per record (see [_pushDelta]); without it, the whole snapshot.
+  /// per record (see [_pushDelta]); without it, the whole collection.
+  /// The local write merges with what is on disk first (see
+  /// [_writeDocumentSnapshot]), and a full push carries that merged
+  /// collection, not the caller's possibly older snapshot.
   Future<void> saveDocuments(
     List<LibraryDocument> documents, {
     List<LibraryDocument>? changed,
@@ -1086,29 +1251,24 @@ class StorageService {
     final changedJson = changed
         ?.map((document) => document.toJson())
         .toList(growable: false);
-    await _writeDocumentSnapshot(snapshot);
+    final merged = await _writeDocumentSnapshot(snapshot);
+    List<Map<String, dynamic>> fullJson() =>
+        merged.map((document) => document.toJson()).toList(growable: false);
     if (changedJson != null && changedJson.isNotEmpty) {
-      unawaited(
-        _pushDelta(
-          '/api/documents',
-          () => snapshot
-              .map((document) => document.toJson())
-              .toList(growable: false),
-          changedJson,
-        ),
-      );
+      unawaited(_pushDelta('/api/documents', fullJson, changedJson));
     } else if (changedJson == null) {
-      unawaited(
-        _pushJson(
-          '/api/documents',
-          snapshot.map((document) => document.toJson()).toList(growable: false),
-        ),
-      );
+      unawaited(_pushJson('/api/documents', fullJson()));
+    } else {
+      // An empty delta while an earlier push never landed does not
+      // converge the server: retry the whole collection, decided
+      // when the check runs behind the pushes in flight.
+      _pushFullIfFailed('/api/documents', fullJson);
     }
   }
 
-  /// Keeps the complete local snapshot. A server gets only the changed record
-  /// when it explicitly advertises merge support; legacy servers get the full
+  /// Keeps the complete local collection, merged with the disk. A
+  /// server gets only the changed record when it explicitly
+  /// advertises merge support; legacy servers get the full merged
   /// list because their PUT endpoint replaced the collection.
   Future<void> saveDocument(
     List<LibraryDocument> documents,
@@ -1116,13 +1276,12 @@ class StorageService {
   ) async {
     final snapshot = List<LibraryDocument>.of(documents);
     final changedRemote = changed.toJson();
-    await _writeDocumentSnapshot(snapshot);
+    final merged = await _writeDocumentSnapshot(snapshot);
     unawaited(
       _pushDelta(
         '/api/documents',
-        () => snapshot
-            .map((document) => document.toJson())
-            .toList(growable: false),
+        () =>
+            merged.map((document) => document.toJson()).toList(growable: false),
         [changedRemote],
       ),
     );
@@ -1134,13 +1293,47 @@ class StorageService {
     await _writeDocumentSnapshot(List<LibraryDocument>.of(documents));
   }
 
-  /// Joins the complete SharedPreferences snapshot away from the UI isolate.
-  /// The per-record cache means an autosave only JSON-encodes the changed
-  /// document, but the old `records.join(',')` still copied the entire
-  /// library on the main isolate every time.
-  Future<void> _writeDocumentSnapshot(List<LibraryDocument> snapshot) {
+  /// Writes the documents collection, merged with what is on disk
+  /// at write time, and returns the merged collection. Documents
+  /// used to skip the merge every other collection gets: a snapshot
+  /// that predated a sync (a generation finishing, an autosave
+  /// queued behind a reconcile) wrote verbatim over the records
+  /// that sync had just merged into disk, erasing them locally and,
+  /// pushed whole, from a legacy server. The merge is the same
+  /// record-by-record one as [_saveCollection] — newest wins,
+  /// tombstones included, expired tombstones on disk stay purged.
+  ///
+  /// The join itself stays away from the UI isolate, and the
+  /// per-record cache means an autosave only JSON-encodes the
+  /// changed document; the disk side of the merge comes from
+  /// [_lastDocumentsRecords] whenever the disk string is still the
+  /// one this service wrote, so an autosave does not decode the
+  /// whole library either.
+  Future<List<LibraryDocument>> _writeDocumentSnapshot(
+    List<LibraryDocument> snapshot,
+  ) {
     return _enqueueWrite(_documentsKey, () async {
-      final records = await _encodeDocumentRecords(snapshot);
+      final prefs = await SharedPreferences.getInstance();
+      var merged = purgeExpiredTombstones(snapshot);
+      final raw = prefs.getString(_documentsKey);
+      if (raw != null) {
+        try {
+          final disk =
+              identical(raw, _lastDocumentsRaw) && _lastDocumentsRecords != null
+              ? _lastDocumentsRecords!
+              : purgeExpiredTombstones(
+                  _decodeList(
+                    await decodeStoredJson(raw) as List<dynamic>,
+                    _decodeDocuments,
+                  ),
+                );
+          merged = purgeExpiredTombstones(mergeById(snapshot, disk));
+        } catch (_) {
+          // Unreadable disk state: the snapshot is what we have.
+          // (The unreadable text itself was backed up at load.)
+        }
+      }
+      final records = await _encodeDocumentRecords(merged);
       final encodedSize = records.fold<int>(
         2,
         (total, record) => total + record.length + 1,
@@ -1148,10 +1341,12 @@ class StorageService {
       final encoded = encodedSize >= 256 * 1024
           ? await compute(_joinDocumentJsonRecords, records)
           : _joinDocumentJsonRecords(records);
-      final prefs = await SharedPreferences.getInstance();
       if (!await prefs.setString(_documentsKey, encoded)) {
         throw StateError('Could not write the local document snapshot');
       }
+      _lastDocumentsRaw = encoded;
+      _lastDocumentsRecords = merged;
+      return merged;
     });
   }
 
@@ -1175,7 +1370,11 @@ class StorageService {
       _mergeWriteCapability = probed;
       supportsMerge = probed ?? false;
     }
-    await _sendJson(path, supportsMerge ? changed : full(), config: config);
+    // A delta only converges a server that received the earlier
+    // pushes. When one never landed, the records it carried are
+    // still missing there and only the whole snapshot repairs it.
+    final sendFull = !supportsMerge || _failedPushPaths.contains(path);
+    await _sendJson(path, sendFull ? full() : changed, config: config);
   });
 
   /// `true`/`false` when the server has answered for certain, `null` when the
@@ -1247,6 +1446,7 @@ class StorageService {
     path: '/api/folders',
     items: folders,
     encode: (folder) => folder.toJson(),
+    decode: _decodeFolders,
   );
 
   /// Reconciles every collection with the server on demand, behind the
@@ -1264,6 +1464,15 @@ class StorageService {
       List<DocumentAiChat> aiChats,
       AppSettings settings,
       int syncedCollections,
+
+      /// Whether the documents collection itself reached the server
+      /// this round. The caller tombstones summaries/chats whose
+      /// document is gone, and that is only safe when the document
+      /// list it judges against actually synced: with /api/documents
+      /// failing while summaries answered, every summary of a
+      /// not-yet-pulled document looked orphaned and the tombstones
+      /// were pushed, deleting them on the server.
+      bool documentsSynced,
     })
   >
   forcePull() async {
@@ -1273,6 +1482,7 @@ class StorageService {
     await waitForPendingSync();
     final generation = _connectionGeneration;
     var syncedCollections = 0;
+    var documentsSynced = false;
     void countSuccess(bool ok) {
       if (ok) syncedCollections++;
     }
@@ -1281,7 +1491,12 @@ class StorageService {
     // serial sequence could leave a pull-to-refresh spinning for two minutes
     // when a server was unreachable.
     final results = await Future.wait<Object>([
-      loadDocuments(onSynced: countSuccess),
+      loadDocuments(
+        onSynced: (ok) {
+          documentsSynced = ok;
+          countSuccess(ok);
+        },
+      ),
       loadFolders(onSynced: countSuccess),
       loadBookmarks(onSynced: countSuccess),
       loadSummaries(onSynced: countSuccess),
@@ -1294,7 +1509,10 @@ class StorageService {
     final summaries = results[3] as List<DocumentSummary>;
     final aiChats = results[4] as List<DocumentAiChat>;
     final settings = results[5] as AppSettings;
-    if (generation != _connectionGeneration) syncedCollections = 0;
+    if (generation != _connectionGeneration) {
+      syncedCollections = 0;
+      documentsSynced = false;
+    }
     if (syncedCollections == results.length) await _markSynced();
     return (
       documents: documents,
@@ -1304,6 +1522,7 @@ class StorageService {
       aiChats: aiChats,
       settings: settings,
       syncedCollections: syncedCollections,
+      documentsSynced: documentsSynced,
     );
   }
 
@@ -1364,6 +1583,11 @@ class _CoalescedPush {
   Object body;
   int generation;
   Timer? timer;
+  Future<Object> Function(Object body)? refresh;
+
+  /// The collection's write-queue key: the flush refreshes and
+  /// enqueues its push from inside that queue.
+  String? writeKey;
   final Completer<bool> done = Completer<bool>();
 }
 

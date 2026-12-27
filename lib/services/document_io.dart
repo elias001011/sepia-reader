@@ -61,7 +61,7 @@ Future<ExportOutcome> exportDocumentForTest(
   required bool useAndroidChannel,
 }) async {
   final bytes = Uint8List.fromList(utf8.encode(document.content));
-  final fileName = '${document.title}.${document.extension}';
+  final fileName = exportFileName(document);
   final mimeType = _mimeFor(document.extension);
   if (useAndroidChannel) {
     final written = await _androidExportChannel.invokeMethod<int>('saveFile', {
@@ -95,3 +95,59 @@ String _mimeFor(String extension) => switch (extension.toLowerCase()) {
   'csv' => 'text/csv',
   _ => 'text/plain',
 };
+
+/// The file name an export is offered under. A document title is
+/// free text — it can hold path separators, `:`/`?` and friends
+/// that save dialogs reject or mangle, end with the extension
+/// already (`foo.md` exporting as `foo.md.md`), or run past the
+/// 255-byte name limit. Sanitize once, here, for every platform.
+@visibleForTesting
+String exportFileName(LibraryDocument document) {
+  final extension = document.extension.toLowerCase().replaceAll(
+    RegExp(r'[^a-z0-9]'),
+    '',
+  );
+  var title = document.title.trim();
+  if (extension.isNotEmpty && title.toLowerCase().endsWith('.$extension')) {
+    title = title.substring(0, title.length - extension.length - 1);
+  }
+  title = title
+      .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1f\x7f]'), '-')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  // Trailing dots/spaces are stripped by some filesystems, which
+  // would silently rename the file; leading dots hide it.
+  title = title.replaceAll(RegExp(r'^[.\s-]+|[.\s-]+$'), '');
+  if (title.isEmpty) title = 'document';
+  // The common name limit is 255 bytes, not characters: capping at
+  // a character count either wastes most of it on ASCII or blows
+  // past it with multibyte text (180 CJK characters are 540 bytes,
+  // and the save dialog then fails or mangles the name), and a
+  // substring cut can split a surrogate pair in half. Cap the
+  // whole name — title, dot and extension — in UTF-8 bytes,
+  // walking whole runes so no character is ever split. An
+  // extension past any real one is cut first, so the title always
+  // keeps room.
+  final cappedExtension = extension.length > 32
+      ? extension.substring(0, 32)
+      : extension;
+  final suffix = cappedExtension.isEmpty ? '' : '.$cappedExtension';
+  final titleBudget = 255 - utf8.encode(suffix).length;
+  if (utf8.encode(title).length > titleBudget) {
+    final kept = StringBuffer();
+    var bytes = 0;
+    for (final rune in title.runes) {
+      final char = String.fromCharCode(rune);
+      final charBytes = utf8.encode(char).length;
+      if (bytes + charBytes > titleBudget) break;
+      kept.write(char);
+      bytes += charBytes;
+    }
+    // The cut can land after a dot, space or dash the strip above
+    // would have removed, or between a character and its joining
+    // marks; neither belongs at the end of a file name.
+    title = kept.toString().replaceAll(RegExp(r'[.\s\u200d\ufe0f-]+$'), '');
+    if (title.isEmpty) title = 'document';
+  }
+  return '$title$suffix';
+}

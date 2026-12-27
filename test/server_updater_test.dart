@@ -35,6 +35,86 @@ void main() {
       expect(health.authentication, isTrue);
     });
 
+    test('bundle TTS incompatível aparece no healthz e no update', () async {
+      final auxiliaries = {
+        'server_tts': {'present': true, 'api': 99, 'compatible': false},
+        'tts_manager': {'present': true, 'api': 1, 'compatible': true},
+      };
+      final updater = ServerUpdater(
+        client: MockClient((request) async {
+          if (request.url.path == '/healthz') {
+            return _json({
+              'ok': true,
+              'version': '3.0.0',
+              'self_update': true,
+              'auxiliaries': auxiliaries,
+            });
+          }
+          return _json({
+            'ok': true,
+            'to': '3.1.0',
+            'auxiliaries': auxiliaries,
+            'warning':
+                'auxiliary bundle incompatible with this server: '
+                'server_tts; update the TTS bundle manually',
+          }, 202);
+        }),
+      );
+      final health = await updater.fetchHealth('http://host:8888');
+      expect(health.incompatibleAuxiliaries, ['server_tts']);
+      final incompatible = await updater.requestUpdate(
+        'http://host:8888',
+        token: 't',
+        version: '3.1.0',
+      );
+      expect(incompatible, ['server_tts']);
+    });
+
+    test('aceitação compatível não é o mesmo que aceitação muda', () async {
+      // The section falls back to the pre-update health warning
+      // only when the acceptance said nothing about the bundles.
+      // An acceptance reporting them compatible must clear it, so
+      // the two answers have to be distinguishable here.
+      final compatible = ServerUpdater(
+        client: MockClient(
+          (_) async => _json({
+            'ok': true,
+            'to': '3.1.0',
+            'auxiliaries': {
+              'server_tts': {'present': true, 'api': 1, 'compatible': true},
+              'tts_manager': {
+                'present': false,
+                'api': null,
+                'compatible': false,
+              },
+            },
+          }, 202),
+        ),
+      );
+      expect(
+        await compatible.requestUpdate(
+          'http://host:8888',
+          token: 'segredo',
+          version: '3.1.0',
+        ),
+        isEmpty,
+      );
+
+      final silent = ServerUpdater(
+        client: MockClient(
+          (_) async => _json({'ok': true, 'to': '3.1.0'}, 202),
+        ),
+      );
+      expect(
+        await silent.requestUpdate(
+          'http://host:8888',
+          token: 'segredo',
+          version: '3.1.0',
+        ),
+        isNull,
+      );
+    });
+
     test('servidor antigo não anuncia o atualizador', () async {
       final updater = ServerUpdater(
         client: MockClient(
