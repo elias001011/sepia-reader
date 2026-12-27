@@ -51,7 +51,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('biblioteca flutuante, editor seco e compacto', (tester) async {
+  testWidgets('biblioteca flutuante, editor no visual pré-3.0', (tester) async {
     await pumpLibrary(tester);
 
     expect(find.byType(SepiaTopBar), findsOneWidget);
@@ -63,17 +63,17 @@ void main() {
 
     await openDocument(tester);
 
-    // The editor dropped the floating card (Elias's feedback): a dry
-    // 52 px surface bar, no SepiaTopBar anywhere in it.
+    // The editor went back to the pre-3.0 look (Elias's call): the
+    // plain AppBar at its standard height, no SepiaTopBar in it.
     expect(find.byType(SepiaTopBar), findsNothing);
     final editorBar = find.byKey(const ValueKey('editor-toolbar'));
-    expect(tester.getSize(editorBar).height, 52);
+    expect(tester.getSize(editorBar).height, 56);
     expect(
       find.descendant(of: editorBar, matching: find.text('Doc')),
       findsOneWidget,
     );
 
-    // Search occupies the same dry bar instead of a third shape.
+    // Search swaps the AppBar for the old pill island.
     await tester.tap(
       find.descendant(
         of: editorBar,
@@ -81,10 +81,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: editorBar, matching: find.byType(DocumentSearchBar)),
-      findsOneWidget,
-    );
+    expect(find.byType(DocumentSearchBar), findsOneWidget);
     expect(find.text('Doc'), findsNothing);
 
     await tester.tap(find.byIcon(Icons.close_rounded));
@@ -205,42 +202,52 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // Elias's feedback on the floating stack: the editor header is
-  // dry and compact again — plain rows on the surface, hairlines
-  // between them, no card anywhere — while the library above keeps
-  // its floating bar.
-  testWidgets('editor mobile 390px: cabeçalho seco e compacto', (tester) async {
+  // The editor chrome is the pre-3.0 one again: plain AppBar, then
+  // the tinted bands (formatting tools, edit/preview tabs, status),
+  // while the library above keeps its floating bar.
+  testWidgets('editor mobile 390px: AppBar e faixas pré-3.0', (tester) async {
     await pumpLibrary(tester, size: const Size(390, 844));
     await openDocument(tester);
 
     final topBar = find.byKey(const ValueKey('editor-toolbar'));
-    final chrome = find.byKey(const ValueKey('editor-chrome'));
     final status = find.byKey(const ValueKey('editor-status-bar'));
     expect(topBar, findsOneWidget);
-    expect(chrome, findsOneWidget);
     expect(status, findsOneWidget);
     expect(find.byType(SepiaTopBar), findsNothing);
-    expect(find.byKey(const ValueKey('editor-chrome-card')), findsNothing);
-    expect(find.byKey(const ValueKey('editor-status-card')), findsNothing);
-
-    // Compact: bar + toolbar row + tabs row fit in 150 px at 390 px
-    // wide (the floating stack took ~185), and the chrome spans the
-    // full width instead of floating inside margins.
-    final headerHeight =
-        tester.getBottomLeft(chrome).dy - tester.getTopLeft(topBar).dy;
-    expect(headerHeight, lessThanOrEqualTo(150));
-    expect(tester.getSize(chrome).width, 390);
+    expect(tester.getSize(topBar).height, 56);
     expect(tester.getSize(status).width, 390);
 
-    // Toolbar tools and the edit/preview tabs are rows of the dry
-    // chrome; the counters live in the status strip.
+    final scheme = Theme.of(tester.element(topBar)).colorScheme;
+    // The formatting band and the tabs band are tinted full-width
+    // strips, the tools are outlined pills again.
+    final bold = find.byTooltip('Bold');
+    expect(bold, findsOneWidget);
+    final toolbarBand = find.ancestor(
+      of: bold,
+      matching: find.byWidgetPredicate(
+        (w) => w is Material && w.color == scheme.surfaceContainerLow,
+      ),
+    );
+    expect(toolbarBand, findsWidgets);
+    expect(tester.getSize(toolbarBand.first).height, 52);
     expect(
-      find.descendant(of: chrome, matching: find.byTooltip('Bold')),
+      find.ancestor(of: bold, matching: find.byType(IconButton)),
       findsOneWidget,
     );
+    final tabs = find.byType(SegmentedButton<bool>);
+    expect(tabs, findsOneWidget);
+    final tabsBand = find.ancestor(
+      of: tabs,
+      matching: find.byWidgetPredicate(
+        (w) => w is Container && w.color == scheme.surfaceContainerLow,
+      ),
+    );
+    expect(tabsBand, findsOneWidget);
+    expect(tester.getSize(tabsBand).width, 390);
+    final statusBox = tester.widget<Container>(status);
     expect(
-      find.descendant(of: chrome, matching: find.byType(SegmentedButton<bool>)),
-      findsOneWidget,
+      (statusBox.decoration! as BoxDecoration).color,
+      scheme.surfaceContainerLow,
     );
     expect(
       find.descendant(of: status, matching: find.text('.md')),
@@ -248,8 +255,8 @@ void main() {
     );
     expect(tester.takeException(), isNull, reason: 'no overflow at 390px');
 
-    // Typing keeps focus and text; preview drops the toolbar row
-    // and coming back restores both.
+    // Typing keeps focus and text; preview drops the tools band and
+    // coming back restores both.
     final field = find.byType(TextField).last;
     await tester.tap(field);
     await tester.enterText(field, 'Hello integrated editor');
@@ -262,7 +269,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hello integrated editor'), findsOneWidget);
     expect(find.byTooltip('Bold'), findsNothing);
-    expect(chrome, findsOneWidget, reason: 'tabs row keeps the chrome');
+    expect(tabs, findsOneWidget, reason: 'tabs band stays in preview');
 
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
@@ -277,7 +284,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('editor largo: seções no chrome seco, cabeçalhos discretos', (
+  testWidgets('editor largo: faixa de seções e cabeçalhos pré-3.0', (
     tester,
   ) async {
     final filler = 'word ' * 2500;
@@ -288,51 +295,53 @@ void main() {
     );
     await openDocument(tester);
 
-    final chrome = find.byKey(const ValueKey('editor-chrome'));
     final status = find.byKey(const ValueKey('editor-status-bar'));
-    expect(chrome, findsOneWidget);
     expect(status, findsOneWidget);
     expect(find.byType(SepiaTopBar), findsNothing);
-    // Dry chrome spans the full width, no floating margins.
-    expect(tester.getSize(chrome).width, 1200);
     expect(tester.getSize(status).width, 1200);
 
-    // The section row joined the formatting tools in the same dry
-    // chrome; there are no mobile tabs in the wide layout.
-    expect(
-      find.descendant(of: chrome, matching: find.text('1/2')),
-      findsOneWidget,
+    final scheme = Theme.of(tester.element(status)).colorScheme;
+    // The section band is the darker tint, full width, with the
+    // formatting band above it; no mobile tabs in the wide layout.
+    final sectionLabel = find.text('1/2');
+    expect(sectionLabel, findsOneWidget);
+    final sectionBand = find.ancestor(
+      of: sectionLabel,
+      matching: find.byWidgetPredicate(
+        (w) => w is Container && w.color == scheme.surfaceContainerHigh,
+      ),
     );
-    expect(
-      find.descendant(of: chrome, matching: find.byTooltip('Bold')),
-      findsOneWidget,
-    );
+    expect(sectionBand, findsOneWidget);
+    expect(tester.getSize(sectionBand).width, 1200);
+    expect(find.byTooltip('Bold'), findsOneWidget);
     expect(find.byType(SegmentedButton<bool>), findsNothing);
 
-    // Pane headers are quiet labels, outside the chrome.
+    // Pane headers sit on their tinted bands again.
     for (final label in ['EDITOR', 'READING']) {
       final header = find.text(label);
       expect(header, findsOneWidget);
-      expect(find.ancestor(of: header, matching: chrome), findsNothing);
-      final style = tester.widget<Text>(header).style!;
       expect(
-        style.color,
-        Theme.of(tester.element(header)).colorScheme.onSurfaceVariant,
+        find.ancestor(
+          of: header,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is ColoredBox && w.color == scheme.surfaceContainerLow ||
+                w is Container && w.color == scheme.surfaceContainerLow,
+          ),
+        ),
+        findsWidgets,
       );
     }
 
-    // Moving to the next section still works from the chrome.
+    // Moving to the next section still works from the band.
     await tester.tap(
       find.descendant(
-        of: chrome,
+        of: sectionBand,
         matching: find.byIcon(Icons.chevron_right_rounded),
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: chrome, matching: find.text('2/2')),
-      findsOneWidget,
-    );
+    expect(find.text('2/2'), findsOneWidget);
     final textField = tester.widget<TextField>(find.byType(TextField).last);
     expect(textField.controller!.text, contains('# Two'));
     expect(tester.takeException(), isNull);

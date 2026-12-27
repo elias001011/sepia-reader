@@ -451,6 +451,63 @@ void main() {
       },
     );
 
+    test('anexar espera resumo já gerando em vez de chamar de novo', () async {
+      final controller = AppController(updateChecker: offlineUpdateChecker());
+      await controller.initialize();
+      final main = await controller.createDocument(
+        title: 'Livro 2',
+        content: 'Ela voltou anos depois.',
+      );
+      final other = await controller.createDocument(
+        title: 'Livro 1',
+        content: 'Ana nasceu em Lisboa.',
+      );
+      var summarizeCalls = 0;
+      final gate = Completer<void>();
+      final client = GeminiSummaryClient(
+        client: MockClient((request) async {
+          summarizeCalls++;
+          await gate.future;
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'finishReason': 'STOP',
+                  'content': {
+                    'parts': [
+                      {'text': 'Resumo do Livro 1.'},
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+      controller.startSummaryGeneration(
+        document: other,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        client: client,
+      );
+      final attaching = controller.attachAiChatContext(
+        document: main,
+        config: geminiConfig,
+        localeTag: 'pt-BR',
+        chosen: [other],
+        client: client,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(summarizeCalls, 1);
+      gate.complete();
+      final plan = await attaching;
+      expect(plan?.attachments.single.title, 'Livro 1');
+      expect(summarizeCalls, 1);
+      controller.dispose();
+    });
+
     test('excluir o documento apaga o chat junto', () async {
       final controller = AppController(updateChecker: offlineUpdateChecker());
       await controller.initialize();

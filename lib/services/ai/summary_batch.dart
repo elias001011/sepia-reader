@@ -29,6 +29,11 @@ enum SummarySkipReason {
 
   /// Nothing to summarize; skipped without spending a call.
   empty,
+
+  /// Not classified: the hash budget ran out before this document,
+  /// so a batch with stale summaries excluded skipped it either way
+  /// instead of guessing whether it was stale or up to date.
+  unclassified,
 }
 
 /// How one selected document was classified for a batch.
@@ -41,8 +46,9 @@ enum SummaryBatchCategory {
   skipEmpty,
 
   /// Not classified: the hash budget ran out, so telling stale
-  /// from up-to-date would mean hashing without a bound. A
-  /// truncated plan never starts a batch.
+  /// from up-to-date would mean hashing without a bound. Such a
+  /// plan only starts with stale summaries excluded, where the
+  /// unclassified tail skips either way.
   unclassified;
 
   bool get generates =>
@@ -51,8 +57,8 @@ enum SummaryBatchCategory {
 
   SummarySkipReason? get skipReason => switch (this) {
     SummaryBatchCategory.generateNew ||
-    SummaryBatchCategory.generateStale ||
-    SummaryBatchCategory.unclassified => null,
+    SummaryBatchCategory.generateStale => null,
+    SummaryBatchCategory.unclassified => SummarySkipReason.unclassified,
     SummaryBatchCategory.skipUpToDate => SummarySkipReason.upToDate,
     SummaryBatchCategory.skipStaleExcluded => SummarySkipReason.staleExcluded,
     SummaryBatchCategory.skipAlreadyGenerating =>
@@ -75,8 +81,8 @@ class SummaryBatchPlan {
 
   /// Classification stopped hashing before every document was
   /// classified (see [summaryBatchMaxClassifiedHashes]): counts are
-  /// partial, some entries are [SummaryBatchCategory.unclassified],
-  /// and the batch must not start from this plan.
+  /// partial and some entries are [SummaryBatchCategory.unclassified].
+  /// Such a plan only starts with stale summaries excluded.
   final bool truncated;
 
   int countOf(SummaryBatchCategory category) =>

@@ -97,7 +97,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('Capítulo 0.md'), findsOneWidget);
+    // Default order is most recently edited first, so Capítulo 5
+    // (the newest) leads; the fake controller bypasses the real
+    // controller's own sorting, the library's applies regardless.
+    expect(find.text('Capítulo 5.md'), findsOneWidget);
   });
 
   testWidgets('pesquisa de conteúdo publica o resultado assíncrono', (

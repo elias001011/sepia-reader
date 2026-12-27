@@ -7,6 +7,7 @@ import 'package:sepia_reader/models/app_settings.dart';
 import 'package:sepia_reader/models/library_document.dart';
 import 'package:sepia_reader/models/library_folder.dart';
 import 'package:sepia_reader/state/app_controller.dart';
+import 'package:sepia_reader/theme/sepia_motion.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/offline_updates.dart';
@@ -127,4 +128,40 @@ void main() {
     expect(tester.getTopLeft(find.text('Capítulos')).dy, lessThan(400));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'abrir e fechar pasta não reinicia a animação da lista (sem piscar)',
+    (tester) async {
+      _phoneView(tester);
+      final controller = await _seed();
+      await tester.pumpWidget(SepiaApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      double listOpacity() => tester
+          .widget<Opacity>(
+            find.descendant(
+              of: find.byType(SepiaContentFade),
+              matching: find.byType(Opacity),
+            ),
+          )
+          .opacity;
+      expect(listOpacity(), 1);
+
+      // One frame after entering the folder the list is already at
+      // full opacity: the fade used to restart from transparent on
+      // every folder navigation, which read as a blink.
+      await tester.tap(find.text('Capítulos'));
+      await tester.pump();
+      expect(find.textContaining('Dentro 0.'), findsOneWidget);
+      expect(listOpacity(), 1);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(listOpacity(), 1);
+
+      await tester.tap(find.text('Raiz da biblioteca'));
+      await tester.pump();
+      expect(listOpacity(), 1);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
