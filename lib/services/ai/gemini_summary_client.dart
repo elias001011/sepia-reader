@@ -202,8 +202,14 @@ Future<String> summarizeInParts(
 /// gains no dependency from this feature.
 class GeminiSummaryClient {
   GeminiSummaryClient({http.Client? client})
-    : _client = client ?? http.Client();
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
   final http.Client _client;
+  final bool _ownsClient;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   static const _timeout = Duration(seconds: 120);
 
@@ -361,14 +367,18 @@ class GeminiSummaryClient {
         // A cache failure falls back: the cache is an optimization,
         // never a dependency. Provider/quota refusal (a free-tier
         // key's zero cache-storage limit answers 429 here while
-        // plain generation still works), a cache-specific 403, or
-        // a transient network failure between the two endpoints
+        // plain generation still works) or a cache-specific 403
         // must not kill a question the plain send can answer.
-        // Only cancellation propagates.
-        if (error.failure == SummaryFailure.cancelled) {
+        // Cancellation and revoked/missing config propagate immediately;
+        // transient network failures fall back without poisoning the
+        // 10-minute refusal map.
+        if (error.failure == SummaryFailure.cancelled ||
+            error.failure == SummaryFailure.notConfigured) {
           rethrow;
         }
-        _cacheRefusedUntil[refusalKey] = now.add(const Duration(minutes: 10));
+        if (error.failure != SummaryFailure.network) {
+          _cacheRefusedUntil[refusalKey] = now.add(const Duration(minutes: 10));
+        }
         return _generate(
           config,
           prefix + suffix,

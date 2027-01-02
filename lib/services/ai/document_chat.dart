@@ -604,6 +604,23 @@ String? excerptSurroundings(
   if (index < 0 && needle.length > 80) {
     index = content.indexOf(needle.substring(0, 80));
   }
+  if (index < 0) {
+    // Reading selections arrive as plainText without Markdown markers
+    // (**bold**, *italic*, links). Match the first several words tolerating
+    // inline Markdown punctuation between them.
+    final words = RegExp(r'[\p{L}\p{N}]+', unicode: true)
+        .allMatches(needle)
+        .map((m) => m.group(0)!)
+        .take(6)
+        .toList(growable: false);
+    if (words.length >= 3) {
+      final pattern = RegExp(
+        words.map(RegExp.escape).join(r'[^\p{L}\p{N}]{1,16}'),
+        unicode: true,
+      );
+      index = pattern.firstMatch(content)?.start ?? -1;
+    }
+  }
   if (index < 0) return null;
   final room = maxChars - needle.length;
   var start = (index - room ~/ 2).clamp(0, content.length);
@@ -794,17 +811,13 @@ Future<String> answerDocumentQuestion({
   // When the document fits whole, the surroundings are pure
   // duplication (and reserving them could push a borderline document
   // into extraction): the passage alone points at where to look.
-  if (excerptContext != null &&
-      document.content.length <= mainBudget + excerptContext.length &&
+  // Do not gate the small-document bypass on excerptContext != null:
+  // a formatted Markdown selection that fails verbatim matching in a
+  // short document still benefits from sending the whole document.
+  final surroundingsLen = excerptContext?.length ?? 0;
+  if (document.content.length <= mainBudget + surroundingsLen &&
       (!excerptMode || document.content.length <= 30000)) {
-    // The whole document fits next to everything else: send it whole
-    // and drop the surroundings as pure duplication. In excerpt mode
-    // only for a genuinely small document, though — an episode that
-    // fits the Gemini budget still sends passage + surroundings
-    // first (that is the saving), with escalation when needed;
-    // labelling a small document's full text as "only the passage"
-    // would invite a pointless escalation.
-    mainBudget += excerptContext.length;
+    mainBudget += surroundingsLen;
     excerptContext = null;
     excerptMode = false;
   }

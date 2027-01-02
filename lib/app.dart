@@ -65,45 +65,50 @@ class _SepiaBootstrapState extends State<SepiaBootstrap> {
               surface: const Color(0xFF171310),
             ),
           ),
-          home: Scaffold(
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.menu_book_rounded, size: 44),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Sépia',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 18),
-                  if (failed)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: Text(
-                        // The saved locale is exactly what failed to
-                        // load, so the platform language is the only
-                        // honest signal here — no l10n machinery yet.
-                        WidgetsBinding
-                                    .instance
-                                    .platformDispatcher
-                                    .locale
-                                    .languageCode ==
-                                'pt'
-                            ? 'Não foi possível abrir os dados locais. '
-                                  'Feche e abra o aplicativo novamente.'
-                            : 'Could not open the local data. '
-                                  'Close and reopen the app.',
-                        textAlign: TextAlign.center,
+          home: DesktopHeaderSync(
+            child: Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.menu_book_rounded, size: 44),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Sépia',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
                       ),
-                    )
-                  else
-                    const SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2),
                     ),
-                ],
+                    const SizedBox(height: 18),
+                    if (failed)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Text(
+                          // The saved locale is exactly what failed to
+                          // load, so the platform language is the only
+                          // honest signal here — no l10n machinery yet.
+                          WidgetsBinding
+                                      .instance
+                                      .platformDispatcher
+                                      .locale
+                                      .languageCode ==
+                                  'pt'
+                              ? 'Não foi possível abrir os dados locais. '
+                                    'Feche e abra o aplicativo novamente.'
+                              : 'Could not open the local data. '
+                                    'Close and reopen the app.',
+                          textAlign: TextAlign.center,
+                        ),
+                      )
+                    else
+                      const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -117,8 +122,8 @@ class _SepiaBootstrapState extends State<SepiaBootstrap> {
 ///
 /// Composing rather than replacing matters: somebody who has already turned
 /// the system font size up should not have that undone by opening this app.
-class _ScaledTextScaler extends TextScaler {
-  const _ScaledTextScaler(this.platform, this.factor);
+class ScaledTextScaler extends TextScaler {
+  const ScaledTextScaler(this.platform, this.factor);
 
   final TextScaler platform;
   final double factor;
@@ -130,6 +135,16 @@ class _ScaledTextScaler extends TextScaler {
   @override
   // ignore: deprecated_member_use
   double get textScaleFactor => platform.textScaleFactor * factor;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ScaledTextScaler &&
+          platform == other.platform &&
+          factor == other.factor;
+
+  @override
+  int get hashCode => Object.hash(platform, factor);
 }
 
 class SepiaApp extends StatefulWidget {
@@ -141,6 +156,8 @@ class SepiaApp extends StatefulWidget {
 
 class _SepiaAppState extends State<SepiaApp> {
   late AppSettings _settings;
+  late ThemeData _lightTheme;
+  late ThemeData _darkTheme;
 
   static Object _shellPreferences(AppSettings settings) => (
     settings.localeCode,
@@ -152,10 +169,16 @@ class _SepiaAppState extends State<SepiaApp> {
     settings.uiScale,
   );
 
+  void _rebuildThemes() {
+    _lightTheme = buildSepiaTheme(_settings, Brightness.light);
+    _darkTheme = buildSepiaTheme(_settings, Brightness.dark);
+  }
+
   @override
   void initState() {
     super.initState();
     _settings = widget.controller.settings;
+    _rebuildThemes();
     widget.controller.addListener(_refreshSettings);
     // Let MaterialApp paint the local library first. Network reconciliation
     // begins on the following frame and can never hold the launch screen up.
@@ -178,7 +201,10 @@ class _SepiaAppState extends State<SepiaApp> {
     if (mounted &&
         !identical(next, _settings) &&
         _shellPreferences(next) != _shellPreferences(_settings)) {
-      setState(() => _settings = next);
+      setState(() {
+        _settings = next;
+        _rebuildThemes();
+      });
     }
   }
 
@@ -196,8 +222,8 @@ class _SepiaAppState extends State<SepiaApp> {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       themeMode: settings.themeMode,
-      theme: buildSepiaTheme(settings, Brightness.light),
-      darkTheme: buildSepiaTheme(settings, Brightness.dark),
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
       // The user's own scale multiplies the platform's rather than replacing
       // it: someone who has already turned system font size up should not
       // have that undone by opening this app.
@@ -206,7 +232,7 @@ class _SepiaAppState extends State<SepiaApp> {
         return DesktopHeaderSync(
           child: MediaQuery(
             data: media.copyWith(
-              textScaler: _ScaledTextScaler(media.textScaler, settings.uiScale),
+              textScaler: ScaledTextScaler(media.textScaler, settings.uiScale),
             ),
             child: child ?? const SizedBox.shrink(),
           ),

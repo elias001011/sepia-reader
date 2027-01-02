@@ -150,48 +150,100 @@ class _VoiceDownloadsSheetState extends State<VoiceDownloadsSheet> {
     }
   }
 
+  static final List<VoicePack> _supertonicPacks = voicePacks
+      .where((pack) => pack.isSupertonic)
+      .toList(growable: false);
+  static final List<VoicePack> _bestPacks = voicePacks
+      .where((pack) => pack.tier == NeuralVoiceTier.best)
+      .toList(growable: false);
+  static final List<({String language, List<VoicePack> packs})>
+  _lightByLanguage = () {
+    final map = <String, List<VoicePack>>{};
+    for (final pack in voicePacks) {
+      if (pack.tier != NeuralVoiceTier.light) continue;
+      map.putIfAbsent(pack.voices.first.language, () => []).add(pack);
+    }
+    final languages = map.keys.toList()
+      ..sort((a, b) => languageLabelFor(a).compareTo(languageLabelFor(b)));
+    return [
+      for (final lang in languages)
+        (language: lang, packs: List<VoicePack>.unmodifiable(map[lang]!)),
+    ];
+  }();
+  static final Map<String, Map<String, List<NeuralVoice>>>
+  _packVoicesByLanguage = {
+    for (final pack in voicePacks)
+      if (pack.voices.length > 1)
+        pack.id: () {
+          final map = <String, List<NeuralVoice>>{};
+          for (final voice in pack.voices) {
+            map.putIfAbsent(voice.language, () => []).add(voice);
+          }
+          return map;
+        }(),
+  };
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.downloads,
       builder: (context, _) {
-        final light = voicePacks
-            .where((pack) => pack.tier == NeuralVoiceTier.light)
-            .toList();
-        final best = voicePacks
-            .where((pack) => pack.tier == NeuralVoiceTier.best)
-            .toList();
-        return SheetScaffold(
-          title: context.l10n.ttsVoicesTitle,
-          description: context.l10n.ttsVoicesDescription,
-          children: [
-            if (!widget.downloads.hasLoadedInstalled)
-              const Padding(
+        if (!widget.downloads.hasLoadedInstalled) {
+          return SheetScaffold(
+            title: context.l10n.ttsVoicesTitle,
+            description: context.l10n.ttsVoicesDescription,
+            children: const [
+              Padding(
                 padding: EdgeInsets.all(24),
                 child: Center(child: CircularProgressIndicator()),
-              )
-            else ...[
-              _tierHeader(
-                context,
-                context.l10n.ttsTierSupertonic,
-                context.l10n.ttsTierSupertonicHint,
               ),
-              for (final pack in voicePacks.where((p) => p.isSupertonic))
-                ..._multiVoicePack(context, pack),
-              _tierHeader(
-                context,
-                context.l10n.ttsTierLight,
-                context.l10n.ttsTierLightHint,
-              ),
-              ..._groupedByLanguage(light),
-              _tierHeader(
-                context,
-                context.l10n.ttsTierBest,
-                context.l10n.ttsTierBestHint,
-              ),
-              for (final pack in best) ..._multiVoicePack(context, pack),
             ],
+          );
+        }
+        final selectedVoice = resolveVoice(_selected);
+        final localeLanguage = Localizations.localeOf(context).languageCode;
+        final items = <WidgetBuilder>[
+          (ctx) => _tierHeader(
+            ctx,
+            ctx.l10n.ttsTierSupertonic,
+            ctx.l10n.ttsTierSupertonicHint,
+          ),
+          for (final pack in _supertonicPacks)
+            ..._multiVoicePackBuilders(
+              pack,
+              selectedVoice: selectedVoice,
+              localeLanguage: localeLanguage,
+            ),
+          (ctx) => _tierHeader(
+            ctx,
+            ctx.l10n.ttsTierLight,
+            ctx.l10n.ttsTierLightHint,
+          ),
+          for (final group in _lightByLanguage) ...[
+            (ctx) => Padding(
+              padding: const EdgeInsets.fromLTRB(4, 12, 4, 2),
+              child: Text(
+                languageLabelFor(group.language),
+                style: Theme.of(ctx).textTheme.labelLarge,
+              ),
+            ),
+            for (final pack in group.packs)
+              (ctx) => _packTile(ctx, pack, pack.voices.first),
           ],
+          (ctx) =>
+              _tierHeader(ctx, ctx.l10n.ttsTierBest, ctx.l10n.ttsTierBestHint),
+          for (final pack in _bestPacks)
+            ..._multiVoicePackBuilders(
+              pack,
+              selectedVoice: selectedVoice,
+              localeLanguage: localeLanguage,
+            ),
+        ];
+        return SheetScaffold.list(
+          title: context.l10n.ttsVoicesTitle,
+          description: context.l10n.ttsVoicesDescription,
+          itemCount: items.length,
+          itemBuilder: (ctx, index) => items[index](ctx),
         );
       },
     );
@@ -213,49 +265,32 @@ class _VoiceDownloadsSheetState extends State<VoiceDownloadsSheet> {
         ),
       );
 
-  /// Piper packs, grouped by the language of their single voice.
-  List<Widget> _groupedByLanguage(List<VoicePack> packs) {
-    final byLanguage = <String, List<VoicePack>>{};
-    for (final pack in packs) {
-      byLanguage.putIfAbsent(pack.voices.first.language, () => []).add(pack);
-    }
-    final languages = byLanguage.keys.toList()
-      ..sort((a, b) => languageLabelFor(a).compareTo(languageLabelFor(b)));
-    return [
-      for (final language in languages) ...[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 12, 4, 2),
-          child: Text(
-            languageLabelFor(language),
-            style: Theme.of(context).textTheme.labelLarge,
-          ),
-        ),
-        for (final pack in byLanguage[language]!)
-          _packTile(context, pack, pack.voices.first),
-      ],
-    ];
+  Future<void> _openLicense(Uri uri) async {
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
   }
 
-  /// The one multi-speaker pack: a single download, then a voice list.
-  List<Widget> _multiVoicePack(BuildContext context, VoicePack pack) {
+  /// Multi-speaker pack builders: a single download, then lazy voice rows.
+  List<WidgetBuilder> _multiVoicePackBuilders(
+    VoicePack pack, {
+    required ({VoicePack pack, NeuralVoice voice})? selectedVoice,
+    required String localeLanguage,
+  }) {
     final installed = widget.downloads.isInstalled(pack);
-    final byLanguage = <String, List<NeuralVoice>>{};
-    for (final voice in pack.voices) {
-      byLanguage.putIfAbsent(voice.language, () => []).add(voice);
-    }
-    final selectedVoice = resolveVoice(_selected);
+    final byLanguage = _packVoicesByLanguage[pack.id]!;
     final initialLanguage = selectedVoice?.pack.id == pack.id
         ? selectedVoice!.voice.language
-        : Localizations.localeOf(context).languageCode;
+        : localeLanguage;
     final language =
         _languages[pack.id] ??
         (byLanguage.containsKey(initialLanguage)
             ? initialLanguage
             : pack.languages.first);
     return [
-      _packTile(context, pack, null),
+      (ctx) => _packTile(ctx, pack, null),
       if (pack.isSupertonic)
-        Padding(
+        (ctx) => Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
           child: Wrap(
             spacing: 8,
@@ -263,21 +298,21 @@ class _VoiceDownloadsSheetState extends State<VoiceDownloadsSheet> {
             children: [
               Text(
                 pack.prepackedSupertonic
-                    ? context.l10n.ttsSupertonicInt8PackHint
-                    : context.l10n.ttsSupertonicPackHint,
-                style: Theme.of(context).textTheme.bodySmall,
+                    ? ctx.l10n.ttsSupertonicInt8PackHint
+                    : ctx.l10n.ttsSupertonicPackHint,
+                style: Theme.of(ctx).textTheme.bodySmall,
               ),
               TextButton(
-                onPressed: () => launchUrl(pack.modelLicense),
-                child: Text(context.l10n.ttsModelLicense),
+                onPressed: () => unawaited(_openLicense(pack.modelLicense)),
+                child: Text(ctx.l10n.ttsModelLicense),
               ),
             ],
           ),
         ),
       if (installed && pack.isSupertonic) ...[
-        SheetChoiceField<String>(
-          key: ValueKey('${pack.id}/$language'),
-          label: context.l10n.language,
+        (ctx) => SheetChoiceField<String>(
+          key: ValueKey(pack.id),
+          label: ctx.l10n.language,
           value: language,
           choices: [
             for (final code in byLanguage.keys)
@@ -286,18 +321,18 @@ class _VoiceDownloadsSheetState extends State<VoiceDownloadsSheet> {
           onChanged: (value) => setState(() => _languages[pack.id] = value),
         ),
         for (final voice in byLanguage[language]!)
-          _voiceRow(context, pack, voice),
+          (ctx) => _voiceRow(ctx, pack, voice),
       ] else if (installed)
         for (final entry in byLanguage.entries) ...[
-          Padding(
+          (ctx) => Padding(
             padding: const EdgeInsets.fromLTRB(20, 10, 4, 2),
             child: Text(
               languageLabelFor(entry.key),
-              style: Theme.of(context).textTheme.labelLarge,
+              style: Theme.of(ctx).textTheme.labelLarge,
             ),
           ),
           for (final voice in entry.value)
-            _voiceRow(context, pack, voice, indent: 20),
+            (ctx) => _voiceRow(ctx, pack, voice, indent: 20),
         ],
     ];
   }

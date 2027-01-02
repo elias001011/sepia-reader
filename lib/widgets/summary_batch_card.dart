@@ -243,10 +243,18 @@ class SummaryBatchCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            status,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 110),
+              child: Text(
+                status,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
           ),
           IconButton(
             tooltip: l10n.summaryBatchCancelOne,

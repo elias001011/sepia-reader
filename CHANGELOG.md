@@ -1,5 +1,14 @@
 # Histórico
 
+## 3.0.1 — 2027-01-02
+
+- **Folhas e menus sem travar**: folhas com muitas opções (fontes, vozes, downloads) agora virtualizam os itens sob demanda em vez de montar tudo no primeiro quadro; o seletor de fontes aplica prévia após a abertura da folha, e animações do teclado não reconstroem o corpo inteiro. Cache de temas, igualdade estrutural nas configurações e destaque de código com cache e cores corrigidas no tema Solarized Dark.
+- **Vozes offline neurais mais estáveis**: recuperação automática de worker parado, contexto de áudio configurado apenas no Android/iOS com tratamento de perda de foco, timeout por fala, retomada de downloads grandes via HTTP `Range` com verificação SHA-256 fora da thread da UI e pausas naturais mais curtas entre frases.
+- **Vozes na nuvem sem trocar de personagem entre falas**: parágrafos curtos e diálogos são agrupados em blocos maiores até 1400 caracteres (com pausa explícita no SSML do Azure); no ElevenLabs, as requisições agora encadeiam `previous_request_ids`, `previous_text`, `next_text`, `seed` fixo e `voice_settings` estáveis para manter a mesma voz ao longo da cena.
+- **Servidor e sincronização**: JSON corrompido em disco agora retorna erro 500 em vez de sobrescrever a biblioteca, `PUT` vazio ou sem `Content-Length` é recusado, tombstones antigos são limpos no servidor sem loop de reenvio, o token de sync migra para o armazenamento seguro do aparelho, o push de rede não bloqueia mais o salvamento automático, e o gerenciamento de modelos TTS não trava a sincronização.
+- **Desktop Linux e polimento visual**: TTS do sistema desabilitado no Linux (evitando fallback quebrado), preferências não secretas de IA fora do keyring para a IA local funcionar mesmo com `libsecret` bloqueado, CSS GTK isolado na barra de título com título dinâmico e tamanho mínimo de janela, bordas sutis em folhas/diálogos/menus no tema AMOLED, folgas seguras no modo leitura e menu de contexto com botão direito na biblioteca.
+- **Correções da 3.0**: seleção na leitura com destaque contra o papel e menu em tamanho normal, "Copiar documento" exibindo confirmação corretamente, controlador seguro no campo de trecho do chat de IA e busca tolerante a Markdown no entorno do trecho.
+
 ## 3.0.0 — 2026-12-27
 
 - **3.0 estável**, substituindo a 2.11.0 e encerrando as betas. Visual unificado (barra flutuante na biblioteca e nas folhas), animações padrão do Android no aplicativo inteiro com gesto de voltar preditivo, e editor no layout de sempre com as cores atuais, sem bordas datadas e sem abrir o teclado ao selecionar texto.

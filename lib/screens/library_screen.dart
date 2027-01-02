@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -542,7 +543,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             },
                           )
                         else
-                          const SliverToBoxAdapter(child: SizedBox(height: 48)),
+                          SliverToBoxAdapter(
+                            child: SizedBox(
+                              height:
+                                  MediaQuery.sizeOf(context).width < 620 &&
+                                      !_selecting
+                                  ? 96
+                                  : 48,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -753,6 +762,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         selected: selected,
         onOpen: onOpen,
         onSelect: onSelect,
+        secondaryActions: actions,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: grid
@@ -1009,16 +1019,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
         ),
-        if (wide || !_searchOpen) ...[
+        if ((wide &&
+                (!_searchOpen || MediaQuery.sizeOf(context).width >= 740)) ||
+            !_searchOpen) ...[
           const SizedBox(width: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 90),
-            child: Text(
-              'Sépia',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 90),
+              child: Text(
+                'Sépia',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
             ),
           ),
         ],
@@ -1396,9 +1411,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         : 1;
     final textScaler = MediaQuery.textScalerOf(context);
     final mainAxisExtent = layout == 'list'
-        ? 22 + textScaler.scale(40)
+        ? math.max(60.0, 22 + textScaler.scale(40))
         : layout == 'grid'
-        ? 96 + textScaler.scale(28)
+        ? 62 + textScaler.scale(60)
         : 224 +
               (textScaler.scale(160) - 160)
                   .clamp(0.0, double.infinity)
@@ -1540,6 +1555,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  Future<bool> _runMutation(Future<void> Function() action) async {
+    try {
+      await action();
+      return true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.l10n.saveFailed)));
+      }
+      return false;
+    }
+  }
+
   Future<void> _moveSelection() async {
     final folderIds = _selectedFolderIds.toSet();
     final documentIds = _selectedDocIds.toSet();
@@ -1552,12 +1580,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
       title: context.l10n.moveSelection,
     );
     if (target == null || !mounted) return;
-    await widget.controller.moveEntries(
-      folderIds: folderIds,
-      documentIds: documentIds,
-      destinationParentId: target.folderId,
+    final ok = await _runMutation(
+      () => widget.controller.moveEntries(
+        folderIds: folderIds,
+        documentIds: documentIds,
+        destinationParentId: target.folderId,
+      ),
     );
-    if (!mounted) return;
+    if (!mounted || !ok) return;
     _clearSelection();
   }
 
@@ -1568,7 +1598,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       currentFolderId: (id: folder.parentId),
     );
     if (target == null || !mounted) return;
-    await widget.controller.moveFolder(folder.id, target.folderId);
+    await _runMutation(
+      () => widget.controller.moveFolder(folder.id, target.folderId),
+    );
   }
 
   Future<void> _deleteSelection() async {
@@ -1602,11 +1634,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _currentFolderId != null && removedFolders.contains(_currentFolderId)
         ? widget.controller.folderById(_currentFolderId!)?.parentId
         : _currentFolderId;
-    await widget.controller.deleteEntries(
-      folderIds: _selectedFolderIds.toSet(),
-      documentIds: _selectedDocIds.toSet(),
+    final ok = await _runMutation(
+      () => widget.controller.deleteEntries(
+        folderIds: _selectedFolderIds.toSet(),
+        documentIds: _selectedDocIds.toSet(),
+      ),
     );
-    if (!mounted) return;
+    if (!mounted || !ok) return;
     _clearSelection();
     if (fallbackFolderId != _currentFolderId) {
       setState(() => _currentFolderId = fallbackFolderId);
@@ -1711,9 +1745,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
     if (entry == null || !mounted) return;
-    await widget.controller.createFolder(
-      name: entry.name,
-      parentId: folderParentId,
+    await _runMutation(
+      () => widget.controller.createFolder(
+        name: entry.name,
+        parentId: folderParentId,
+      ),
     );
   }
 
@@ -1728,7 +1764,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
     if (entry == null || !mounted) return;
-    await widget.controller.renameFolder(folder.id, entry.name);
+    await _runMutation(
+      () => widget.controller.renameFolder(folder.id, entry.name),
+    );
   }
 
   Future<void> _renameDocument(LibraryDocument document) async {
@@ -1743,7 +1781,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
     if (entry == null || !mounted) return;
-    await widget.controller.renameDocument(document.id, entry.name);
+    await _runMutation(
+      () => widget.controller.renameDocument(document.id, entry.name),
+    );
   }
 
   /// Pull-to-refresh. Reports the outcome, because a spinner that just
@@ -1780,8 +1820,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       destructive: true,
     );
     if (!confirmed || !mounted) return;
-    await widget.controller.deleteFolder(folder.id);
-    if (!mounted) return;
+    final ok = await _runMutation(
+      () => widget.controller.deleteFolder(folder.id),
+    );
+    if (!mounted || !ok) return;
     if (_currentFolderId != null &&
         contents.folderIds.contains(_currentFolderId)) {
       setState(() => _currentFolderId = folder.parentId);
@@ -1797,8 +1839,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       title: context.l10n.moveDocument,
       currentFolderId: (id: document.folderId),
     );
-    if (target == null) return;
-    await widget.controller.moveDocument(document.id, target.folderId);
+    if (target == null || !mounted) return;
+    await _runMutation(
+      () => widget.controller.moveDocument(document.id, target.folderId),
+    );
   }
 
   Widget _emptyState(BuildContext context) => Container(
@@ -1887,18 +1931,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
     // Creating a document is the one place where an empty name has nothing to
     // fall back to, so a blank field opens an empty document instead of an
     // invalid one.
-    final document = await widget.controller.createDocument(
-      title: entry.name,
-      extension: entry.format ?? 'md',
-      folderId: folderId,
-    );
-    if (mounted) await _open(document);
+    try {
+      final document = await widget.controller.createDocument(
+        title: entry.name,
+        extension: entry.format ?? 'md',
+        folderId: folderId,
+      );
+      if (mounted) await _open(document);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.l10n.saveFailed)));
+      }
+    }
   }
 
   Future<void> _importFiles() async {
+    if (_isImportingFiles) return;
     _leaveSearchField();
+    setState(() => _isImportingFiles = true);
     try {
       final files = await FilePicker.pickFiles(
+        dialogTitle: context.l10n.importLabel,
         type: FileType.custom,
         allowedExtensions: supportedDocumentExtensions.toList(),
       );
@@ -1926,28 +1980,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         }
       }
       if (mounted && files.isNotEmpty) {
-        final imported = await _importDocumentFiles(selected);
-        if (mounted) _showImportResult(imported, skipped);
+        final result = await _importDocumentFiles(selected);
+        if (mounted) {
+          _showImportResult(
+            result.imported,
+            skipped + result.overflow,
+            binary: result.binary,
+          );
+        }
       }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.importFailed('$error'))),
-        );
-      }
-    }
-  }
-
-  Future<void> _importDroppedFiles(DocumentDropSelection selection) async {
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    if (selection.files.isEmpty && selection.skippedFiles == 0) return;
-    setState(() {
-      _isDraggingFiles = false;
-      _isImportingFiles = true;
-    });
-    try {
-      final imported = await _importDocumentFiles(selection.files);
-      if (mounted) _showImportResult(imported, selection.skippedFiles);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1959,18 +2000,42 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  /// Number of files the last import turned away because their bytes were
-  /// not text, kept so the result message can say so specifically.
-  int _lastBinaryRejections = 0;
+  Future<void> _importDroppedFiles(DocumentDropSelection selection) async {
+    if (!mounted ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _isImportingFiles) {
+      return;
+    }
+    if (selection.files.isEmpty && selection.skippedFiles == 0) return;
+    setState(() {
+      _isDraggingFiles = false;
+      _isImportingFiles = true;
+    });
+    try {
+      final result = await _importDocumentFiles(selection.files);
+      if (mounted) {
+        _showImportResult(
+          result.imported,
+          selection.skippedFiles + result.overflow,
+          binary: result.binary,
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.importFailed('$error'))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isImportingFiles = false);
+    }
+  }
 
-  /// Files the last import left out for the batch caps, counted
-  /// into the result message like the other skips.
-  int _lastOverflowSkips = 0;
-
-  Future<int> _importDocumentFiles(List<DroppedDocumentFile> files) async {
+  Future<({int imported, int binary, int overflow})> _importDocumentFiles(
+    List<DroppedDocumentFile> files,
+  ) async {
     final accepted = <({String title, String extension, String content})>[];
-    _lastBinaryRejections = 0;
-    _lastOverflowSkips = 0;
+    var binary = 0;
     for (final file in files) {
       // The extension allowlist is not enough on its own: a picker filter is
       // only a hint the user can override, Android content URIs do not
@@ -1979,7 +2044,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       // produce a document full of replacement characters that also broke
       // the reader.
       if (isBinaryPayload(file.bytes)) {
-        _lastBinaryRejections++;
+        binary++;
         continue;
       }
       final parts = file.name.split('.');
@@ -1999,13 +2064,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
       accepted,
       folderId: _currentFolderId,
     );
-    _lastOverflowSkips = accepted.length - imported;
-    return imported;
+    return (
+      imported: imported,
+      binary: binary,
+      overflow: accepted.length - imported,
+    );
   }
 
-  void _showImportResult(int imported, int skipped) {
-    final binary = _lastBinaryRejections;
-    skipped += binary + _lastOverflowSkips;
+  void _showImportResult(int imported, int skipped, {int binary = 0}) {
+    skipped += binary;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -2091,7 +2158,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       destructive: true,
     );
     if (confirmed && mounted) {
-      await widget.controller.deleteDocument(document.id);
+      await _runMutation(() => widget.controller.deleteDocument(document.id));
     }
   }
 
@@ -2190,6 +2257,7 @@ class _EntryHitTarget extends StatelessWidget {
     required this.onOpen,
     required this.onSelect,
     required this.child,
+    this.secondaryActions,
   });
 
   final bool selecting;
@@ -2197,12 +2265,40 @@ class _EntryHitTarget extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback onSelect;
   final Widget child;
+  final Map<String, VoidCallback>? secondaryActions;
+
+  Future<void> _openContextMenu(
+    BuildContext context,
+    TapUpDetails details,
+  ) async {
+    final actions = secondaryActions;
+    if (selecting || actions == null || actions.isEmpty) return;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      details.globalPosition & const Size(1, 1),
+      Offset.zero & overlay.size,
+    );
+    final picked = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        for (final label in actions.keys)
+          PopupMenuItem<String>(value: label, child: Text(label)),
+      ],
+    );
+    if (picked != null) actions[picked]?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
     final target = InkWell(
       onTap: selecting ? onSelect : onOpen,
       onLongPress: onSelect,
+      onSecondaryTapUp: secondaryActions == null
+          ? null
+          : (details) => unawaited(_openContextMenu(context, details)),
       child: child,
     );
     if (!selecting) return target;
@@ -2240,6 +2336,11 @@ class _FolderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final actions = {
+      context.l10n.rename: onRename,
+      context.l10n.moveTo: onMove,
+      context.l10n.delete: onDelete,
+    };
     return _AnimatedCard(
       selected: selected,
       child: _EntryHitTarget(
@@ -2247,6 +2348,7 @@ class _FolderCard extends StatelessWidget {
         selected: selected,
         onOpen: onOpen,
         onSelect: onToggleSelect,
+        secondaryActions: actions,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -2269,14 +2371,7 @@ class _FolderCard extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  if (!selecting)
-                    _EntryMenu(
-                      actions: {
-                        context.l10n.rename: onRename,
-                        context.l10n.moveTo: onMove,
-                        context.l10n.delete: onDelete,
-                      },
-                    ),
+                  if (!selecting) _EntryMenu(actions: actions),
                 ],
               ),
               const SizedBox(height: 14),
@@ -2351,9 +2446,16 @@ class _DocumentCard extends StatelessWidget {
   final VoidCallback onSummary;
   final VoidCallback onDelete;
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+  static final _markdownStripPattern = RegExp(r'[#*_>`\[\]()]');
+  static final _whitespaceCollapsePattern = RegExp(r'\s+');
+  static final Map<String, ({String content, String preview})> _previewCache =
+      {};
+
+  static String _previewFor(LibraryDocument document) {
+    final cached = _previewCache[document.id];
+    if (cached != null && identical(cached.content, document.content)) {
+      return cached.preview;
+    }
     // A three-line card never needs to scan the rest of a long document.
     final previewSource = document.content.length > 1200
         ? document.content.substring(0, 1200)
@@ -2361,9 +2463,28 @@ class _DocumentCard extends StatelessWidget {
     final markup = documentKindOf(document.extension) == DocumentKind.markup;
     var preview = markup ? htmlToMarkdown(previewSource) : previewSource;
     if (document.isMarkdown || markup) {
-      preview = preview.replaceAll(RegExp(r'[#*_>`\[\]()]'), '');
+      preview = preview.replaceAll(_markdownStripPattern, '');
     }
-    preview = preview.replaceAll(RegExp(r'\s+'), ' ').trim();
+    preview = preview.replaceAll(_whitespaceCollapsePattern, ' ').trim();
+    _previewCache.remove(document.id);
+    _previewCache[document.id] = (content: document.content, preview: preview);
+    if (_previewCache.length > 256) {
+      _previewCache.remove(_previewCache.keys.first);
+    }
+    return preview;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final preview = _previewFor(document);
+    final actions = {
+      context.l10n.rename: onRename,
+      context.l10n.moveTo: onMove,
+      context.l10n.exportLabel: onExport,
+      context.l10n.summaryAction: onSummary,
+      context.l10n.delete: onDelete,
+    };
     return _AnimatedCard(
       selected: selected,
       child: _EntryHitTarget(
@@ -2371,6 +2492,7 @@ class _DocumentCard extends StatelessWidget {
         selected: selected,
         onOpen: onOpen,
         onSelect: onToggleSelect,
+        secondaryActions: actions,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -2422,20 +2544,10 @@ class _DocumentCard extends StatelessWidget {
                           document.isFavorite
                               ? Icons.star_rounded
                               : Icons.star_border_rounded,
-                          color: document.isFavorite
-                              ? Colors.amber.shade700
-                              : null,
+                          color: document.isFavorite ? scheme.primary : null,
                         ),
                       ),
-                      _EntryMenu(
-                        actions: {
-                          context.l10n.rename: onRename,
-                          context.l10n.moveTo: onMove,
-                          context.l10n.exportLabel: onExport,
-                          context.l10n.summaryAction: onSummary,
-                          context.l10n.delete: onDelete,
-                        },
-                      ),
+                      _EntryMenu(actions: actions),
                     ],
                   ],
                 ),
@@ -2472,10 +2584,9 @@ class _DocumentCard extends StatelessWidget {
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                           height: 1.45,
                         );
+                    final fontSize = style?.fontSize ?? 14;
                     final lineHeight =
-                        (style?.fontSize ?? 14) *
-                        1.45 *
-                        MediaQuery.textScalerOf(context).scale(1);
+                        MediaQuery.textScalerOf(context).scale(fontSize) * 1.45;
                     final lines = (constraints.maxHeight / lineHeight)
                         .floor()
                         .clamp(1, 3);
@@ -2497,9 +2608,13 @@ class _DocumentCard extends StatelessWidget {
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 5),
-                  Text(
-                    _relativeDate(context, document.updatedAt),
-                    style: Theme.of(context).textTheme.labelMedium,
+                  Expanded(
+                    child: Text(
+                      _relativeDate(context, document.updatedAt),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
                   ),
                 ],
               ),

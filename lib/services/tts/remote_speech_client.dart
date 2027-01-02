@@ -43,7 +43,16 @@ class RemoteSpeechClient {
   final http.Client _client;
   final bool _ownsClient;
   _ServerVoice? _compatibleServerVoice;
+  final List<String> _elevenLabsRequestIds = [];
+  static const int _sessionSeed = 42;
   static const maxAudioBytes = 12 * 1024 * 1024;
+
+  /// Clears stitched request continuity (when jumping to another chapter or
+  /// starting a fresh playback session).
+  void resetContinuity() => _elevenLabsRequestIds.clear();
+
+  static String _normalizedLanguageCode(String language) =>
+      language.replaceAll('_', '-').split('-').first.toLowerCase();
 
   Uri _azure(String path) {
     if (!RegExp(r'^[a-z0-9-]{2,40}$').hasMatch(config.region)) {
@@ -94,7 +103,7 @@ class RemoteSpeechClient {
     if (config.provider == 'sepia') _server('/api/tts/voices');
   }
 
-  Future<Uint8List> _request(
+  Future<({Uint8List bytes, Map<String, String> headers})> _requestWithHeaders(
     String method,
     Uri uri, {
     Map<String, String> headers = const {},
@@ -140,7 +149,7 @@ class RemoteSpeechClient {
         }
         bytes.add(chunk);
       }
-      return bytes.takeBytes();
+      return (bytes: bytes.takeBytes(), headers: response.headers);
     } on TimeoutException {
       throw const RemoteSpeechException('timeout');
     } on http.RequestAbortedException {
@@ -153,6 +162,22 @@ class RemoteSpeechClient {
       if (!cancel.isCompleted) cancel.complete();
     }
   }
+
+  Future<Uint8List> _request(
+    String method,
+    Uri uri, {
+    Map<String, String> headers = const {},
+    String? body,
+    Future<void>? abort,
+    int limit = maxAudioBytes,
+  }) async => (await _requestWithHeaders(
+    method,
+    uri,
+    headers: headers,
+    body: body,
+    abort: abort,
+    limit: limit,
+  )).bytes;
 
   Future<List<TtsVoice>> voices({Future<void>? abort}) async {
     if (!config.consent) {
@@ -233,21 +258,48 @@ class RemoteSpeechClient {
   ) async {
     final preferred = (
       id: config.voice,
-      language: config.language.split('-').first,
+      language: _normalizedLanguageCode(config.language),
     );
     final current = _compatibleServerVoice ?? preferred;
-    Future<Uint8List> request(_ServerVoice voice) => _request(
-      'POST',
-      _server('/api/tts/speech'),
-      headers: {'Content-Type': 'application/json', 'Accept': 'audio/wav'},
-      body: jsonEncode({
-        'text': text,
-        'voice': voice.id,
-        'language': voice.language,
-        'speed': speed,
-      }),
-      abort: abort,
-    );
+    Future<Uint8List> request(_ServerVoice voice) async {
+      // Skipping, pausing, or changing speed can overlap briefly with an
+      // abandoned server synthesis still finishing its last ONNX chunk.
+      // Retry 429 tts-busy a few times with short backoff before failing.
+      const backoffMs = [350, 700, 1200];
+      for (var attempt = 0; ; attempt++) {
+        try {
+          return await _request(
+            'POST',
+            _server('/api/tts/speech'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'audio/wav',
+            },
+            body: jsonEncode({
+              'text': text,
+              'voice': voice.id,
+              'language': voice.language,
+              'speed': speed,
+            }),
+            abort: abort,
+          );
+        } on RemoteSpeechException catch (error) {
+          if (error.status != 429 || attempt >= backoffMs.length) rethrow;
+          var aborted = false;
+          if (abort != null) {
+            await Future.any<void>([
+              Future<void>.delayed(Duration(milliseconds: backoffMs[attempt])),
+              abort.then((_) => aborted = true),
+            ]);
+          } else {
+            await Future<void>.delayed(
+              Duration(milliseconds: backoffMs[attempt]),
+            );
+          }
+          if (aborted) throw const RemoteSpeechException('aborted');
+        }
+      }
+    }
 
     try {
       return await request(current);
@@ -257,9 +309,7 @@ class RemoteSpeechClient {
       // Refresh only on rejection and keep the saved preference for later.
       final catalog = await _serverVoiceCatalog(abort);
       if (catalog.voices.isEmpty) rethrow;
-      final languages = catalog.languages.map(
-        (locale) => locale.split('-').first,
-      );
+      final languages = catalog.languages.map(_normalizedLanguageCode);
       final language = preferred.language;
       if (languages.isNotEmpty && !languages.contains(language)) {
         throw RemoteSpeechException.languageUnavailable;
@@ -269,7 +319,9 @@ class RemoteSpeechClient {
               .where((voice) => voice.id == preferred.id)
               .firstOrNull ??
           catalog.voices
-              .where((voice) => voice.locale.split('-').first == language)
+              .where(
+                (voice) => _normalizedLanguageCode(voice.locale) == language,
+              )
               .firstOrNull ??
           catalog.voices.first;
       final compatible = (id: voice.id, language: language);
@@ -367,14 +419,23 @@ class RemoteSpeechClient {
     String text,
     double speed, {
     Future<void>? abort,
+    String? previousText,
+    String? nextText,
   }) async {
     validate();
-    if (text.trim().isEmpty || text.length > 2000) {
+    final maxChars = config.provider == 'sepia' ? 1200 : 3000;
+    if (text.trim().isEmpty || text.length > maxChars) {
       throw const RemoteSpeechException('invalid-text');
     }
     final bytes = config.provider == 'sepia'
         ? await _synthesizeOnServer(text, speed, abort)
-        : await _synthesizeInCloud(text, speed, abort);
+        : await _synthesizeInCloud(
+            text,
+            speed,
+            abort,
+            previousText: previousText,
+            nextText: nextText,
+          );
     final wav =
         bytes.length > 12 &&
         ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
@@ -387,11 +448,27 @@ class RemoteSpeechClient {
     return SpeechRecording(bytes, wav ? 'audio/wav' : 'audio/mpeg');
   }
 
+  static String? _trimContext(
+    String? value, {
+    required bool fromEnd,
+    int max = 360,
+  }) {
+    if (value == null) return null;
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.length <= max) return trimmed;
+    return fromEnd
+        ? trimmed.substring(trimmed.length - max)
+        : trimmed.substring(0, max);
+  }
+
   Future<Uint8List> _synthesizeInCloud(
     String text,
     double speed,
-    Future<void>? abort,
-  ) {
+    Future<void>? abort, {
+    String? previousText,
+    String? nextText,
+  }) async {
     final Uri uri;
     final Map<String, String> headers;
     final String body;
@@ -404,26 +481,62 @@ class RemoteSpeechClient {
       };
       String xml(String value) =>
           const HtmlEscape(HtmlEscapeMode.attribute).convert(value);
+      final paragraphs = text
+          .split(RegExp(r'\n\s*\n'))
+          .map((p) => p.trim())
+          .where((p) => p.isNotEmpty)
+          .map(xml)
+          .join('<break time="350ms"/>');
       body =
-          '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${xml(config.language)}"><voice name="${xml(config.voice)}"><prosody rate="${((speed - 1) * 100).round()}%">${xml(text)}</prosody></voice></speak>';
-    } else {
-      uri = Uri.https(
-        'api.elevenlabs.io',
-        '/v1/text-to-speech/${Uri.encodeComponent(config.voice)}',
-        {'output_format': 'mp3_44100_128'},
-      );
-      headers = {'Content-Type': 'application/json', 'Accept': 'audio/mpeg'};
-      body = jsonEncode({
-        'text': text,
-        'model_id': config.model,
-        // Only models that document an explicit language accept this field;
-        // Multilingual v2 detects it from the text and others reject it.
-        if (config.model.contains('v2_5') || config.model.contains('v3'))
-          'language_code': config.language.split('-').first,
-        'voice_settings': {'speed': speed},
-      });
+          '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${xml(config.language)}"><voice name="${xml(config.voice)}"><prosody rate="${((speed - 1) * 100).round()}%">$paragraphs</prosody></voice></speak>';
+      return _request('POST', uri, headers: headers, body: body, abort: abort);
     }
-    return _request('POST', uri, headers: headers, body: body, abort: abort);
+    uri = Uri.https(
+      'api.elevenlabs.io',
+      '/v1/text-to-speech/${Uri.encodeComponent(config.voice)}',
+      {'output_format': 'mp3_44100_128'},
+    );
+    headers = {'Content-Type': 'application/json', 'Accept': 'audio/mpeg'};
+    final prev = _trimContext(previousText, fromEnd: true, max: 400);
+    final next = _trimContext(nextText, fromEnd: false, max: 300);
+    final supportsRequestStitching = !config.model.contains('v3');
+    final payload = <String, Object>{
+      'text': text,
+      'model_id': config.model,
+      // Only models that document an explicit language accept this field;
+      // Multilingual v2 detects it from the text and others reject it.
+      if (config.model.contains('v2_5') || config.model.contains('v3'))
+        'language_code': _normalizedLanguageCode(config.language),
+      // Keep voice settings stable across chunks so expressive generative
+      // models do not spontaneously swap speaker persona between lines.
+      'voice_settings': {
+        'speed': speed,
+        'stability': 0.65,
+        'similarity_boost': 0.80,
+        'style': 0.0,
+      },
+      if (supportsRequestStitching) 'seed': _sessionSeed,
+      if (supportsRequestStitching && _elevenLabsRequestIds.isNotEmpty)
+        'previous_request_ids': List<String>.of(_elevenLabsRequestIds),
+      'previous_text': ?prev,
+      'next_text': ?next,
+    };
+    body = jsonEncode(payload);
+    final result = await _requestWithHeaders(
+      'POST',
+      uri,
+      headers: headers,
+      body: body,
+      abort: abort,
+    );
+    final requestId = result.headers['request-id'];
+    if (requestId != null && requestId.isNotEmpty) {
+      _elevenLabsRequestIds.add(requestId);
+      while (_elevenLabsRequestIds.length > 3) {
+        _elevenLabsRequestIds.removeAt(0);
+      }
+    }
+    return result.bytes;
   }
 
   void close() {

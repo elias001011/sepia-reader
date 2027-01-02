@@ -34,6 +34,8 @@ class TtsManager:
 
     @property
     def _site_packages(self):
+        if os.name == 'nt':
+            return self.root / 'runtime' / 'Lib' / 'site-packages'
         return self.root / 'runtime' / 'lib' / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'site-packages'
 
     def load_runtime(self):
@@ -112,7 +114,7 @@ class TtsManager:
                 raise backend.TtsError('missing-espeak', 409)
             if missing:
                 venv = self.root / 'runtime'
-                python = venv / 'bin' / 'python'
+                python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
                 if not python.is_file():
                     self._run([sys.executable, '-m', 'venv', str(venv)], log)
                 self._run([str(python), '-m', 'pip', 'install', '--only-binary=:all:',
@@ -166,10 +168,15 @@ class TtsManager:
                 temp = self.root / '.active.tmp'
                 temp.write_text(json.dumps({'model': model}))
                 temp.replace(self.root / 'active.json')
+                if hasattr(backend, 'unload'):
+                    backend.unload()
             elif action == 'remove':
                 active, _ = self.resolve()
                 if enabled and active == model:
                     raise backend.TtsError('model-active', 409)
+                # Ensure no in-flight synthesis is reading weights before deletion.
+                if hasattr(backend, 'unload'):
+                    backend.unload()
                 target = self.root / model
                 if target.is_dir():
                     shutil.rmtree(target)

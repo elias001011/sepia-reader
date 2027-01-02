@@ -21,12 +21,15 @@ class _FailOnceFoldersStorage extends StorageService {
   bool failFolders = false;
 
   @override
-  Future<void> saveFolders(List<LibraryFolder> folders) {
+  Future<void> saveFolders(
+    List<LibraryFolder> folders, {
+    List<LibraryFolder>? changed,
+  }) {
     if (failFolders) {
       failFolders = false;
       return Future.error(StateError('disk full'));
     }
-    return super.saveFolders(folders);
+    return super.saveFolders(folders, changed: changed);
   }
 }
 

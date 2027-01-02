@@ -20,10 +20,34 @@ class DesktopHeaderColors {
   static HeaderColors? _app;
   static HeaderColors? _reading;
   static Object? _readingOwner;
+  static Object? _titleOwner;
   static String? _lastSent;
+  static String? _lastTitle;
 
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+  static void setTitle(String title, {Object? owner}) {
+    if (!_supported) return;
+    if (owner != null) _titleOwner = owner;
+    final clean = title.trim().isEmpty ? 'Sépia' : title.trim();
+    if (clean == _lastTitle) return;
+    _lastTitle = clean;
+    unawaited(_sendTitle(clean));
+  }
+
+  static void clearTitle(Object owner) {
+    if (!identical(_titleOwner, owner)) return;
+    _titleOwner = null;
+    setTitle('Sépia');
+  }
+
+  static Future<void> _sendTitle(String title) async {
+    try {
+      await _channel.invokeMethod<void>('setTitle', title);
+    } on PlatformException catch (_) {
+    } on MissingPluginException catch (_) {}
+  }
 
   static void setApp(Color background, Color foreground) {
     _app = (background: background, foreground: foreground);
@@ -50,7 +74,9 @@ class DesktopHeaderColors {
     _app = null;
     _reading = null;
     _readingOwner = null;
+    _titleOwner = null;
     _lastSent = null;
+    _lastTitle = null;
   }
 
   static void _apply() {
@@ -110,10 +136,12 @@ class DesktopReaderHeader extends StatefulWidget {
   const DesktopReaderHeader({
     super.key,
     required this.paper,
+    this.title,
     required this.child,
   });
 
   final HeaderColors? paper;
+  final String? title;
   final Widget child;
 
   @override
@@ -136,6 +164,9 @@ class _DesktopReaderHeaderState extends State<DesktopReaderHeader> {
   @override
   void dispose() {
     DesktopHeaderColors.clearReading(this);
+    if (widget.title != null) {
+      DesktopHeaderColors.clearTitle(this);
+    }
     super.dispose();
   }
 
@@ -145,6 +176,12 @@ class _DesktopReaderHeaderState extends State<DesktopReaderHeader> {
       DesktopHeaderColors.clearReading(this);
     } else {
       DesktopHeaderColors.setReading(this, paper.background, paper.foreground);
+    }
+    final title = widget.title;
+    if (title != null) {
+      DesktopHeaderColors.setTitle(title, owner: this);
+    } else {
+      DesktopHeaderColors.clearTitle(this);
     }
   }
 

@@ -38,6 +38,36 @@ class DocumentSection {
 }
 
 final _headingPattern = RegExp(r'^(#{1,3})\s+(.*)$');
+final _htmlCommentPattern = RegExp(r'<!--.*?-->', dotAll: true);
+final _scriptStylePattern = RegExp(
+  r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>',
+  caseSensitive: false,
+  dotAll: true,
+);
+final _mathBlockPattern = RegExp(r'^\s*\$\$[\s\S]*?\$\$\s*$', multiLine: true);
+final _footnoteDefPattern = RegExp(
+  r'^\s{0,3}\[\^[^\]]+\]:\s*',
+  multiLine: true,
+);
+final _footnoteRefPattern = RegExp(r'\[\^[^\]]+\]');
+final _multiSpacePattern = RegExp(r'[ \t]+');
+final _newlinePadPattern = RegExp(r' *\n *');
+final _excessNewlinesPattern = RegExp(r'\n{3,}');
+final _rawHtmlTagPattern = RegExp(r'<[^>]+>');
+final _fenceMarkerPattern = RegExp(r'^\s{0,3}(`{3,}|~{3,})');
+
+/// Cached sections per document content/title/kind, matching `_chunkCache`.
+final Map<
+  String,
+  ({
+    String title,
+    String content,
+    bool isMarkdown,
+    List<DocumentSection> sections,
+  })
+>
+_sectionsCache = {};
+const int _maxSectionsCacheEntries = 32;
 
 /// The editor cuts editable slices only along `#`/`##`: a `###` subchapter
 /// is navigation, not a reason to split the text being typed.
@@ -51,72 +81,98 @@ final _editorHeadingPattern = RegExp(r'^(#{1,2})\s+(.*)$');
 /// comes back as one section covering the whole thing, so callers never
 /// have to special-case the empty list.
 List<DocumentSection> sectionsOf(LibraryDocument document) {
+  final cached = _sectionsCache[document.id];
+  if (cached != null &&
+      identical(cached.content, document.content) &&
+      cached.title == document.title &&
+      cached.isMarkdown == document.isMarkdown) {
+    return cached.sections;
+  }
+
   final chunks = chunksForDocument(document);
-  if (!document.isMarkdown) {
-    return [
-      DocumentSection(
-        title: document.title,
-        level: 0,
-        startChunk: 0,
-        endChunk: chunks.length,
-      ),
-    ];
-  }
-
-  final headings = <({int chunk, int level, String title})>[];
-  for (var i = 0; i < chunks.length; i++) {
-    final chunk = chunks[i];
-    final lineEnd = chunk.indexOf('\n');
-    final firstLine = (lineEnd < 0 ? chunk : chunk.substring(0, lineEnd))
-        .trimLeft();
-    final match = _headingPattern.firstMatch(firstLine);
-    if (match == null) continue;
-    final title = _stripInlineMarkdown(match.group(2)!).trim();
-    if (title.isEmpty) continue;
-    headings.add((chunk: i, level: match.group(1)!.length, title: title));
-  }
-
-  if (headings.isEmpty) {
-    return [
-      DocumentSection(
-        title: document.title,
-        level: 0,
-        startChunk: 0,
-        endChunk: chunks.length,
-      ),
-    ];
-  }
-
-  final sections = <DocumentSection>[];
-  // Text sitting above the first heading is its own opening section, so
-  // starting from the top does not silently skip an author's note.
-  if (headings.first.chunk > 0) {
-    sections.add(
-      DocumentSection(
-        title: document.title,
-        level: 0,
-        startChunk: 0,
-        endChunk: headings.first.chunk,
-      ),
-    );
-  }
-  for (var i = 0; i < headings.length; i++) {
-    // The section runs until the next heading that is not its subchapter.
-    var end = chunks.length;
-    for (var j = i + 1; j < headings.length; j++) {
-      if (headings[j].level <= headings[i].level) {
-        end = headings[j].chunk;
-        break;
-      }
+  List<DocumentSection> computeSections() {
+    if (!document.isMarkdown) {
+      return [
+        DocumentSection(
+          title: document.title,
+          level: 0,
+          startChunk: 0,
+          endChunk: chunks.length,
+        ),
+      ];
     }
-    sections.add(
-      DocumentSection(
-        title: headings[i].title,
-        level: headings[i].level,
-        startChunk: headings[i].chunk,
-        endChunk: end,
-      ),
-    );
+
+    final headings = <({int chunk, int level, String title})>[];
+    for (var i = 0; i < chunks.length; i++) {
+      final chunk = chunks[i];
+      final lineEnd = chunk.indexOf('\n');
+      final firstLine = (lineEnd < 0 ? chunk : chunk.substring(0, lineEnd))
+          .trimLeft();
+      final match = _headingPattern.firstMatch(firstLine);
+      if (match == null) continue;
+      final title = _stripInlineMarkdown(match.group(2)!).trim();
+      if (title.isEmpty) continue;
+      headings.add((chunk: i, level: match.group(1)!.length, title: title));
+    }
+
+    if (headings.isEmpty) {
+      return [
+        DocumentSection(
+          title: document.title,
+          level: 0,
+          startChunk: 0,
+          endChunk: chunks.length,
+        ),
+      ];
+    }
+
+    // Compute each heading's exclusive end chunk in O(H) using a monotonic stack.
+    final ends = List<int>.filled(headings.length, chunks.length);
+    final open = <int>[];
+    for (var i = 0; i < headings.length; i++) {
+      while (open.isNotEmpty &&
+          headings[open.last].level >= headings[i].level) {
+        ends[open.removeLast()] = headings[i].chunk;
+      }
+      open.add(i);
+    }
+
+    final sections = <DocumentSection>[];
+    // Text sitting above the first heading is its own opening section, so
+    // starting from the top does not silently skip an author's note.
+    if (headings.first.chunk > 0) {
+      sections.add(
+        DocumentSection(
+          title: document.title,
+          level: 0,
+          startChunk: 0,
+          endChunk: headings.first.chunk,
+        ),
+      );
+    }
+    for (var i = 0; i < headings.length; i++) {
+      sections.add(
+        DocumentSection(
+          title: headings[i].title,
+          level: headings[i].level,
+          startChunk: headings[i].chunk,
+          endChunk: ends[i],
+        ),
+      );
+    }
+    return List<DocumentSection>.unmodifiable(sections);
+  }
+
+  final sections = computeSections();
+  _sectionsCache.remove(document.id);
+  _sectionsCache[document.id] = (
+    title: document.title,
+    content: document.content,
+    isMarkdown: document.isMarkdown,
+    sections: sections,
+  );
+  if (_sectionsCache.length > _maxSectionsCacheEntries) {
+    _sectionsCache.remove(_sectionsCache.keys.first);
   }
   return sections;
 }
@@ -138,18 +194,11 @@ int chapterCountOf(List<DocumentSection> sections) =>
 /// code blocks and entities cannot be handled reliably by stripping markers.
 String speakableText(String markdown, {String linkDefinitions = ''}) {
   var source = markdown
-      .replaceAll(RegExp(r'<!--.*?-->', dotAll: true), '')
-      .replaceAll(
-        RegExp(
-          r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>',
-          caseSensitive: false,
-          dotAll: true,
-        ),
-        '',
-      )
-      .replaceAll(RegExp(r'^\s*\$\$[\s\S]*?\$\$\s*$', multiLine: true), '')
-      .replaceAll(RegExp(r'^\s{0,3}\[\^[^\]]+\]:\s*', multiLine: true), '')
-      .replaceAll(RegExp(r'\[\^[^\]]+\]'), '');
+      .replaceAll(_htmlCommentPattern, '')
+      .replaceAll(_scriptStylePattern, '')
+      .replaceAll(_mathBlockPattern, '')
+      .replaceAll(_footnoteDefPattern, '')
+      .replaceAll(_footnoteRefPattern, '');
   if (source.contains('[')) source += linkDefinitions;
   final parser = md.Document(
     extensionSet: md.ExtensionSet.gitHubWeb,
@@ -187,9 +236,9 @@ class _SpeechVisitor implements md.NodeVisitor {
 
   String get text => _output
       .toString()
-      .replaceAll(RegExp(r'[ \t]+'), ' ')
-      .replaceAll(RegExp(r' *\n *'), '\n')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .replaceAll(_multiSpacePattern, ' ')
+      .replaceAll(_newlinePadPattern, '\n')
+      .replaceAll(_excessNewlinesPattern, '\n\n')
       .trim();
 
   @override
@@ -221,7 +270,7 @@ class _SpeechVisitor implements md.NodeVisitor {
   @override
   void visitText(md.Text text) {
     // Raw HTML is a text node in Markdown's AST. Tags carry no spoken words.
-    _output.write(text.text.replaceAll(RegExp(r'<[^>]+>'), ''));
+    _output.write(text.text.replaceAll(_rawHtmlTagPattern, ''));
   }
 }
 
@@ -351,12 +400,34 @@ List<EditableSection> editableSectionsOf(
   }
   final headingStarts = <({int offset, String title})>[];
   var offset = 0;
+  String? activeFenceChar;
+  var activeFenceLen = 0;
   for (final line in content.split('\n')) {
-    final match = _editorHeadingPattern.firstMatch(line.trimLeft());
-    if (match != null) {
-      final title = _stripInlineMarkdown(match.group(2)!).trim();
-      if (title.isNotEmpty) {
-        headingStarts.add((offset: offset, title: title));
+    final fenceMatch = _fenceMarkerPattern.firstMatch(line);
+    if (fenceMatch != null) {
+      final marker = fenceMatch.group(1)!;
+      final char = marker[0];
+      final rest = line.substring(fenceMatch.end);
+      if (activeFenceChar == null) {
+        // CommonMark §4.5: backtick opening fences cannot contain backticks in
+        // their info string (so single-line ```code``` is not an unclosed fence).
+        if (char != '`' || !rest.contains('`')) {
+          activeFenceChar = char;
+          activeFenceLen = marker.length;
+        }
+      } else if (char == activeFenceChar &&
+          marker.length >= activeFenceLen &&
+          rest.trim().isEmpty) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+    } else if (activeFenceChar == null) {
+      final match = _editorHeadingPattern.firstMatch(line.trimLeft());
+      if (match != null) {
+        final title = _stripInlineMarkdown(match.group(2)!).trim();
+        if (title.isNotEmpty) {
+          headingStarts.add((offset: offset, title: title));
+        }
       }
     }
     offset += line.length + 1;

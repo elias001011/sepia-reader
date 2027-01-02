@@ -105,7 +105,9 @@ void main() {
       );
     },
   );
-  test('ElevenLabs uses header auth, explicit model and API speed', () async {
+  test('ElevenLabs uses header auth, explicit model, stable settings and stitches continuity', () async {
+    final payloads = <Map<String, dynamic>>[];
+    var seq = 0;
     final client = RemoteSpeechClient(
       const RemoteSpeechConfig(
         provider: 'elevenlabs',
@@ -118,15 +120,30 @@ void main() {
         expect(request.url.path, '/v1/text-to-speech/voice-id');
         expect(request.headers['xi-api-key'], 'eleven-secret');
         expect(request.url.toString(), isNot(contains('secret')));
-        expect(jsonDecode(request.body), {
-          'text': 'Olá…',
-          'model_id': 'eleven_multilingual_v2',
-          'voice_settings': {'speed': 1.1},
-        });
-        return http.Response.bytes(testWav(), 200);
+        payloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response.bytes(
+          testWav(),
+          200,
+          headers: {'request-id': 'req-${++seq}'},
+        );
       }),
     );
-    await client.synthesize('Olá…', 1.1);
+    await client.synthesize('Olá…', 1.1, nextText: 'Tudo bem?');
+    await client.synthesize('Tudo bem?', 1.1, previousText: 'Olá…');
+    expect(payloads[0], {
+      'text': 'Olá…',
+      'model_id': 'eleven_multilingual_v2',
+      'voice_settings': {
+        'speed': 1.1,
+        'stability': 0.65,
+        'similarity_boost': 0.80,
+        'style': 0.0,
+      },
+      'seed': 42,
+      'next_text': 'Tudo bem?',
+    });
+    expect(payloads[1]['previous_request_ids'], ['req-1']);
+    expect(payloads[1]['previous_text'], 'Olá…');
   });
   test('ElevenLabs models without explicit language support omit it', () async {
     final client = RemoteSpeechClient(

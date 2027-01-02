@@ -128,6 +128,9 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       backgroundColor: scheme.surfaceContainer,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
+        side: isAmoled
+            ? BorderSide(color: scheme.outlineVariant.withValues(alpha: .65))
+            : BorderSide.none,
         borderRadius: BorderRadius.circular(SepiaRadii.extraLarge),
       ),
     ),
@@ -167,7 +170,17 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       shadowColor: Colors.transparent,
       elevation: 0,
       modalElevation: 0,
-      modalBarrierColor: scheme.scrim.withValues(alpha: .36),
+      modalBarrierColor: scheme.scrim.withValues(alpha: isAmoled ? .62 : .36),
+      shape: isAmoled
+          ? RoundedRectangleBorder(
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: .6),
+              ),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(SepiaRadii.sheet),
+              ),
+            )
+          : null,
     ),
     floatingActionButtonTheme: const FloatingActionButtonThemeData(
       elevation: 1,
@@ -179,6 +192,9 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
       color: scheme.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
+        side: isAmoled
+            ? BorderSide(color: scheme.outlineVariant.withValues(alpha: .65))
+            : BorderSide.none,
         borderRadius: BorderRadius.circular(SepiaRadii.medium),
       ),
     ),
@@ -201,14 +217,17 @@ Color _foregroundFor(Color background) =>
 })
 _surfaceScale(Color background, {required bool isDark, required bool amoled}) {
   if (amoled) {
+    // Keep main and card/sheet/input surfaces pure black (#000000) so OLED
+    // pixels stay off; elevated borders (outlineVariant on sheets, dialogs,
+    // cards, inputs and menus) provide crisp visual separation.
     return (
       dim: Colors.black,
-      bright: Colors.black,
+      bright: const Color(0xFF1A1A1A),
       lowest: Colors.black,
       low: Colors.black,
       container: Colors.black,
       high: Colors.black,
-      highest: Colors.black,
+      highest: const Color(0xFF141414),
     );
   }
   if (isDark) {

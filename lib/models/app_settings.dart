@@ -305,4 +305,84 @@ class AppSettings {
       },
     );
   }
+
+  /// Value equality used by settings sheets to detect unsaved edits without
+  /// serializing the entire object to JSON on every frame.
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppSettings &&
+          libraryLayout == other.libraryLayout &&
+          librarySort == other.librarySort &&
+          librarySortAscending == other.librarySortAscending &&
+          showLibraryIntro == other.showLibraryIntro &&
+          keepScreenOn == other.keepScreenOn &&
+          localeCode == other.localeCode &&
+          themeMode == other.themeMode &&
+          seedColor.toARGB32() == other.seedColor.toARGB32() &&
+          appBackground.toARGB32() == other.appBackground.toARGB32() &&
+          darkAppBackground.toARGB32() == other.darkAppBackground.toARGB32() &&
+          amoledTheme == other.amoledTheme &&
+          readerBackground.toARGB32() == other.readerBackground.toARGB32() &&
+          readerText.toARGB32() == other.readerText.toARGB32() &&
+          readerFollowsTheme == other.readerFollowsTheme &&
+          autoHideReaderControls == other.autoHideReaderControls &&
+          customReaderBackground.toARGB32() ==
+              other.customReaderBackground.toARGB32() &&
+          customReaderText.toARGB32() == other.customReaderText.toARGB32() &&
+          readerFont == other.readerFont &&
+          readerFontSize == other.readerFontSize &&
+          readerLineHeight == other.readerLineHeight &&
+          readerWidth == other.readerWidth &&
+          syncEnabled == other.syncEnabled &&
+          syncServerUrl == other.syncServerUrl &&
+          syncToken == other.syncToken &&
+          ttsEnabled == other.ttsEnabled &&
+          ttsEngine == other.ttsEngine &&
+          ttsVoiceId == other.ttsVoiceId &&
+          ttsNeuralVoiceId == other.ttsNeuralVoiceId &&
+          ttsRate == other.ttsRate &&
+          ttsPitch == other.ttsPitch &&
+          uiScale == other.uiScale &&
+          checkForUpdates == other.checkForUpdates &&
+          sectionedEditing == other.sectionedEditing &&
+          settingsUpdatedAt?.toUtc() == other.settingsUpdatedAt?.toUtc();
+
+  @override
+  int get hashCode => Object.hashAll([
+    libraryLayout,
+    librarySort,
+    librarySortAscending,
+    showLibraryIntro,
+    keepScreenOn,
+    localeCode,
+    themeMode,
+    seedColor.toARGB32(),
+    appBackground.toARGB32(),
+    darkAppBackground.toARGB32(),
+    amoledTheme,
+    readerBackground.toARGB32(),
+    readerText.toARGB32(),
+    readerFollowsTheme,
+    autoHideReaderControls,
+    customReaderBackground.toARGB32(),
+    customReaderText.toARGB32(),
+    readerFont,
+    readerFontSize,
+    readerLineHeight,
+    readerWidth,
+    syncEnabled,
+    syncServerUrl,
+    syncToken,
+    ttsEnabled,
+    ttsEngine,
+    ttsVoiceId,
+    ttsNeuralVoiceId,
+    ttsRate,
+    ttsPitch,
+    uiScale,
+    checkForUpdates,
+    sectionedEditing,
+    settingsUpdatedAt?.toUtc(),
+  ]);
 }

@@ -7,7 +7,7 @@ import '../models/folder_import.dart';
 import 'folder_import_rules.dart';
 
 Future<FolderImportSelection?> pickDocumentFolder() async {
-  final selectedPath = await FilePicker.getDirectoryPath();
+  final selectedPath = await FilePicker.getDirectoryPath(dialogTitle: 'Sépia');
   if (selectedPath == null) return null;
 
   final directory = Directory(selectedPath);

@@ -466,14 +466,19 @@ class _RemoteSpeechSheetState extends State<RemoteSpeechSheet> {
                 child: Text(l10n.remoteEnableServer),
               ),
             TextButton(
-              onPressed: () => launchUrl(
-                Uri.parse(switch (_provider) {
-                  'azure' =>
-                    'https://azure.microsoft.com/pricing/details/speech/',
-                  'elevenlabs' => 'https://elevenlabs.io/pricing/api',
-                  _ => 'https://github.com/elias001011/sepia-reader/blob/main/docs/TTS-REMOTO.md',
-                }),
-              ),
+              onPressed: () async {
+                try {
+                  await launchUrl(
+                    Uri.parse(switch (_provider) {
+                      'azure' =>
+                        'https://azure.microsoft.com/pricing/details/speech/',
+                      'elevenlabs' => 'https://elevenlabs.io/pricing/api',
+                      _ => 'https://github.com/elias001011/sepia-reader/blob/main/docs/TTS-REMOTO.md',
+                    }),
+                    mode: LaunchMode.externalApplication,
+                  );
+                } catch (_) {}
+              },
               child: Text(
                 _provider == 'sepia'
                     ? l10n.remoteSetupGuide

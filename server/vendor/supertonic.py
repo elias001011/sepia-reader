@@ -128,8 +128,10 @@ class UnicodeProcessor:
         text_ids = np.zeros((len(text_list), text_ids_lengths.max()), dtype=np.int64)
         for i, text in enumerate(text_list):
             unicode_vals = self._text_to_unicode_values(text)
+            limit = len(self.indexer)
             text_ids[i, : len(unicode_vals)] = np.array(
-                [self.indexer[val] for val in unicode_vals], dtype=np.int64
+                [self.indexer[val] if val < limit else 0 for val in unicode_vals],
+                dtype=np.int64,
             )
         text_mask = self._get_text_mask(text_ids_lengths)
         return text_ids, text_mask

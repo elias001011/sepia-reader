@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -39,8 +38,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   }
 
   /// Whether anything here differs from what is stored.
-  bool get _isDirty =>
-      jsonEncode(_draft.toJson()) != jsonEncode(_base.toJson());
+  bool get _isDirty => _draft != _base;
 
   /// Kept after a success so a second tap cannot pop twice; see the settings
   /// sheet for why only a failure re-enables the button.
@@ -52,8 +50,12 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     try {
       await widget.controller.updateSettingsDraft(_draft, base: _base);
     } catch (_) {
-      if (mounted) setState(() => _applying = false);
-      rethrow;
+      if (mounted) {
+        setState(() => _applying = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(context.l10n.saveFailed)));
+      }
+      return;
     }
     if (mounted) Navigator.pop(context);
   }
@@ -182,6 +184,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           const SizedBox(height: 6),
           SheetChoiceField<String>(
             label: context.l10n.font,
+            deferTextStyle: true,
+            cacheExtent: 64,
             value:
                 [
                   ...readerFontChoices,
@@ -202,7 +206,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                   textStyle:
                       font != 'Sistema' &&
                           (BundledReaderFonts.isAvailable(font) ||
-                              CustomFonts.families.contains(font))
+                              CustomFonts.isLoaded(font))
                       ? TextStyle(fontFamily: font)
                       : null,
                 ),
@@ -375,7 +379,9 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
 
   Future<void> _importFont() async {
     try {
-      final family = await CustomFonts.import();
+      final family = await CustomFonts.import(
+        dialogTitle: context.l10n.importFont,
+      );
       if (mounted && family != null) {
         setState(() => _draft = _draft.copyWith(readerFont: family));
       }
@@ -396,7 +402,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       (p) => p.bg == _draft.readerBackground && p.text == _draft.readerText,
     );
     return SheetChoiceField<int>(
-      key: ValueKey('reader-theme-$_darkPresets-$selected'),
+      key: ValueKey('reader-theme-$_darkPresets'),
       label: context.l10n.presets,
       value: selected,
       choices: [

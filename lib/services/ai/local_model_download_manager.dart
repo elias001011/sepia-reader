@@ -57,6 +57,8 @@ class LocalModelDownloadManager
 
   @override
   Future<void> performDownload(LocalModelDownloadJob job) async {
+    var lastPercent = -1;
+    var lastNotifiedAt = DateTime.fromMillisecondsSinceEpoch(0);
     try {
       await engine.download(
         job.model,
@@ -64,7 +66,16 @@ class LocalModelDownloadManager
         onProgress: (received, total) {
           job.receivedBytes = received;
           job.totalBytes = total;
-          notifyListeners();
+          final percent = total > 0 ? ((received / total) * 100).round() : -1;
+          final now = DateTime.now();
+          final done = total > 0 && received >= total;
+          if (done ||
+              percent != lastPercent ||
+              now.difference(lastNotifiedAt).inMilliseconds >= 150) {
+            lastPercent = percent;
+            lastNotifiedAt = now;
+            notifyListeners();
+          }
         },
       );
     } on SummaryException catch (error) {

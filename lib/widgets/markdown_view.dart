@@ -464,7 +464,19 @@ class DocumentView extends StatelessWidget {
         ),
       ),
     );
-    final syntaxHighlighter = SepiaSyntaxHighlighter(baseColor: readerText);
+    final isDarkPaper =
+        ThemeData.estimateBrightnessForColor(readerBackground) ==
+        Brightness.dark;
+    final syntaxHighlighter = SepiaSyntaxHighlighter(
+      baseColor: readerText,
+      isDark: isDarkPaper,
+    );
+    final codeBuilders = <String, MarkdownElementBuilder>{
+      'code': DiagramAwareCodeBuilder(
+        textColor: readerText,
+        fontSize: settings.readerFontSize,
+      ),
+    };
 
     // Each chunk is its own widget in the list, so the vertical rhythm that
     // a single markdown widget would have produced between its blocks has
@@ -504,8 +516,7 @@ class DocumentView extends StatelessWidget {
         }
         // A heading opens a section, and wants more air above it than
         // between two paragraphs — but not at the very top of the document.
-        final startsSection =
-            index > 0 && RegExp(r'^\s{0,3}#{1,6}\s').hasMatch(chunk);
+        final startsSection = index > 0 && _headingChunkPattern.hasMatch(chunk);
         return Padding(
           padding: EdgeInsets.only(
             top: startsSection ? blockSpacing * 1.6 : 0,
@@ -520,12 +531,7 @@ class DocumentView extends StatelessWidget {
                 softLineBreak: true,
                 syntaxHighlighter: syntaxHighlighter,
                 styleSheet: markdownStyle,
-                builders: {
-                  'code': DiagramAwareCodeBuilder(
-                    textColor: readerText,
-                    fontSize: settings.readerFontSize,
-                  ),
-                },
+                builders: codeBuilders,
               ),
             ),
           ),
@@ -648,12 +654,37 @@ bool isCodeExtension(String extension) => const {
   'xml',
 }.contains(extension);
 
+final _headingChunkPattern = RegExp(r'^\s{0,3}#{1,6}\s');
+final _codeJsonPattern = RegExp(r'^\s*[\[{]');
+final _codeXmlPattern = RegExp(r'^\s*<[/!?A-Za-z]');
+final _codeSqlPattern = RegExp(
+  r'\b(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b',
+  caseSensitive: false,
+);
+final _codeBashPattern = RegExp(r'\b(echo|fi|done|esac)\b');
+final _codePythonPattern = RegExp(
+  r'^\s*(def|from|import)\s+\w+',
+  multiLine: true,
+);
+final _codeDartPattern = RegExp(
+  r'\b(void main|Widget build|Future<|StatelessWidget|StatefulWidget)\b',
+);
+final _codeJsPattern = RegExp(r'\b(function|let|const|var)\b|=>');
+final _codeYamlPattern = RegExp(r'^[\w.-]+:\s*\S+', multiLine: true);
+final _codeCssPattern = RegExp(r'[^{}]+\{\s*[\w-]+\s*:', multiLine: true);
+
+final Map<(String, int, bool), TextSpan> _markdownCodeCache = {};
+final Map<(String, String, int, bool), List<TextSpan>> _codeLinesCache = {};
+const int _maxHighlightCacheEntries = 64;
+
 TextSpan highlightedSpan(
   String source,
   String language,
   Color baseColor,
-  double fontSize,
-) {
+  double fontSize, {
+  bool? isDark,
+}) {
+  final dark = isDark ?? baseColor.computeLuminance() > .5;
   final normalized = switch (language) {
     'js' => 'javascript',
     'ts' => 'typescript',
@@ -671,105 +702,96 @@ TextSpan highlightedSpan(
       fontSize: fontSize * .82,
       height: 1.65,
     ),
-    children: _nodes(result.nodes ?? const [], baseColor),
+    children: _nodes(result.nodes ?? const [], baseColor, dark: dark),
   );
 }
 
-List<TextSpan> _nodes(List<hl.Node> nodes, Color baseColor) =>
-    nodes.map((node) {
-      final style = _tokenStyle(node.className, baseColor);
-      if (node.value != null) return TextSpan(text: node.value, style: style);
-      return TextSpan(
-        style: style,
-        children: _nodes(node.children ?? const [], baseColor),
-      );
-    }).toList();
+List<TextSpan> _nodes(
+  List<hl.Node> nodes,
+  Color baseColor, {
+  required bool dark,
+}) => nodes.map((node) {
+  final style = _tokenStyle(node.className, baseColor, dark: dark);
+  if (node.value != null) return TextSpan(text: node.value, style: style);
+  return TextSpan(
+    style: style,
+    children: _nodes(node.children ?? const [], baseColor, dark: dark),
+  );
+}).toList();
 
-TextStyle _tokenStyle(String? token, Color base) => TextStyle(
-  color: switch (token) {
-    'keyword' || 'selector-tag' || 'title' =>
-      base.computeLuminance() > .5
-          ? const Color(0xFFFF9DCD)
-          : const Color(0xFF9C1A63),
-    'string' || 'attribute' || 'addition' =>
-      base.computeLuminance() > .5
-          ? const Color(0xFFB8E986)
-          : const Color(0xFF3B6F1D),
-    'number' || 'literal' || 'variable' =>
-      base.computeLuminance() > .5
-          ? const Color(0xFFFFC875)
-          : const Color(0xFF925600),
-    'comment' || 'quote' => base.withValues(alpha: .52),
-    'built_in' || 'type' || 'class' =>
-      base.computeLuminance() > .5
-          ? const Color(0xFF8DD8FF)
-          : const Color(0xFF00658A),
-    'meta' || 'tag' =>
-      base.computeLuminance() > .5
-          ? const Color(0xFFC8B6FF)
-          : const Color(0xFF5B3A9B),
-    _ => base,
-  },
-);
+TextStyle _tokenStyle(String? token, Color base, {required bool dark}) =>
+    TextStyle(
+      color: switch (token) {
+        'keyword' ||
+        'selector-tag' ||
+        'title' => dark ? const Color(0xFFFF9DCD) : const Color(0xFF9C1A63),
+        'string' ||
+        'attribute' ||
+        'addition' => dark ? const Color(0xFFB8E986) : const Color(0xFF3B6F1D),
+        'number' ||
+        'literal' ||
+        'variable' => dark ? const Color(0xFFFFC875) : const Color(0xFF925600),
+        'comment' || 'quote' => base.withValues(alpha: .52),
+        'built_in' ||
+        'type' ||
+        'class' => dark ? const Color(0xFF8DD8FF) : const Color(0xFF00658A),
+        'meta' ||
+        'tag' => dark ? const Color(0xFFC8B6FF) : const Color(0xFF5B3A9B),
+        _ => base,
+      },
+    );
 
 Color _accent(Color background) => background.computeLuminance() < .4
     ? const Color(0xFFFFC987)
     : const Color(0xFF85552F);
 
 class SepiaSyntaxHighlighter extends SyntaxHighlighter {
-  SepiaSyntaxHighlighter({required this.baseColor});
+  SepiaSyntaxHighlighter({required this.baseColor, this.isDark});
   final Color baseColor;
+  final bool? isDark;
   @override
   TextSpan format(String source) {
+    final dark = isDark ?? baseColor.computeLuminance() > .5;
+    final key = (source, baseColor.toARGB32(), dark);
+    final cached = _markdownCodeCache[key];
+    if (cached != null) return cached;
     final style = TextStyle(fontFamily: 'Roboto Mono', color: baseColor);
     final language = _detectMarkdownCodeLanguage(source);
-    if (language == null) return TextSpan(text: source, style: style);
-    try {
-      final result = hl.highlight.parse(source, language: language);
-      return TextSpan(
-        style: style,
-        children: _nodes(result.nodes ?? const [], baseColor),
-      );
-    } catch (_) {
-      return TextSpan(text: source, style: style);
+    TextSpan span;
+    if (language == null) {
+      span = TextSpan(text: source, style: style);
+    } else {
+      try {
+        final result = hl.highlight.parse(source, language: language);
+        span = TextSpan(
+          style: style,
+          children: _nodes(result.nodes ?? const [], baseColor, dark: dark),
+        );
+      } catch (_) {
+        span = TextSpan(text: source, style: style);
+      }
     }
+    _markdownCodeCache[key] = span;
+    if (_markdownCodeCache.length > _maxHighlightCacheEntries) {
+      _markdownCodeCache.remove(_markdownCodeCache.keys.first);
+    }
+    return span;
   }
 }
 
 String? _detectMarkdownCodeLanguage(String source) {
   final trimmed = source.trimLeft();
-  if (RegExp(r'^\s*[\[{]').hasMatch(trimmed)) return 'json';
-  if (RegExp(r'^\s*<[/!?A-Za-z]').hasMatch(trimmed)) return 'xml';
-  if (RegExp(
-    r'\b(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b',
-    caseSensitive: false,
-  ).hasMatch(source)) {
-    return 'sql';
-  }
-  if (trimmed.startsWith('#!') ||
-      RegExp(r'\b(echo|fi|done|esac)\b').hasMatch(source)) {
+  if (_codeJsonPattern.hasMatch(trimmed)) return 'json';
+  if (_codeXmlPattern.hasMatch(trimmed)) return 'xml';
+  if (_codeSqlPattern.hasMatch(source)) return 'sql';
+  if (trimmed.startsWith('#!') || _codeBashPattern.hasMatch(source)) {
     return 'bash';
   }
-  if (RegExp(
-    r'^\s*(def|from|import)\s+\w+',
-    multiLine: true,
-  ).hasMatch(source)) {
-    return 'python';
-  }
-  if (RegExp(
-    r'\b(void main|Widget build|Future<|StatelessWidget|StatefulWidget)\b',
-  ).hasMatch(source)) {
-    return 'dart';
-  }
-  if (RegExp(r'\b(function|let|const|var)\b|=>').hasMatch(source)) {
-    return 'javascript';
-  }
-  if (RegExp(r'^[\w.-]+:\s*\S+', multiLine: true).hasMatch(source)) {
-    return 'yaml';
-  }
-  if (RegExp(r'[^{}]+\{\s*[\w-]+\s*:', multiLine: true).hasMatch(source)) {
-    return 'css';
-  }
+  if (_codePythonPattern.hasMatch(source)) return 'python';
+  if (_codeDartPattern.hasMatch(source)) return 'dart';
+  if (_codeJsPattern.hasMatch(source)) return 'javascript';
+  if (_codeYamlPattern.hasMatch(source)) return 'yaml';
+  if (_codeCssPattern.hasMatch(source)) return 'css';
   return null;
 }
 
@@ -835,6 +857,7 @@ class CodeViewer extends StatelessWidget {
               chunks[index],
               document.extension,
               scheme.onSurface,
+              isDark: scheme.brightness == Brightness.dark,
             );
             return SelectionBlock(
               key: ValueKey(index),
@@ -928,8 +951,13 @@ TextSpan _highlightCodeMatch(TextSpan line, DocumentMatch match, Color color) {
 List<TextSpan> highlightedLines(
   String source,
   String extension,
-  Color baseColor,
-) {
+  Color baseColor, {
+  bool? isDark,
+}) {
+  final dark = isDark ?? baseColor.computeLuminance() > .5;
+  final cacheKey = (source, extension, baseColor.toARGB32(), dark);
+  final cached = _codeLinesCache[cacheKey];
+  if (cached != null) return cached;
   const style = TextStyle(
     fontFamily: 'Roboto Mono',
     fontSize: 13.5,
@@ -938,7 +966,14 @@ List<TextSpan> highlightedLines(
   final pieces = <({String text, TextStyle? style})>[];
   if (isCodeExtension(extension)) {
     _flatten(
-      highlightedSpan(source, extension, baseColor, 16.5).children ?? const [],
+      highlightedSpan(
+            source,
+            extension,
+            baseColor,
+            16.5,
+            isDark: dark,
+          ).children ??
+          const [],
       pieces,
     );
   } else {
@@ -969,6 +1004,10 @@ List<TextSpan> highlightedLines(
       children: current,
     ),
   );
+  _codeLinesCache[cacheKey] = lines;
+  if (_codeLinesCache.length > _maxHighlightCacheEntries) {
+    _codeLinesCache.remove(_codeLinesCache.keys.first);
+  }
   return lines;
 }
 

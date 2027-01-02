@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../models/app_settings.dart';
@@ -114,7 +115,19 @@ class AppController extends ChangeNotifier {
   /// and the job actually starting. Without this reservation, two
   /// rapid sends both pass the check while the first question is being
   /// saved and the question lands twice.
-  final Set<String> _aiChatStarting = {};
+  final Map<String, Object> _aiChatStarting = {};
+
+  bool _claimAiChatStart(String id, Object token) {
+    if (_aiChatStarting.containsKey(id)) return false;
+    _aiChatStarting[id] = token;
+    return true;
+  }
+
+  void _releaseAiChatStart(String id, Object token) {
+    if (identical(_aiChatStarting[id], token)) {
+      _aiChatStarting.remove(id);
+    }
+  }
 
   /// Documents an in-flight attach-context job touches besides its main
   /// document (the chosen ones, whose summaries it may generate), keyed
@@ -299,21 +312,25 @@ class AppController extends ChangeNotifier {
     // "Empty" means no *live* documents: a library whose documents were all
     // deleted should still get the welcome document back.
     if (live(_documents).isEmpty) {
-      final now = _nextMutationTime();
+      final existing = _documents.indexWhere(
+        (document) => document.id == welcomeDocumentId,
+      );
+      // A brand-new install stamps the welcome doc at a fixed historical
+      // epoch so a remote deletion tombstone from another synced device
+      // always beats it instead of resurrecting the welcome doc everywhere.
+      // Re-seeding locally after deleting everything on this device uses the
+      // current clock so reopening an emptied local library still brings it back.
+      final timestamp = existing == -1
+          ? DateTime.utc(2000, 1, 1)
+          : _nextMutationTime();
       final isEnglish = _usesEnglish;
       final welcome = LibraryDocument(
         id: welcomeDocumentId,
         title: isEnglish ? 'Welcome to Sépia' : 'Bem-vindo ao Sépia',
         extension: 'md',
-        createdAt: now,
-        updatedAt: now,
+        createdAt: timestamp,
+        updatedAt: timestamp,
         content: isEnglish ? _welcomeDocumentEn : _welcomeDocumentPt,
-      );
-      // Replace rather than append: a tombstoned copy from an earlier
-      // emptying is still in the list, and two records with the same id
-      // would make the merge's behaviour depend on their order.
-      final existing = _documents.indexWhere(
-        (document) => document.id == welcomeDocumentId,
       );
       if (existing == -1) {
         _documents.add(welcome);
@@ -621,11 +638,14 @@ class AppController extends ChangeNotifier {
     }
     if (doomedFolders.isEmpty && doomedDocuments.isEmpty) return;
     _cancelAiJobsFor(doomedDocuments);
+    final changedFolders = <LibraryFolder>[];
     for (var i = 0; i < _folders.length; i++) {
       if (doomedFolders.contains(_folders[i].id) && !_folders[i].isDeleted) {
         _folders[i] = _folders[i].copyWith(updatedAt: now, deletedAt: now);
+        changedFolders.add(_folders[i]);
       }
     }
+    final changedDocuments = <LibraryDocument>[];
     for (var i = 0; i < _documents.length; i++) {
       if (doomedDocuments.contains(_documents[i].id) &&
           !_documents[i].isDeleted) {
@@ -634,6 +654,7 @@ class AppController extends ChangeNotifier {
           updatedAt: now,
           deletedAt: now,
         );
+        changedDocuments.add(_documents[i]);
       }
     }
     for (var i = 0; i < _bookmarks.length; i++) {
@@ -645,8 +666,8 @@ class AppController extends ChangeNotifier {
     _tombstoneSummaries(doomedDocuments, now);
     final changedChats = _tombstoneAiChats(doomedDocuments, now);
     await Future.wait([
-      _persistFolders(),
-      _persistDocuments(),
+      _persistFolders(changed: changedFolders),
+      _persistDocuments(changed: changedDocuments),
       _persistBookmarks(),
       _persistSummaries(),
       _persistAiChats(changed: changedChats),
@@ -1194,14 +1215,15 @@ class AppController extends ChangeNotifier {
         provider = 'local';
         model = localModel.label;
       } else {
-        text = await (client ?? GeminiSummaryClient()).summarize(
-          document,
-          config: effective,
-          localeTag: localeTag,
-          cancelToken: token,
-          onProgress: onProgress,
-          beforeSend: _geminiSendGuard(effective),
-        );
+        text = await (client ?? GeminiSummaryClient(client: _aiHttpClient))
+            .summarize(
+              document,
+              config: effective,
+              localeTag: localeTag,
+              cancelToken: token,
+              onProgress: onProgress,
+              beforeSend: _geminiSendGuard(effective),
+            );
         provider = 'gemini';
         model = effective.geminiModel.trim();
       }
@@ -1441,7 +1463,7 @@ class AppController extends ChangeNotifier {
         generateWithPrefix: null,
       );
     }
-    final gemini = client ?? GeminiSummaryClient();
+    final gemini = client ?? GeminiSummaryClient(client: _aiHttpClient);
     final guard = _geminiSendGuard(config);
     Future<String> generate(String prompt) => gemini.generateText(
       config,
@@ -1507,8 +1529,9 @@ class AppController extends ChangeNotifier {
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) async {
+    final startToken = Object();
     if (aiChatGeneration.isRunning(document.id) ||
-        !_aiChatStarting.add(document.id)) {
+        !_claimAiChatStart(document.id, startToken)) {
       return false;
     }
     try {
@@ -1524,7 +1547,7 @@ class AppController extends ChangeNotifier {
         localEngine: localEngine,
       );
     } finally {
-      _aiChatStarting.remove(document.id);
+      _releaseAiChatStart(document.id, startToken);
     }
   }
 
@@ -1655,8 +1678,9 @@ class AppController extends ChangeNotifier {
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) async {
+    final startToken = Object();
     if (aiChatGeneration.isRunning(document.id) ||
-        !_aiChatStarting.add(document.id)) {
+        !_claimAiChatStart(document.id, startToken)) {
       return null;
     }
     try {
@@ -1667,9 +1691,10 @@ class AppController extends ChangeNotifier {
         chosen: chosen,
         client: client,
         localEngine: localEngine,
+        startToken: startToken,
       );
     } finally {
-      _aiChatStarting.remove(document.id);
+      _releaseAiChatStart(document.id, startToken);
     }
   }
 
@@ -1768,6 +1793,7 @@ class AppController extends ChangeNotifier {
     required AiSummaryConfig config,
     required String localeTag,
     required List<LibraryDocument> chosen,
+    required Object startToken,
     GeminiSummaryClient? client,
     LocalSummaryEngine? localEngine,
   }) async {
@@ -2015,6 +2041,8 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       // Re-ask the last question with the new context, in the same job
       // so closing the window keeps the whole flow running.
+      token.throwIfCancelled();
+      if (!_documentUnchanged(document)) return false;
       final lastQuestion = aiChatForDocument(document.id)?.lastUserMessage;
       if (lastQuestion == null) return true;
       final updatedChat = aiChatForDocument(document.id)!;
@@ -2075,6 +2103,10 @@ class AppController extends ChangeNotifier {
         ),
       );
     });
+    // The job has now started; release our own start-guard lock immediately
+    // so a subsequent cancel/delete + immediate retry is not blocked for up
+    // to 50 ms by the status polling loop below.
+    _releaseAiChatStart(document.id, startToken);
     // The plan is known once the job reaches the attach step; wait for
     // the job to settle so the caller can report over-budget titles.
     // The job itself keeps running above the window either way — this
@@ -2323,12 +2355,16 @@ class AppController extends ChangeNotifier {
     };
   }
 
+  final http.Client _aiHttpClient = http.Client();
+
   @override
   void dispose() {
     voiceDownloads.dispose();
     localModelDownloads.dispose();
     summaryGeneration.dispose();
     aiChatGeneration.dispose();
+    _storage.close();
+    _aiHttpClient.close();
     super.dispose();
   }
 
@@ -2379,9 +2415,9 @@ class AppController extends ChangeNotifier {
     return _storage.saveDocuments(_documents, changed: changed);
   }
 
-  Future<void> _persistFolders() {
+  Future<void> _persistFolders({List<LibraryFolder>? changed}) {
     _visibleFolders = null;
-    return _storage.saveFolders(_folders);
+    return _storage.saveFolders(_folders, changed: changed);
   }
 
   Future<void> _persistBookmarks() => _storage.saveBookmarks(_bookmarks);

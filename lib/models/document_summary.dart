@@ -5,13 +5,37 @@ import 'package:crypto/crypto.dart';
 import 'library_document.dart';
 import 'syncable.dart';
 
+final Map<String, ({String title, String content, String hash})>
+_sourceHashCache = {};
+const int _maxSourceHashCacheEntries = 256;
+
 /// Fingerprint of the exact document version a summary was made from.
 ///
 /// The title is part of it: renaming a document can change what a faithful
 /// summary should call it, so a rename also marks the summary as stale.
-String documentSummarySourceHash(LibraryDocument document) => sha256
-    .convert(utf8.encode('${document.title}\u0000${document.content}'))
-    .toString();
+/// Cached by document id and exact string identity so opening AI context or
+/// batch sheets does not re-hash the entire library synchronously.
+String documentSummarySourceHash(LibraryDocument document) {
+  final cached = _sourceHashCache[document.id];
+  if (cached != null &&
+      identical(cached.title, document.title) &&
+      identical(cached.content, document.content)) {
+    return cached.hash;
+  }
+  final hash = sha256
+      .convert(utf8.encode('${document.title}\u0000${document.content}'))
+      .toString();
+  _sourceHashCache.remove(document.id);
+  _sourceHashCache[document.id] = (
+    title: document.title,
+    content: document.content,
+    hash: hash,
+  );
+  if (_sourceHashCache.length > _maxSourceHashCacheEntries) {
+    _sourceHashCache.remove(_sourceHashCache.keys.first);
+  }
+  return hash;
+}
 
 /// A saved AI summary of one document.
 ///

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -63,6 +62,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
   /// invalidates the list instead of auditioning the old one.
   String? _voicesLocale;
   bool _loadingVoices = false;
+  List<TtsVoice>? _voiceChoicesSource;
+  String? _voiceChoicesAutoLabel;
+  List<SheetChoice<String>> _cachedVoiceChoices = const [];
 
   String? _appVersion;
   AppUpdate? _update;
@@ -124,8 +126,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     final draft = _draft.copyWith(
       syncServerUrl: _serverUrlController.text.trim(),
     );
-    return jsonEncode(draft.toJson()) != jsonEncode(_base.toJson()) ||
-        _wipeServerOnSave;
+    return draft != _base || _wipeServerOnSave;
   }
 
   /// Closing with unsaved changes asks rather than silently discarding them.
@@ -422,8 +423,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
               context,
               value: 'system',
               title: context.l10n.ttsEngineSystem,
-              description: context.l10n.ttsEngineSystemDescription,
-              enabled: true,
+              description: SystemTtsEngine.isSupportedOnPlatform
+                  ? context.l10n.ttsEngineSystemDescription
+                  : context.l10n.ttsNoVoices,
+              enabled: SystemTtsEngine.isSupportedOnPlatform,
             ),
             // Sépia Lite ships without the on-device neural stack, so on a
             // phone this option can never be enabled — hide it rather than
@@ -467,7 +470,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
               onPitchChanged: (value) =>
                   setState(() => _draft = _draft.copyWith(ttsPitch: value)),
             ),
-            if (!_usingNeural && !_usingRemote) ...[
+            if (!_usingNeural &&
+                !_usingRemote &&
+                SystemTtsEngine.isSupportedOnPlatform) ...[
               const SizedBox(height: 6),
               OutlinedButton.icon(
                 onPressed: _previewVoice,
@@ -840,33 +845,39 @@ class _SettingsSheetState extends State<SettingsSheet> {
   }) {
     final selected = _draft.ttsEngine == value && enabled;
     final scheme = Theme.of(context).colorScheme;
-    return Opacity(
-      opacity: enabled ? 1 : .5,
-      child: Card(
-        elevation: 0,
-        margin: const EdgeInsets.only(bottom: 8),
-        color: selected
-            ? scheme.secondaryContainer
-            : scheme.surfaceContainerLow,
-        child: ListTile(
-          leading: Icon(
-            selected
-                ? Icons.radio_button_checked_rounded
-                : Icons.radio_button_unchecked_rounded,
-            color: selected ? scheme.primary : scheme.outline,
-          ),
-          title: Text(title),
-          subtitle: Text(
-            description,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          onTap: enabled
-              ? () {
-                  setState(() => _draft = _draft.copyWith(ttsEngine: value));
-                  _maybeLoadVoices();
-                }
-              : null,
+    final mutedText = scheme.onSurface.withValues(alpha: .5);
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 8),
+      color: selected
+          ? scheme.secondaryContainer
+          : enabled
+          ? scheme.surfaceContainerLow
+          : scheme.surfaceContainerLow.withValues(alpha: .6),
+      child: ListTile(
+        enabled: enabled,
+        leading: Icon(
+          selected
+              ? Icons.radio_button_checked_rounded
+              : Icons.radio_button_unchecked_rounded,
+          color: selected
+              ? scheme.primary
+              : enabled
+              ? scheme.outline
+              : scheme.outline.withValues(alpha: .5),
         ),
+        title: Text(title, style: enabled ? null : TextStyle(color: mutedText)),
+        subtitle: Text(
+          description,
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: enabled ? null : mutedText),
+        ),
+        onTap: enabled
+            ? () {
+                setState(() => _draft = _draft.copyWith(ttsEngine: value));
+                _maybeLoadVoices();
+              }
+            : null,
       ),
     );
   }
@@ -898,13 +909,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
       );
     }
     final known = voices.any((voice) => voice.id == _draft.ttsVoiceId);
-    return SheetChoiceField<String>(
-      label: context.l10n.ttsVoice,
-      value: known ? _draft.ttsVoiceId : '',
-      choices: [
+    final autoLabel = context.l10n.ttsVoiceAuto;
+    if (!identical(_voiceChoicesSource, voices) ||
+        _voiceChoicesAutoLabel != autoLabel) {
+      _voiceChoicesSource = voices;
+      _voiceChoicesAutoLabel = autoLabel;
+      _cachedVoiceChoices = [
         SheetChoice(
           value: '',
-          label: context.l10n.ttsVoiceAuto,
+          label: autoLabel,
           icon: Icons.auto_awesome_rounded,
         ),
         for (final voice in voices)
@@ -913,7 +926,12 @@ class _SettingsSheetState extends State<SettingsSheet> {
             label: '${voice.locale} · ${voice.name}',
             icon: Icons.record_voice_over_rounded,
           ),
-      ],
+      ];
+    }
+    return SheetChoiceField<String>(
+      label: context.l10n.ttsVoice,
+      value: known ? _draft.ttsVoiceId : '',
+      choices: _cachedVoiceChoices,
       onChanged: (value) =>
           setState(() => _draft = _draft.copyWith(ttsVoiceId: value)),
     );

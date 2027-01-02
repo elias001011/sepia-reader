@@ -124,6 +124,7 @@ class _ServerUpdateSectionState extends State<ServerUpdateSection> {
   @override
   void dispose() {
     _debounce?.cancel();
+    if (widget.updater == null) _updater.close();
     super.dispose();
   }
 
@@ -245,9 +246,11 @@ class _ServerUpdateSectionState extends State<ServerUpdateSection> {
         version: latest,
       );
       if (!mounted || generation != _generation) return;
-      setState(() => _phase = _Phase.restarting);
-      await _updater.waitForVersion(widget.serverUrl, latest);
-      if (!mounted || generation != _generation) return;
+      if (!_updater.lastUpdateConfirmed) {
+        setState(() => _phase = _Phase.restarting);
+        await _updater.waitForVersion(widget.serverUrl, latest);
+        if (!mounted || generation != _generation) return;
+      }
       setState(() {
         _phase = _Phase.done;
         _health = ServerHealth(

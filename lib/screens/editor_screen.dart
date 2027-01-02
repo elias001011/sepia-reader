@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show kPrimaryButton;
@@ -22,6 +23,7 @@ import '../services/document_sections.dart';
 import '../services/html_preview.dart';
 import '../services/tts/reading_voice_engines.dart';
 import '../services/tts/remote_speech_client.dart';
+import '../services/tts/system_tts_engine.dart';
 import '../services/tts/tts_playback.dart';
 import '../state/app_controller.dart';
 import '../theme/sepia_motion.dart';
@@ -531,6 +533,14 @@ class _EditorScreenState extends State<EditorScreen>
 
   void _refresh() {
     if (!mounted) return;
+    if (_stored == null) {
+      // Document was deleted remotely while open: clear the reading snapshot
+      // and release TTS so an open sheet cannot start orphan audio/bookmarks.
+      _readerSourceSnapshot = null;
+      unawaited(_tts?.release());
+      setState(() {});
+      return;
+    }
     _prepareReaderFont();
     unawaited(_updateWakeLock());
     final autoHide = widget.controller.settings.autoHideReaderControls;
@@ -971,7 +981,8 @@ class _EditorScreenState extends State<EditorScreen>
       // ways this app cannot fix. Silence is the wrong answer to "read this to
       // me"; falling back to the platform voice and saying so is not.
       if (result == TtsStartResult.failed &&
-          _engineKey != ReadingVoiceEngine.system) {
+          _engineKey != ReadingVoiceEngine.system &&
+          SystemTtsEngine.isSupportedOnPlatform) {
         debugPrint(
           'sepia: speech engine failed, falling back: ${controller.error}',
         );
@@ -1002,16 +1013,22 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
+  bool _wakeLockActive = false;
+
   Future<void> _updateWakeLock({bool? resumed}) async {
     final active =
         resumed ??
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    final want =
+        active && _readingMode && widget.controller.settings.keepScreenOn;
+    // Only toggle when state changes: on Linux, wakelock_plus opens a new
+    // D-Bus Inhibit handle on every enable=true call without closing prior ones.
+    if (want == _wakeLockActive) return;
+    _wakeLockActive = want;
     try {
-      await WakelockPlus.toggle(
-        enable:
-            active && _readingMode && widget.controller.settings.keepScreenOn,
-      );
+      await WakelockPlus.toggle(enable: want);
     } catch (error) {
+      _wakeLockActive = false;
       debugPrint('sepia: screen wake lock unavailable: $error');
     }
   }
@@ -1019,6 +1036,7 @@ class _EditorScreenState extends State<EditorScreen>
   void _enterReadingMode() {
     if (_stored == null) return;
     _closeFind(restoreFocus: false);
+    if (_dirty.value) unawaited(_save());
     _screenFocus.requestFocus();
     // Reuse one source object for the whole reading session so the
     // identity-keyed Markdown chunk cache survives bookmark/chapter actions.
@@ -1053,6 +1071,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Future<void> _addBookmarkHere() async {
+    if (_stored == null) return;
     final top = _topVisibleChunk;
     if (top == null) return;
     final chunks = chunksForDocument(_readerDocument);
@@ -1079,8 +1098,10 @@ class _EditorScreenState extends State<EditorScreen>
   /// The AI button in reading mode: the summary window of the open
   /// document (which itself offers the chat). If the AI is off, that
   /// window already offers to configure it.
-  void _openAiSummary() {
-    showAppSheet<void>(
+  Future<void> _openAiSummary() async {
+    if (_dirty.value) await _save();
+    if (!mounted) return;
+    await showAppSheet<void>(
       context: context,
       builder: (_) => DocumentSummarySheet(
         controller: widget.controller,
@@ -1089,8 +1110,10 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  void _askAiAboutSelection(String excerpt) {
-    showAppSheet<void>(
+  Future<void> _askAiAboutSelection(String excerpt) async {
+    if (_dirty.value) await _save();
+    if (!mounted) return;
+    await showAppSheet<void>(
       context: context,
       builder: (_) => DocumentAiChatSheet(
         controller: widget.controller,
@@ -1178,7 +1201,13 @@ class _EditorScreenState extends State<EditorScreen>
         skipTraversal: true,
         child: ValueListenableBuilder<bool>(
           valueListenable: _dirty,
-          child: _readingMode ? _readerOnly(context) : _editorScaffold(context),
+          child: DesktopReaderHeader(
+            paper: _readingMode ? _readerPaper(context) : null,
+            title: _windowTitle,
+            child: _readingMode
+                ? _readerScaffold(context)
+                : _editorScaffold(context),
+          ),
           builder: (context, dirty, child) => PopScope(
             canPop: !dirty && _findTarget == null,
             onPopInvokedWithResult: (didPop, _) {
@@ -1476,7 +1505,21 @@ class _EditorScreenState extends State<EditorScreen>
       const SingleActivator(LogicalKeyboardKey.f4, includeRepeats: false):
           _showReaderControls,
       primaryShortcut(LogicalKeyboardKey.keyL): _openListenSheet,
-      primaryShortcut(LogicalKeyboardKey.comma): _openSpeechSettings,
+      primaryShortcut(LogicalKeyboardKey.comma): () {
+        if (_tts?.canChangePlayback == true) {
+          unawaited(_openSpeechSettings());
+        } else {
+          _openReaderSettings();
+        }
+      },
+    } else if (_editingTitle) ...{
+      const SingleActivator(
+        LogicalKeyboardKey.escape,
+        includeRepeats: false,
+      ): () {
+        setState(() => _editingTitle = false);
+        _titleFocus.unfocus();
+      },
     },
     if (!_readingMode)
       primaryShortcut(LogicalKeyboardKey.comma): _openReaderSettings,
@@ -2172,6 +2215,11 @@ class _EditorScreenState extends State<EditorScreen>
     ),
   );
 
+  String get _windowTitle {
+    final title = _titleController.text.trim();
+    return title.isEmpty ? 'Sépia' : '$title — Sépia';
+  }
+
   // Prose paints the reader's paper into the header bar; code and source
   // keep the app's theme there.
   HeaderColors? _readerPaper(BuildContext context) =>
@@ -2181,11 +2229,6 @@ class _EditorScreenState extends State<EditorScreen>
           Theme.of(context).colorScheme,
         )
       : null;
-
-  Widget _readerOnly(BuildContext context) => DesktopReaderHeader(
-    paper: _readerPaper(context),
-    child: _readerScaffold(context),
-  );
 
   Widget _readerScaffold(BuildContext context) => Scaffold(
     body: LayoutBuilder(
@@ -2201,6 +2244,8 @@ class _EditorScreenState extends State<EditorScreen>
           (bookmarksByChunk[bookmark.chunkIndex] ??= []).add(bookmark);
         }
         final searching = _findTarget == _FindTarget.reader;
+        final safeInsets = MediaQuery.paddingOf(context);
+        final speechActive = _tts?.isActive == true;
         return Stack(
           children: [
             Positioned.fill(
@@ -2216,10 +2261,12 @@ class _EditorScreenState extends State<EditorScreen>
                   searchLineKey: searching ? _findLineKey : null,
                   onAskAiAboutSelection: _askAiAboutSelection,
                   padding: EdgeInsets.fromLTRB(
-                    compact ? 20 : 28,
+                    safeInsets.left + (compact ? 20 : 28),
                     safeTop + (compact ? 64 : 72),
-                    compact ? 20 : 28,
-                    compact ? 48 : 64,
+                    safeInsets.right + (compact ? 20 : 28),
+                    safeInsets.bottom +
+                        (compact ? 48 : 64) +
+                        (speechActive ? 116 : 0),
                   ),
                 ),
               ),
@@ -2636,25 +2683,40 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  Widget _readerButton(String tooltip, IconData icon, VoidCallback onPressed) =>
-      Material(
-        color: Colors.black.withValues(alpha: .32),
-        shape: const CircleBorder(),
-        child: IconButton(
-          tooltip: tooltip,
-          onPressed: onPressed,
-          color: Colors.white,
-          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-          padding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          style: IconButton.styleFrom(
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            fixedSize: const Size.square(48),
-          ),
-          iconSize: 24,
-          icon: Icon(icon),
+  Widget _readerButton(String tooltip, IconData icon, VoidCallback onPressed) {
+    final scheme = Theme.of(context).colorScheme;
+    final paper = readerPaperFor(widget.controller.settings, scheme);
+    final isDarkPaper =
+        ThemeData.estimateBrightnessForColor(paper.background) ==
+        Brightness.dark;
+    // Derive a high-contrast surface pill from the active paper so buttons stay
+    // legible on both pale cream and pure AMOLED black papers.
+    final fill = Color.alphaBlend(
+      (isDarkPaper ? Colors.white : Colors.black).withValues(
+        alpha: isDarkPaper ? .14 : .08,
+      ),
+      paper.background,
+    ).withValues(alpha: .94);
+    final border = paper.foreground.withValues(alpha: .22);
+    return Material(
+      color: fill,
+      shape: CircleBorder(side: BorderSide(color: border)),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        color: paper.foreground,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        style: IconButton.styleFrom(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          fixedSize: const Size.square(48),
         ),
-      );
+        iconSize: 24,
+        icon: Icon(icon),
+      ),
+    );
+  }
 
   void _toggleMarkupSource() {
     setState(() {
@@ -2670,69 +2732,83 @@ class _EditorScreenState extends State<EditorScreen>
     bool compact,
     double viewportHeight,
   ) {
-    final top = position.itemLeadingEdge * viewportHeight;
+    final safe = MediaQuery.paddingOf(context);
+    final minTop = safe.top + 8;
+    final maxTop = math.max(minTop, viewportHeight - safe.bottom - 44);
+    final top = (position.itemLeadingEdge * viewportHeight).clamp(
+      minTop,
+      maxTop,
+    );
+    final openUpward = top > viewportHeight * 0.6;
     final isOpen = _activeBookmarkPopupId == bookmark.id;
     final scheme = Theme.of(context).colorScheme;
+    final dot = Material(
+      color: scheme.primary,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => setState(
+          () => _activeBookmarkPopupId = isOpen ? null : bookmark.id,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Icon(
+            Icons.bookmark_rounded,
+            size: 14,
+            color: scheme.onPrimary,
+          ),
+        ),
+      ),
+    );
+    final popup = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 220, maxHeight: 120),
+      child: Container(
+        margin: EdgeInsets.only(
+          top: openUpward ? 0 : 6,
+          bottom: openUpward ? 6 : 0,
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                bookmark.excerpt,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            IconButton(
+              tooltip: context.l10n.removeBookmark,
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                _removeBookmark(bookmark);
+                setState(() => _activeBookmarkPopupId = null);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
     return Positioned(
       right: compact ? 6 : 10,
-      top: top,
+      top: openUpward ? null : top,
+      bottom: openUpward
+          ? math.max(safe.bottom + 8, viewportHeight - top - 26)
+          : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Material(
-            color: scheme.primary,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => setState(
-                () => _activeBookmarkPopupId = isOpen ? null : bookmark.id,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Icon(
-                  Icons.bookmark_rounded,
-                  size: 14,
-                  color: scheme.onPrimary,
-                ),
-              ),
-            ),
-          ),
-          if (isOpen)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220, maxHeight: 120),
-              child: Container(
-                margin: const EdgeInsets.only(top: 6),
-                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: scheme.outlineVariant),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        bookmark.excerpt,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: context.l10n.removeBookmark,
-                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        _removeBookmark(bookmark);
-                        setState(() => _activeBookmarkPopupId = null);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
+        mainAxisSize: MainAxisSize.min,
+        children: openUpward
+            ? [if (isOpen) popup, dot]
+            : [dot, if (isOpen) popup],
       ),
     );
   }
@@ -2812,9 +2888,9 @@ class _EditorScreenState extends State<EditorScreen>
     final cursor = selection.isValid
         ? selection.start
         : _contentController.text.length;
-    final lineStart =
-        _contentController.text.lastIndexOf('\n', cursor > 0 ? cursor - 1 : 0) +
-        1;
+    final lineStart = cursor == 0
+        ? 0
+        : _contentController.text.lastIndexOf('\n', cursor - 1) + 1;
     _contentController.value = _contentController.value.copyWith(
       text: _contentController.text.replaceRange(lineStart, lineStart, prefix),
       selection: TextSelection.collapsed(offset: cursor + prefix.length),

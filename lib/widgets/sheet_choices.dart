@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/sepia_theme.dart';
 import 'sheet_scaffold.dart';
 
 /// One row of a choice sheet.
@@ -28,34 +29,108 @@ class SheetChoice<T> {
 
 /// The app panel, listing choices. Resolves to the picked value, or null if
 /// the sheet was closed without one.
+///
+/// Set [deferTextStyle] for specimen lists (such as the font picker) so
+/// custom font faces are decoded only after the opening animation finishes.
 Future<T?> showSheetChoices<T>({
   required BuildContext context,
   required String title,
   required List<SheetChoice<T>> choices,
   T? value,
   String? description,
+  bool deferTextStyle = false,
+  double? cacheExtent,
 }) {
   if (choices.isEmpty) return Future<T?>.value();
   return showAppSheet<T>(
     context: context,
-    builder: (sheetContext) => SheetScaffold.list(
+    builder: (sheetContext) => _SheetChoicesPanel<T>(
       title: title,
       description: description,
-      itemCount: choices.length,
-      itemBuilder: (context, index) {
-        final choice = choices[index];
-        final selected = choice.value == value;
-        return ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: _choiceLeading(context, choice, selected: selected),
-          title: Text(choice.label, style: choice.textStyle),
-          subtitle: choice.subtitle == null ? null : Text(choice.subtitle!),
-          trailing: selected ? const Icon(Icons.check_rounded) : null,
-          selected: selected,
-          onTap: () => Navigator.pop(sheetContext, choice.value),
-        );
-      },
+      choices: choices,
+      value: value,
+      deferTextStyle: deferTextStyle,
+      cacheExtent: cacheExtent,
     ),
+  );
+}
+
+class _SheetChoicesPanel<T> extends StatefulWidget {
+  const _SheetChoicesPanel({
+    required this.title,
+    required this.choices,
+    required this.value,
+    this.description,
+    this.deferTextStyle = false,
+    this.cacheExtent,
+  });
+
+  final String title;
+  final String? description;
+  final List<SheetChoice<T>> choices;
+  final T? value;
+  final bool deferTextStyle;
+  final double? cacheExtent;
+
+  @override
+  State<_SheetChoicesPanel<T>> createState() => _SheetChoicesPanelState<T>();
+}
+
+class _SheetChoicesPanelState<T> extends State<_SheetChoicesPanel<T>> {
+  late bool _stylesReady = !widget.deferTextStyle;
+  Animation<double>? _routeAnimation;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_stylesReady) return;
+    final animation = ModalRoute.of(context)?.animation;
+    if (animation == null || animation.status == AnimationStatus.completed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_stylesReady) setState(() => _stylesReady = true);
+      });
+      return;
+    }
+    if (!identical(_routeAnimation, animation)) {
+      _routeAnimation?.removeStatusListener(_onRouteStatus);
+      _routeAnimation = animation..addStatusListener(_onRouteStatus);
+    }
+  }
+
+  void _onRouteStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted && !_stylesReady) {
+      setState(() => _stylesReady = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _routeAnimation?.removeStatusListener(_onRouteStatus);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SheetScaffold.list(
+    title: widget.title,
+    description: widget.description,
+    cacheExtent: widget.cacheExtent,
+    itemCount: widget.choices.length,
+    itemBuilder: (context, index) {
+      final choice = widget.choices[index];
+      final selected = choice.value == widget.value;
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: _choiceLeading(context, choice, selected: selected),
+        title: Text(
+          choice.label,
+          style: _stylesReady ? choice.textStyle : null,
+        ),
+        subtitle: choice.subtitle == null ? null : Text(choice.subtitle!),
+        trailing: selected ? const Icon(Icons.check_rounded) : null,
+        selected: selected,
+        onTap: () => Navigator.pop(context, choice.value),
+      );
+    },
   );
 }
 
@@ -108,6 +183,8 @@ class SheetChoiceField<T> extends StatelessWidget {
     required this.onChanged,
     this.description,
     this.enabled = true,
+    this.deferTextStyle = false,
+    this.cacheExtent,
   });
 
   final String label;
@@ -116,6 +193,8 @@ class SheetChoiceField<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   final String? description;
   final bool enabled;
+  final bool deferTextStyle;
+  final double? cacheExtent;
 
   @override
   Widget build(BuildContext context) {
@@ -130,7 +209,7 @@ class SheetChoiceField<T> extends StatelessWidget {
     return Semantics(
       button: enabled,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(SepiaRadii.medium),
         onTap: enabled
             ? () async {
                 final picked = await showSheetChoices<T>(
@@ -139,6 +218,8 @@ class SheetChoiceField<T> extends StatelessWidget {
                   choices: choices,
                   value: value,
                   description: description,
+                  deferTextStyle: deferTextStyle,
+                  cacheExtent: cacheExtent,
                 );
                 if (picked != null && context.mounted) onChanged(picked);
               }
