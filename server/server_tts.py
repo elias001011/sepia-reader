@@ -93,10 +93,22 @@ def capabilities(directory, enabled, *, model=None):
     return dict(result, available=True, enabled=bool(enabled), reason=None if enabled else 'disabled')
 
 
+def unload():
+    """Release loaded ONNX runtimes so model switches/removals do not leak RAM."""
+    global _MODEL, _STYLES, _DIRECTORY
+    with _LOCK:
+        _MODEL = None
+        _STYLES = None
+        _DIRECTORY = None
+        _load_tiny_voca.cache_clear()
+
+
 def _load(directory):
     global _MODEL, _STYLES, _DIRECTORY
     if _MODEL is not None and _DIRECTORY == directory:
         return _MODEL, _STYLES
+    # Drop any cached tiny-voca session before allocating Supertonic ONNX sessions.
+    _load_tiny_voca.cache_clear()
     import onnxruntime as ort
     from vendor import supertonic as helper
     opts = ort.SessionOptions()
@@ -110,7 +122,20 @@ def _load(directory):
             import numpy as np
             if not np.isfinite(duration).all() or (duration <= 0).any() or (duration > 90).any():
                 raise TtsError('invalid-audio-duration', 422)
-            return super().sample_noisy_latent(duration)
+            # Deterministic latent noise keeps voice delivery consistent across
+            # consecutive chunks instead of shifting timbre randomly.
+            bsz = len(duration)
+            wav_len_max = duration.max() * self.sample_rate
+            wav_lengths = (duration * self.sample_rate).astype(np.int64)
+            chunk_size = self.base_chunk_size * self.chunk_compress_factor
+            latent_len = int((wav_len_max + chunk_size - 1) // chunk_size)
+            latent_dim = self.ldim * self.chunk_compress_factor
+            rng = np.random.default_rng(42)
+            noisy_latent = rng.standard_normal((bsz, latent_dim, latent_len), dtype=np.float32)
+            latent_mask = helper.get_latent_mask(
+                wav_lengths, self.base_chunk_size, self.chunk_compress_factor
+            )
+            return noisy_latent * latent_mask, latent_mask
     model = BoundedTts(helper.load_cfgs(onnx), helper.load_text_processor(onnx),
         *helper.load_onnx_all(onnx, opts, ['CPUExecutionProvider']))
     styles = {name: helper.load_voice_style([str(folder / 'voice_styles' / (name + '.json'))]) for name in ['M1', 'M2']}
@@ -120,6 +145,9 @@ def _load(directory):
 
 @lru_cache(maxsize=1)
 def _load_tiny_voca(directory):
+    global _MODEL, _STYLES, _DIRECTORY
+    # Drop any cached Supertonic sessions before loading tiny-voca.
+    _MODEL, _STYLES, _DIRECTORY = None, None, None
     from vendor.tiny_voca_ptbr import Voice
     return Voice(Path(directory) / 'model' / 'tiny-voca-ptbr.onnx')
 
@@ -213,8 +241,11 @@ def install(directory, model=SUPERTONIC):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     def digest(path):
+        hasher = hashlib.sha256()
         with path.open('rb') as f:
-            return hashlib.file_digest(f, 'sha256').hexdigest()
+            for chunk in iter(lambda: f.read(256 * 1024), b''):
+                hasher.update(chunk)
+        return hasher.hexdigest()
     for entry in manifest(model):
         target = directory / entry['path']
         target.parent.mkdir(parents=True, exist_ok=True)

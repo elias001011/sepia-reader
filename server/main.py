@@ -43,7 +43,7 @@ DATA_DIR = os.environ.get("SEPIA_DATA_DIR", os.path.join(BASE_DIR, "data"))
 PORT = int(os.environ.get("SEPIA_PORT", "8888"))
 HOST = os.environ.get("SEPIA_HOST", "0.0.0.0")
 TOKEN = os.environ.get("SEPIA_TOKEN", "")
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 # Auxiliary bundle interface versions (server_tts.py / tts_manager.py
 # declare API_VERSION; the updater swaps only this script + web/, so
 # an old bundle can sit next to a new main.py). AUXILIARY_API is the
@@ -340,12 +340,14 @@ def _merge_chat_records(current, incoming):
     return merged
 
 
-def merge_records(existing, incoming):
+def merge_records(existing, incoming, *, purge_before=None):
     """Merge sync collections by id, keeping the newest record atomically.
 
     AI chats are the exception: their copies union (see
     _merge_chat_records) so offline questions from two devices both
-    survive, with deletion still winning.
+    survive, with deletion still winning. When ``purge_before`` is set,
+    tombstones older than that UTC cutoff are dropped so expired
+    deletions do not trigger an infinite re-upload loop with clients.
     """
     if not isinstance(existing, list) or not isinstance(incoming, list):
         raise ValueError("merge payload must be a list")
@@ -366,7 +368,19 @@ def merge_records(existing, incoming):
                 by_id[record_id] = chat_merged
             elif _incoming_wins(record, current):
                 by_id[record_id] = record
-    return [by_id[record_id] for record_id in order]
+    merged = [by_id[record_id] for record_id in order]
+    if purge_before is not None:
+        kept = []
+        for record in merged:
+            if record.get("deletedAt") is not None:
+                deleted_at = _record_time(record, "deletedAt")
+                if deleted_at == datetime.min.replace(tzinfo=timezone.utc):
+                    deleted_at = _record_time(record)
+                if deleted_at < purge_before:
+                    continue
+            kept.append(record)
+        return kept
+    return merged
 
 
 def merge_settings(existing, incoming):
@@ -380,8 +394,12 @@ def merge_settings(existing, incoming):
     """
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return incoming
-    if "settingsUpdatedAt" not in existing or "settingsUpdatedAt" not in incoming:
+    has_existing = isinstance(existing.get("settingsUpdatedAt"), str)
+    has_incoming = isinstance(incoming.get("settingsUpdatedAt"), str)
+    if not has_existing:
         return incoming
+    if not has_incoming:
+        return existing
     incoming_time = _record_time(incoming, "settingsUpdatedAt")
     existing_time = _record_time(existing, "settingsUpdatedAt")
     return incoming if incoming_time > existing_time else existing
@@ -1176,23 +1194,21 @@ def _spawn_update_watchdog(backup_script, marker_path):
     )
 
 
-def _schedule_restart(script):
-    def restart():
-        # Give the HTTP response a moment to reach the app first. The
-        # handler only schedules this after the 202 is written (see
-        # _server_update), so this pause is just belt and braces for
-        # the proxy in between.
-        time.sleep(0.5)
+_ACTIVE_SERVER = None
+_PENDING_RESTART = None
+_TTS_MANAGE_LOCK = threading.Lock()
+
+
+def _exec_restart(script):
+    # Wait for any in-flight JSON write to release DATA_LOCK before
+    # replacing the process image.
+    with DATA_LOCK:
         try:
             os.execv(
-                sys.executable, [sys.executable, "-u", script, *sys.argv[1:]]
+                sys.executable,
+                [sys.executable, "-u", script, *sys.argv[1:]],
             )
         except OSError as error:
-            # The swap already landed; this process keeps running the
-            # old code from memory while the script on disk is the
-            # new one, and the watchdog will roll back when the new
-            # version never answers. Say so plainly in the log
-            # instead of dying as a bare thread traceback.
             print(
                 f"sepia: update restart failed to exec {script}: {error}; "
                 "the old version keeps running and the update watchdog "
@@ -1201,7 +1217,29 @@ def _schedule_restart(script):
                 flush=True,
             )
 
-    thread = threading.Thread(target=restart, daemon=True)
+
+def _schedule_restart(script):
+    def restart():
+        global _PENDING_RESTART
+        # Give the HTTP response a moment to reach the app first. The
+        # handler only schedules this after the 202 is written (see
+        # _server_update), so this pause is just belt and braces for
+        # the proxy in between.
+        time.sleep(0.5)
+        server = _ACTIVE_SERVER
+        if server is not None:
+            # Hand the exec off to main() after serve_forever() unblocks and
+            # the listening socket is closed, so daemon-thread teardown can
+            # never kill the restart before os.execv() runs.
+            _PENDING_RESTART = script
+            try:
+                server.shutdown()
+            except OSError:
+                pass
+            return
+        _exec_restart(script)
+
+    thread = threading.Thread(target=restart, daemon=False)
     thread.start()
     return thread
 
@@ -2006,10 +2044,14 @@ def _listener_pids(port):
     the caller must then neither kill nor spawn into the port.
     """
     inodes = set()
+    permission_denied = False
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             with open(table, "r", encoding="ascii") as handle:
                 lines = handle.readlines()[1:]
+        except PermissionError:
+            permission_denied = True
+            continue
         except OSError:
             continue
         for line in lines:
@@ -2022,6 +2064,16 @@ def _listener_pids(port):
             except (ValueError, IndexError):
                 continue
     if not inodes:
+        if permission_denied:
+            # Android 10+ / Termux SELinux blocks /proc/net/tcp*; probe
+            # directly so the watchdog does not assume the port is free.
+            try:
+                with socket.create_connection(
+                    (_probe_host(HOST), port), timeout=1
+                ):
+                    return [], True
+            except OSError:
+                return [], False
         return [], False
     targets = {f"socket:[{inode}]" for inode in inodes}
     pids = []
@@ -2328,9 +2380,9 @@ def _remove_quietly(path):
 
 class Server(ThreadingHTTPServer):
     # ThreadingHTTPServer already inherits allow_reuse_address=True (SO_REUSEADDR,
-    # from HTTPServer) and sets daemon_threads=True itself. What it does not set
-    # is SO_REUSEPORT, and that is the one that lets a fresh process bind while
-    # the previous one is still winding down its listening socket on a restart.
+    # from HTTPServer) and sets daemon_threads=True itself so idle keep-alive
+    # connections never block shutdown; in-flight writes are drained via
+    # DATA_LOCK in main() and _schedule_restart().
     allow_reuse_port = False
 
 
@@ -2431,33 +2483,47 @@ class Handler(BaseHTTPRequestHandler):
     def _reject_chunked(self):
         """Refuse Transfer-Encoding bodies outright, or return False.
 
-        BaseHTTPRequestHandler does not decode chunked requests, so a
-        chunked body read as Content-Length 0 was silently an empty
-        body: a chunked update request meant "latest" and a chunked
-        PUT replace wiped the collection with the default. Length
-        Required (411) is the honest answer; the body is drained and
-        discarded first so the refusal reaches the client, and the
-        connection closes so nothing is parsed as the next request.
+        BaseHTTPRequestHandler does not decode Transfer-Encoding bodies, so
+        a chunked or encoded body read as Content-Length 0 was silently an
+        empty body: a chunked update request meant "latest" and a chunked
+        PUT replace wiped the collection with the default.
         """
-        if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
+        encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
+        if not encoding:
             return False
-        self._drain_chunked()
+        if "chunked" in encoding:
+            self._drain_chunked()
+            self.close_connection = True
+            self._send_json(411, {"error": "chunked request bodies are not accepted; send Content-Length"})
+            return True
         self.close_connection = True
-        self._send_json(411, {"error": "chunked request bodies are not accepted; send Content-Length"})
+        self._send_json(501, {"error": "Transfer-Encoding is not supported; send Content-Length"})
         return True
 
-    def _json_body(self):
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            raise CliError(
-                "chunked request bodies are not accepted; send Content-Length",
-                411,
-            )
+    def _content_length(self, *, max_bytes=MAX_BODY_BYTES, required=False):
+        raw_header = self.headers.get("Content-Length")
+        if raw_header is None:
+            if required:
+                raise CliError("Content-Length header is required", 411)
+            return 0
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            length = int(raw_header)
         except ValueError:
-            raise CliError("invalid content length")
-        if length < 0 or length > MAX_BODY_BYTES:
+            raise CliError("invalid content length", 400)
+        if length < 0:
+            raise CliError("invalid content length", 400)
+        if length > max_bytes:
             raise CliError("payload too large", 413)
+        return length
+
+    def _json_body(self, *, max_bytes=MAX_BODY_BYTES):
+        encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
+        if encoding:
+            raise CliError(
+                "Transfer-Encoding request bodies are not accepted; send Content-Length",
+                411 if "chunked" in encoding else 501,
+            )
+        length = self._content_length(max_bytes=max_bytes)
         try:
             return json.loads(self.rfile.read(length).decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -2499,7 +2565,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002
         pass
 
-    def _send_json(self, status, payload):
+    def _send_json(self, status, payload, *, extra_headers=None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         accepts_gzip = "gzip" in self.headers.get("Accept-Encoding", "").lower()
         encoded = (
@@ -2511,11 +2577,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Vary", "Accept-Encoding")
+        if extra_headers:
+            for key, value in extra_headers.items():
+                self.send_header(key, value)
         if encoded is not body:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
-        self.wfile.write(encoded)
+        try:
+            self.wfile.write(encoded)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _static_path(self, url_path):
         path = urllib.parse.urlsplit(url_path).path
@@ -2564,22 +2636,25 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             size = os.path.getsize(full)
-            if head_only:
-                data = b""
-            else:
-                with open(full, "rb") as handle:
-                    data = handle.read()
+            handle = None if head_only else open(full, "rb")
         except OSError:
             self.send_error(404, "Not Found")
             return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", cache_control)
-        self.send_header("Last-Modified", self.date_time_string(int(mtime)))
-        self.send_header("Content-Length", str(size))
-        self.end_headers()
-        if not head_only:
-            self.wfile.write(data)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Last-Modified", self.date_time_string(int(mtime)))
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            if handle is not None:
+                try:
+                    shutil.copyfileobj(handle, self.wfile, 65536)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        finally:
+            if handle is not None:
+                handle.close()
 
     def _tts_speech(self):
         if not self._authorized():
@@ -2591,12 +2666,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(415, {"error": "application/json required"})
             return
         try:
-            if int(self.headers.get("Content-Length", "0")) > 16 * 1024:
-                self._send_json(413, {"error": "payload too large"})
-                return
-            payload = self._json_body()
-        except (CliError, ValueError):
-            self._send_json(400, {"error": "invalid speech request"})
+            payload = self._json_body(max_bytes=16 * 1024)
+        except CliError as error:
+            self._send_json(error.status, {"error": str(error)})
             return
         backend = tts_backend()
         if backend is None or not tts_capabilities()["enabled"]:
@@ -2606,7 +2678,8 @@ class Handler(BaseHTTPRequestHandler):
             model, directory = tts_source()
             data = backend.synthesize(directory, payload, **({"model": model} if model else {}))
         except backend.TtsError as error:
-            self._send_json(error.status, {"error": str(error)})
+            headers = {"Retry-After": "1"} if error.status == 429 else None
+            self._send_json(error.status, {"error": str(error)}, extra_headers=headers)
             return
         except Exception:
             self._send_json(503, {"error": "speech synthesis failed"})
@@ -2632,21 +2705,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if write:
-                if int(self.headers.get("Content-Length", "0")) > 4096:
-                    raise CliError("request too large", 413)
-                body = self._json_body()
+                body = self._json_body(max_bytes=4096)
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str):
                     raise CliError("invalid model action")
                 action = body["action"]
-                # Serializes activation and removal against the enable flag,
-                # separate from long-running installations in the worker.
-                with DATA_LOCK:
-                    config = server_config()
+                # Serialize TTS management operations against each other
+                # without holding DATA_LOCK across slow model unloads or
+                # directory deletions (which would stall library sync).
+                with _TTS_MANAGE_LOCK:
+                    with DATA_LOCK:
+                        enabled = server_config()["ttsEnabled"]
                     if action != "disable":
-                        manager.change(action, body.get("model"), config["ttsEnabled"])
+                        manager.change(action, body.get("model"), enabled)
                     if action in ("activate", "disable"):
-                        config["ttsEnabled"] = action == "activate"
-                        _write_json_atomic("server-config.json", config)
+                        with DATA_LOCK:
+                            config = server_config()
+                            config["ttsEnabled"] = action == "activate"
+                            _write_json_atomic("server-config.json", config)
+                        if action == "disable" and hasattr(backend, "unload"):
+                            backend.unload()
             self._send_json(200, manager.status(server_config()["ttsEnabled"]))
         except (CliError, backend.TtsError) as error:
             self._send_json(error.status, {"error": str(error)})
@@ -2679,9 +2756,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(415, {"error": "application/json required"})
             return
         try:
-            if int(self.headers.get("Content-Length", "0")) > 4096:
-                raise CliError("request too large", 413)
-            body = self._json_body() if int(self.headers.get("Content-Length", "0")) else {}
+            length = self._content_length(max_bytes=4096)
+            body = self._json_body(max_bytes=4096) if length else {}
             if not isinstance(body, dict) or any(k != "version" for k in body):
                 raise CliError("only an optional version may be sent")
             result = perform_server_update(
@@ -2737,8 +2813,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route in API_FILES:
             filename, default = API_FILES[route]
-            with DATA_LOCK:
-                payload = canonical_payload(_read_json(filename, default))
+            try:
+                with DATA_LOCK:
+                    payload = canonical_payload(_read_json(filename, default, strict=True))
+            except CliError as error:
+                self._send_json(error.status, {"error": str(error)})
+                return
             self._send_json(200, payload)
             return
         self._serve_static()
@@ -2784,16 +2864,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         filename, default = API_FILES[route]
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid content length"})
+            length = self._content_length(max_bytes=MAX_BODY_BYTES, required=True)
+        except CliError as error:
+            self._send_json(error.status, {"error": str(error)})
             return
-        if length < 0 or length > MAX_BODY_BYTES:
-            self._send_json(413, {"error": "payload too large"})
+        if length == 0:
+            self._send_json(400, {"error": "empty request body"})
             return
-        raw = self.rfile.read(length) if length else b""
+        raw = self.rfile.read(length)
         try:
-            value = json.loads(raw.decode("utf-8")) if raw else default
+            value = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._send_json(400, {"error": "invalid json"})
             return
@@ -2806,10 +2886,16 @@ class Handler(BaseHTTPRequestHandler):
                 value = canonical_payload(value)
                 merge_requested = self.headers.get(MERGE_HEADER, "").lower() == "merge"
                 if merge_requested and isinstance(default, list):
-                    value = merge_records(canonical_payload(_read_json(filename, default)), value)
+                    existing = canonical_payload(_read_json(filename, default, strict=True))
+                    purge_before = datetime.now(timezone.utc) - timedelta(days=35)
+                    value = merge_records(existing, value, purge_before=purge_before)
                 elif merge_requested and isinstance(default, dict):
-                    value = merge_settings(canonical_payload(_read_json(filename, default)), value)
+                    existing = canonical_payload(_read_json(filename, default, strict=True))
+                    value = merge_settings(existing, value)
                 _write_json_atomic(filename, value)
+        except CliError as error:
+            self._send_json(error.status, {"error": str(error)})
+            return
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
             return
@@ -2839,10 +2925,25 @@ def main():
     # _recover_missing_web). Best-effort: never blocks serving.
     if _recover_missing_web():
         print("Sepia server restored web bundle lost during an update")
+    global _ACTIVE_SERVER, _PENDING_RESTART
+    _PENDING_RESTART = None
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(WEB_DIR, exist_ok=True)
+    if not TOKEN:
+        try:
+            is_local = _is_loopback(HOST)
+        except ValueError:
+            is_local = False
+        if not is_local:
+            print(
+                f"WARNING: Sepia server binding to {HOST}:{PORT} without "
+                "SEPIA_TOKEN. Set SEPIA_TOKEN to protect your library on the network.",
+                file=sys.stderr,
+                flush=True,
+            )
     server = _server_class(HOST)((HOST, PORT), Handler)
     server.timeout = 30
+    _ACTIVE_SERVER = server
     print(f"Sepia server listening on :{PORT} (web={WEB_DIR}, data={DATA_DIR})")
 
     # Shut the listening socket down cleanly on the signal `pkill` sends, so a
@@ -2857,7 +2958,15 @@ def main():
     try:
         server.serve_forever()
     finally:
+        _ACTIVE_SERVER = None
         server.server_close()
+        # Wait for any in-flight JSON write to finish its atomic replace.
+        with DATA_LOCK:
+            pass
+    if _PENDING_RESTART is not None:
+        script = _PENDING_RESTART
+        _PENDING_RESTART = None
+        _exec_restart(script)
 
 
 if __name__ == "__main__":

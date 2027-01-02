@@ -10,35 +10,34 @@
 static const char kWindowChannel[] = "dev.elias.sepia_reader/window";
 
 // The header bar is drawn by GTK, not Flutter, so the app sends its colours
-// over this channel. Only the header bar is styled; the rest of the window
-// keeps the GTK theme.
+// over this channel. Scoped to .sepia-headerbar so GTK dialogs stay untouched.
 static const char kHeaderBarCss[] =
     "@define-color sepia_header_background %s;\n"
     "@define-color sepia_header_foreground %s;\n"
     "@define-color sepia_header_hover %s;\n"
-    "headerbar,\n"
-    "headerbar:backdrop {\n"
+    "headerbar.sepia-headerbar,\n"
+    "headerbar.sepia-headerbar:backdrop {\n"
     "  background: @sepia_header_background;\n"
     "  background-image: none;\n"
     "  border: none;\n"
     "  box-shadow: none;\n"
     "  color: @sepia_header_foreground;\n"
     "}\n"
-    "headerbar label,\n"
-    "headerbar button,\n"
-    "headerbar button:backdrop {\n"
+    "headerbar.sepia-headerbar label,\n"
+    "headerbar.sepia-headerbar button,\n"
+    "headerbar.sepia-headerbar button:backdrop {\n"
     "  color: @sepia_header_foreground;\n"
     "  text-shadow: none;\n"
     "}\n"
-    "headerbar button,\n"
-    "headerbar button:backdrop {\n"
+    "headerbar.sepia-headerbar button,\n"
+    "headerbar.sepia-headerbar button:backdrop {\n"
     "  background: none;\n"
     "  background-image: none;\n"
     "  border-color: transparent;\n"
     "  box-shadow: none;\n"
     "}\n"
-    "headerbar button:hover,\n"
-    "headerbar button:active {\n"
+    "headerbar.sepia-headerbar button:hover,\n"
+    "headerbar.sepia-headerbar button:active {\n"
     "  background: @sepia_header_hover;\n"
     "  background-image: none;\n"
     "  border-color: transparent;\n"
@@ -49,6 +48,9 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   FlMethodChannel* window_channel;
   GtkCssProvider* header_css;
+  GtkWindow* window;
+  GtkHeaderBar* header_bar;
+  FlView* view;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -67,11 +69,15 @@ static void split_argb(gint64 argb, guint* red, guint* green, guint* blue) {
 
 static void apply_header_colors(MyApplication* self, gint64 background,
                                 gint64 foreground) {
+  guint red, green, blue;
+  split_argb(background, &red, &green, &blue);
+  if (self->view != nullptr) {
+    GdkRGBA bg = {red / 255.0, green / 255.0, blue / 255.0, 1.0};
+    fl_view_set_background_color(self->view, &bg);
+  }
   if (self->header_css == nullptr) {
     return;
   }
-  guint red, green, blue;
-  split_argb(background, &red, &green, &blue);
   g_autofree gchar* background_css =
       g_strdup_printf("#%02x%02x%02x", red, green, blue);
   split_argb(foreground, &red, &green, &blue);
@@ -95,9 +101,22 @@ static void window_method_call_cb(FlMethodChannel* channel,
                                   gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   g_autoptr(GError) error = nullptr;
+  const gchar* method = fl_method_call_get_name(method_call);
 
-  if (g_strcmp0(fl_method_call_get_name(method_call), "setHeaderColors") !=
-      0) {
+  if (g_strcmp0(method, "setTitle") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    const gchar* title =
+        args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_STRING
+            ? fl_value_get_string(args)
+            : "Sépia";
+    if (self->header_bar != nullptr) {
+      gtk_header_bar_set_title(self->header_bar, title);
+    }
+    if (self->window != nullptr) {
+      gtk_window_set_title(self->window, title);
+    }
+    fl_method_call_respond_success(method_call, nullptr, &error);
+  } else if (g_strcmp0(method, "setHeaderColors") != 0) {
     fl_method_call_respond_not_implemented(method_call, &error);
   } else {
     FlValue* args = fl_method_call_get_args(method_call);
@@ -128,11 +147,36 @@ static void window_method_call_cb(FlMethodChannel* channel,
   }
 }
 
+static void clear_widget_weak_pointers(MyApplication* self) {
+  if (self->window != nullptr) {
+    g_object_remove_weak_pointer(G_OBJECT(self->window),
+                                 reinterpret_cast<gpointer*>(&self->window));
+    self->window = nullptr;
+  }
+  if (self->header_bar != nullptr) {
+    g_object_remove_weak_pointer(
+        G_OBJECT(self->header_bar),
+        reinterpret_cast<gpointer*>(&self->header_bar));
+    self->header_bar = nullptr;
+  }
+  if (self->view != nullptr) {
+    g_object_remove_weak_pointer(G_OBJECT(self->view),
+                                 reinterpret_cast<gpointer*>(&self->view));
+    self->view = nullptr;
+  }
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  clear_widget_weak_pointers(self);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->window = window;
+  g_object_add_weak_pointer(G_OBJECT(window),
+                            reinterpret_cast<gpointer*>(&self->window));
+  g_clear_object(&self->header_css);
+  g_clear_object(&self->window_channel);
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -153,10 +197,16 @@ static void my_application_activate(GApplication* application) {
 #endif
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
+    gtk_style_context_add_class(
+        gtk_widget_get_style_context(GTK_WIDGET(header_bar)),
+        "sepia-headerbar");
     gtk_widget_show(GTK_WIDGET(header_bar));
     gtk_header_bar_set_title(header_bar, "Sépia");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
+    self->header_bar = header_bar;
+    g_object_add_weak_pointer(G_OBJECT(header_bar),
+                              reinterpret_cast<gpointer*>(&self->header_bar));
 
     self->header_css = gtk_css_provider_new();
     gtk_style_context_add_provider_for_screen(
@@ -168,16 +218,19 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1280, 720);
+  gtk_widget_set_size_request(GTK_WIDGET(window), 360, 480);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  self->view = view;
+  g_object_add_weak_pointer(G_OBJECT(view),
+                            reinterpret_cast<gpointer*>(&self->view));
   GdkRGBA background_color;
-  // Background defaults to black, override it here if necessary, e.g. #00000000
-  // for transparent.
-  gdk_rgba_parse(&background_color, "#000000");
+  // Warm sepia background avoids a harsh black flash before the first frame.
+  gdk_rgba_parse(&background_color, "#171310");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
@@ -245,6 +298,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  clear_widget_weak_pointers(self);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_object(&self->window_channel);
   g_clear_object(&self->header_css);

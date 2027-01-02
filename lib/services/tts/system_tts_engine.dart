@@ -28,6 +28,10 @@ class SystemTtsEngine extends TtsEngine {
   Future<void>? _preparing;
   int _epoch = 0;
 
+  /// flutter_tts ships no Linux plugin implementation.
+  static bool get isSupportedOnPlatform =>
+      kIsWeb || defaultTargetPlatform != TargetPlatform.linux;
+
   @override
   String get label => 'system';
 
@@ -39,6 +43,7 @@ class SystemTtsEngine extends TtsEngine {
 
   @override
   Future<bool> isAvailable() async {
+    if (!isSupportedOnPlatform) return false;
     try {
       final voices = await availableVoices();
       return voices.isNotEmpty;
@@ -50,6 +55,9 @@ class SystemTtsEngine extends TtsEngine {
 
   @override
   Future<void> prepare() async {
+    if (!isSupportedOnPlatform) {
+      throw UnsupportedError('system TTS is not supported on Linux');
+    }
     if (_tts != null) return;
     return _preparing ??= _prepare().whenComplete(() => _preparing = null);
   }
@@ -85,6 +93,7 @@ class SystemTtsEngine extends TtsEngine {
 
   @override
   Future<List<TtsVoice>> availableVoices() async {
+    if (!isSupportedOnPlatform) return const [];
     final raw = await _platformTts.getVoices;
     if (raw is! List) return const [];
     final voices = <TtsVoice>[];

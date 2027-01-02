@@ -125,12 +125,26 @@ class TtsPlaybackController extends ChangeNotifier {
     _sectionTitle = section.level == 0 ? null : section.title;
     _index = 0;
     _notify();
+    if (!_hasSpeakableContent(document, section)) {
+      _pieces = const [];
+      _state = TtsPlaybackState.idle;
+      _notify();
+      return TtsStartResult.empty;
+    }
     try {
+      await _serialize(() async {
+        if (generation != _generation) return;
+        await _engine.prepare();
+        if (generation != _generation) return;
+        await _engine.configure(voiceId: voiceId, rate: rate, pitch: pitch);
+      });
+      if (generation != _generation) return TtsStartResult.cancelled;
       final request = (
         document: document,
         section: section,
         preservePunctuation: _engine.preserveSpeechPunctuation,
         limit: _engine.utteranceLimit,
+        coalesceParagraphs: _engine.coalesceShortParagraphs,
       );
       final pieces = !kIsWeb && document.content.length >= 32000
           ? await compute(_buildPieces, request)
@@ -146,12 +160,6 @@ class TtsPlaybackController extends ChangeNotifier {
         _notify();
         return TtsStartResult.empty;
       }
-      await _serialize(() async {
-        if (generation != _generation) return;
-        await _engine.prepare();
-        if (generation != _generation) return;
-        await _engine.configure(voiceId: voiceId, rate: rate, pitch: pitch);
-      });
     } catch (error) {
       if (generation != _generation) return TtsStartResult.cancelled;
       _error = '$error';
@@ -166,12 +174,34 @@ class TtsPlaybackController extends ChangeNotifier {
     return TtsStartResult.playing;
   }
 
+  /// Cheap emptiness check before booting a neural or remote TTS engine.
+  static bool _hasSpeakableContent(
+    LibraryDocument document,
+    DocumentSection section,
+  ) {
+    final chunks = chunksForDocument(document);
+    final start = section.startChunk.clamp(0, chunks.length);
+    final end = section.endChunk.clamp(0, chunks.length);
+    if (start >= end) return false;
+    final definitions = document.isMarkdown
+        ? collectLinkDefinitions(document.content)
+        : '';
+    for (var i = start; i < end; i++) {
+      final spoken = document.isMarkdown
+          ? speakableText(chunks[i], linkDefinitions: definitions)
+          : chunks[i].trim();
+      if (spoken.trim().isNotEmpty) return true;
+    }
+    return false;
+  }
+
   static Future<List<SpokenPiece>> _buildPieces(
     ({
       LibraryDocument document,
       DocumentSection section,
       bool preservePunctuation,
       int limit,
+      bool coalesceParagraphs,
     })
     request, {
     bool Function()? cancelled,
@@ -197,7 +227,19 @@ class TtsPlaybackController extends ChangeNotifier {
         preservePunctuation: request.preservePunctuation,
         limit: request.limit,
       )) {
-        pieces.add(SpokenPiece(chunkIndex: i, text: utterance));
+        if (request.coalesceParagraphs &&
+            pieces.isNotEmpty &&
+            pieces.last.text.length + 2 + utterance.length <= request.limit) {
+          final previous = pieces.removeLast();
+          pieces.add(
+            SpokenPiece(
+              chunkIndex: previous.chunkIndex,
+              text: '${previous.text}\n\n$utterance',
+            ),
+          );
+        } else {
+          pieces.add(SpokenPiece(chunkIndex: i, text: utterance));
+        }
       }
     }
     return pieces;
@@ -209,9 +251,12 @@ class TtsPlaybackController extends ChangeNotifier {
         _index < _pieces.length) {
       final piece = _pieces[_index];
       try {
-        await _engine.speakWithLookAhead(
+        await _engine.speakWithContext(
           piece.text,
-          _index + 1 < _pieces.length ? _pieces[_index + 1].text : null,
+          previousText: _index > 0 ? _pieces[_index - 1].text : null,
+          nextText: _index + 1 < _pieces.length
+              ? _pieces[_index + 1].text
+              : null,
         );
       } catch (error) {
         // An interruption — pause, skip, stop, a new chapter — can make the

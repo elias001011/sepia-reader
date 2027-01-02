@@ -10,10 +10,17 @@ class CustomFonts {
   static const _key = 'sepia.customFonts.v1';
   static final Map<String, String> _files = {};
   static final Set<String> _loaded = {};
-  static List<String> get families => _files.keys.toList(growable: false);
+  static List<String> _familiesCache = const [];
+  static List<String> get families => _familiesCache;
+  static bool isLoaded(String family) => _loaded.contains(family);
+
+  static void _refreshFamiliesCache() {
+    _familiesCache = List<String>.unmodifiable(_files.keys);
+  }
 
   static Future<void> load({String? selectedFamily}) async {
     _files.clear();
+    _refreshFamiliesCache();
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_key);
     if (stored == null) return;
@@ -28,6 +35,7 @@ class CustomFonts {
           // One invalid font must not prevent the library from opening.
         }
       }
+      _refreshFamiliesCache();
     } catch (_) {
       // A damaged local font registry falls back to the bundled faces.
     }
@@ -43,6 +51,7 @@ class CustomFonts {
 
   static Future<void> remove(String family) async {
     _files.remove(family);
+    _refreshFamiliesCache();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_key, jsonEncode(_files));
   }
@@ -62,8 +71,9 @@ class CustomFonts {
     await loader.load();
   }
 
-  static Future<String?> import() async {
+  static Future<String?> import({String? dialogTitle}) async {
     final picked = await FilePicker.pickFile(
+      dialogTitle: dialogTitle,
       type: FileType.custom,
       allowedExtensions: ['ttf', 'otf'],
     );
@@ -83,8 +93,11 @@ class CustomFonts {
     await _register(family, bytes);
     _loaded.add(family);
     _files[family] = base64Encode(bytes);
+    _refreshFamiliesCache();
     final prefs = await SharedPreferences.getInstance();
     if (!await prefs.setString(_key, jsonEncode(_files))) {
+      _files.remove(family);
+      _refreshFamiliesCache();
       throw const FormatException('Could not save font');
     }
     return family;

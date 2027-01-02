@@ -36,11 +36,21 @@ class RemoteFile {
 /// which for a ~400 MB model is not a slow path, it is an impossible one.
 /// Streaming per file costs neither, and it makes an interrupted install
 /// resumable for free: anything already on disk at the right size is skipped.
+Future<String> _sha256FilePath(String path) async =>
+    (await sha256.bind(File(path).openRead()).first).toString();
+
 class VoiceStore implements VoiceStorage {
-  VoiceStore({http.Client? client}) : _client = client ?? http.Client();
+  VoiceStore({http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
   final http.Client _client;
+  final bool _ownsClient;
   Directory? _rootCache;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   static const _manifestName = '.sepia-installed.json';
   static const _concurrency = 4;
@@ -98,7 +108,21 @@ class VoiceStore implements VoiceStorage {
       }
     }
     final model = File('${dir.path}/${pack.modelFile}');
-    return model.existsSync() && model.lengthSync() > 0;
+    if (!model.existsSync() || model.lengthSync() <= 0) return false;
+    if (!pack.isSupertonic) {
+      // Verify supporting assets exist too, so a half-removed Kokoro/Piper
+      // directory cannot pass isInstalled() and crash inside native FFI.
+      final tokens = File('${dir.path}/${pack.tokensFile}');
+      if (!tokens.existsSync() || tokens.lengthSync() <= 0) return false;
+      if (pack.voicesFile != null) {
+        final voices = File('${dir.path}/${pack.voicesFile!}');
+        if (!voices.existsSync() || voices.lengthSync() <= 0) return false;
+      }
+      if (!Directory('${dir.path}/${pack.dataDir}').existsSync()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @override
@@ -209,14 +233,20 @@ class VoiceStore implements VoiceStorage {
     final pending = <RemoteFile>[];
     for (final file in remote) {
       final target = File('${dir.path}/${file.path}');
-      if (target.existsSync() &&
-          target.lengthSync() == file.size &&
-          (file.sha256 == null ||
-              (await sha256.bind(target.openRead()).first).toString() ==
-                  file.sha256)) {
-        bytesDone += file.size;
-        filesDone++;
-        continue;
+      if (target.existsSync() && target.lengthSync() == file.size) {
+        if (file.sha256 == null) {
+          bytesDone += file.size;
+          filesDone++;
+          continue;
+        }
+        final digest = file.size >= 1024 * 1024
+            ? await compute(_sha256FilePath, target.path)
+            : await _sha256FilePath(target.path);
+        if (digest == file.sha256) {
+          bytesDone += file.size;
+          filesDone++;
+          continue;
+        }
       }
       pending.add(file);
     }
@@ -274,60 +304,104 @@ class VoiceStore implements VoiceStorage {
     );
     final target = File('${dir.path}/${file.path}');
     target.parent.createSync(recursive: true);
-    // Written to a neighbouring temp name first, so an interrupted download
-    // never leaves a short file that the size check would accept next time.
+    // Keep partial files on transient errors so a 400 MB voice download
+    // resumes via HTTP Range instead of restarting from 0 bytes.
     final temp = File('${target.path}.part');
 
-    final response = await _client
-        .send(http.Request('GET', uri))
-        .timeout(const Duration(seconds: 60));
-    if (response.statusCode != 200) {
-      throw HttpException('HTTP ${response.statusCode} fetching ${file.path}');
-    }
-    final sink = temp.openWrite();
-    final collector = file.sha256 == null ? null : AccumulatorSink<Digest>();
-    final hasher = collector == null
-        ? null
-        : sha256.startChunkedConversion(collector);
-    try {
+    const maxAttempts = 3;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (shouldCancel?.call() ?? false) throw const VoiceInstallCancelled();
+      var existingBytes = temp.existsSync() ? temp.lengthSync() : 0;
+      if (file.size > 0 && existingBytes >= file.size) {
+        await temp.delete();
+        existingBytes = 0;
+      }
+      final request = http.Request('GET', uri);
+      if (existingBytes > 0) {
+        request.headers['Range'] = 'bytes=$existingBytes-';
+      }
       try {
-        await for (final chunk in response.stream.timeout(
-          const Duration(seconds: 60),
-        )) {
-          if (shouldCancel?.call() ?? false) {
-            throw const VoiceInstallCancelled();
+        final response = await _client
+            .send(request)
+            .timeout(const Duration(seconds: 60));
+        final resuming = existingBytes > 0 && response.statusCode == 206;
+        if (response.statusCode != 200 && !resuming) {
+          await response.stream.listen((_) {}).cancel();
+          if (response.statusCode == 416 && temp.existsSync()) {
+            await temp.delete();
+            continue;
           }
-          sink.add(chunk);
-          hasher?.add(chunk);
+          throw HttpException(
+            'HTTP ${response.statusCode} fetching ${file.path}',
+          );
         }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
-    } catch (_) {
-      if (await temp.exists()) await temp.delete();
-      rethrow;
-    }
+        final sink = temp.openWrite(
+          mode: resuming ? FileMode.append : FileMode.write,
+        );
+        final collector = (!resuming && file.sha256 != null)
+            ? AccumulatorSink<Digest>()
+            : null;
+        final hasher = collector == null
+            ? null
+            : sha256.startChunkedConversion(collector);
+        try {
+          await for (final chunk in response.stream.timeout(
+            const Duration(seconds: 60),
+          )) {
+            if (shouldCancel?.call() ?? false) {
+              throw const VoiceInstallCancelled();
+            }
+            sink.add(chunk);
+            hasher?.add(chunk);
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
 
-    void reject(String reason) {
-      if (temp.existsSync()) temp.deleteSync();
-      throw HttpException(reason);
-    }
+        void reject(String reason) {
+          if (temp.existsSync()) temp.deleteSync();
+          throw HttpException(reason);
+        }
 
-    if (hasher != null && collector != null) {
-      hasher.close();
-      final actual = collector.events.single.toString();
-      if (actual != file.sha256) {
-        reject('checksum mismatch for ${file.path}');
+        if (file.size > 0 && temp.lengthSync() != file.size) {
+          reject(
+            'short read for ${file.path}: '
+            '${temp.lengthSync()} of ${file.size} bytes',
+          );
+        }
+        if (file.sha256 != null) {
+          final String actual;
+          if (hasher != null && collector != null) {
+            hasher.close();
+            actual = collector.events.single.toString();
+          } else {
+            actual = file.size >= 1024 * 1024
+                ? await compute(_sha256FilePath, temp.path)
+                : await _sha256FilePath(temp.path);
+          }
+          if (actual != file.sha256) {
+            reject('checksum mismatch for ${file.path}');
+          }
+        }
+        if (target.existsSync()) target.deleteSync();
+        temp.renameSync(target.path);
+        return;
+      } on VoiceInstallCancelled {
+        rethrow;
+      } on TimeoutException {
+        if (attempt + 1 == maxAttempts) rethrow;
+        await Future<void>.delayed(Duration(seconds: 1 << attempt));
+      } on http.ClientException {
+        if (attempt + 1 == maxAttempts) rethrow;
+        await Future<void>.delayed(Duration(seconds: 1 << attempt));
+      } on SocketException {
+        if (attempt + 1 == maxAttempts) rethrow;
+        await Future<void>.delayed(Duration(seconds: 1 << attempt));
       }
     }
-    if (file.size > 0 && temp.lengthSync() != file.size) {
-      reject(
-        'short read for ${file.path}: '
-        '${temp.lengthSync()} of ${file.size} bytes',
-      );
-    }
-    if (target.existsSync()) target.deleteSync();
-    temp.renameSync(target.path);
+    throw HttpException(
+      'Failed to fetch ${file.path} after $maxAttempts attempts',
+    );
   }
 }

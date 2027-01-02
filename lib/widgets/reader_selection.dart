@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app.dart' show ScaledTextScaler;
 import '../l10n/l10n.dart';
 
 /// Keep visited blocks alive during a drag selection. Recycling a selected
@@ -54,8 +55,8 @@ class _ReaderSelectionState extends State<ReaderSelection> {
         final active = selection != null && selection.plainText.isNotEmpty;
         if (_selecting.value != active) _selecting.value = active;
       },
-      contextMenuBuilder: (context, state) => _normalSizedMenu(
-        context,
+      contextMenuBuilder: (menuContext, state) => _normalSizedMenu(
+        menuContext,
         AdaptiveTextSelectionToolbar.buttonItems(
           anchors: state.contextMenuAnchors,
           buttonItems: [
@@ -76,7 +77,7 @@ class _ReaderSelectionState extends State<ReaderSelection> {
                     : item,
             if (widget.onAskAi != null)
               ContextMenuButtonItem(
-                label: context.l10n.aiChatAskAboutSelection,
+                label: menuContext.l10n.aiChatAskAboutSelection,
                 onPressed: () {
                   final excerpt = _selectedText.trim();
                   state.hideToolbar();
@@ -85,22 +86,22 @@ class _ReaderSelectionState extends State<ReaderSelection> {
                 },
               ),
             ContextMenuButtonItem(
-              label: context.l10n.copyDocument,
+              label: menuContext.l10n.copyDocument,
               onPressed: () async {
+                final copiedLabel = menuContext.l10n.copiedDocument;
+                final failedLabel = menuContext.l10n.copyFailed;
                 state.hideToolbar();
                 try {
                   await Clipboard.setData(ClipboardData(text: widget.source));
-                  if (mounted) state.clearSelection();
-                  if (context.mounted) {
-                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                      SnackBar(content: Text(context.l10n.copiedDocument)),
-                    );
+                  if (mounted && state.mounted) state.clearSelection();
+                  if (mounted) {
+                    ScaffoldMessenger.maybeOf(this.context)
+                        ?.showSnackBar(SnackBar(content: Text(copiedLabel)));
                   }
                 } catch (_) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                      SnackBar(content: Text(context.l10n.copyFailed)),
-                    );
+                  if (mounted) {
+                    ScaffoldMessenger.maybeOf(this.context)
+                        ?.showSnackBar(SnackBar(content: Text(failedLabel)));
                   }
                 }
               },
@@ -128,10 +129,19 @@ class _ReaderSelectionState extends State<ReaderSelection> {
   /// the platform density, so the menu is the size the system shows.
   Widget _normalSizedMenu(BuildContext context, Widget menu) {
     final media = MediaQuery.of(context);
-    final scale = media.textScaler.scale(1);
-    final platformScale = widget.uiScale > 0 ? scale / widget.uiScale : scale;
+    final currentScaler = media.textScaler;
+    // Unwrap ScaledTextScaler directly so non-linear platform curves (Android
+    // 14+) stay intact instead of being flattened to a linear slope.
+    final TextScaler platformScaler;
+    if (currentScaler is ScaledTextScaler) {
+      platformScaler = currentScaler.platform;
+    } else {
+      final scale = currentScaler.scale(1);
+      final platformScale = widget.uiScale > 0 ? scale / widget.uiScale : scale;
+      platformScaler = TextScaler.linear(platformScale);
+    }
     return MediaQuery(
-      data: media.copyWith(textScaler: TextScaler.linear(platformScale)),
+      data: media.copyWith(textScaler: platformScaler),
       child: Theme(
         data: Theme.of(context)
             .copyWith(visualDensity: VisualDensity.adaptivePlatformDensity),

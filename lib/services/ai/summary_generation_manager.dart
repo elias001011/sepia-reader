@@ -187,6 +187,14 @@ class SummaryGenerationManager extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final job in _jobs.values) {
+      job.cancelToken.cancel();
+      job._run = null;
+    }
+    for (final job in _queue) {
+      job._run = null;
+    }
+    _queue.clear();
     super.dispose();
   }
 
@@ -363,7 +371,8 @@ class SummaryGenerationManager extends ChangeNotifier {
   /// one queued before it, which is what puts an individual summary
   /// behind the batch it was requested during.
   void _pump() {
-    while (_queue.isNotEmpty) {
+    if (_disposed) return;
+    while (!_disposed && _queue.isNotEmpty) {
       final head = _queue.first;
       if (_runningCount >= head.parallelLimit) return;
       _queue.removeAt(0);
@@ -381,6 +390,7 @@ class SummaryGenerationManager extends ChangeNotifier {
     if (job.state == SummaryGenerationState.queued) {
       _queue.remove(job);
       job
+        .._run = null
         ..state = SummaryGenerationState.cancelled
         ..failure = SummaryFailure.cancelled;
       notifyListeners();
@@ -401,6 +411,7 @@ class SummaryGenerationManager extends ChangeNotifier {
       if (item.state == SummaryGenerationState.queued) {
         _queue.remove(item);
         item
+          .._run = null
           ..state = SummaryGenerationState.cancelled
           ..failure = SummaryFailure.cancelled;
       } else if (item.state == SummaryGenerationState.running) {
@@ -460,6 +471,7 @@ class SummaryGenerationManager extends ChangeNotifier {
     if (job == null && batchItem == null) return;
     if (job != null) {
       _queue.remove(job);
+      job._run = null;
       job.cancelToken.cancel();
     }
     for (final line in {job, batchItem}.whereType<SummaryGenerationJob>()) {
@@ -474,8 +486,13 @@ class SummaryGenerationManager extends ChangeNotifier {
 
   Future<void> _run(SummaryGenerationJob job) async {
     final documentId = job.documentId;
+    final run = job._run;
+    // Drop the closure reference immediately so captured LibraryDocument
+    // bodies are eligible for GC once this run finishes.
+    job._run = null;
+    if (run == null) return;
     try {
-      final saved = await job._run!(
+      final saved = await run(
         job.cancelToken,
         (done, total) {
           job.progressDone = done;
@@ -500,7 +517,9 @@ class SummaryGenerationManager extends ChangeNotifier {
       }
       if (saved) {
         job.state = SummaryGenerationState.done;
-        if (!job.inBatch) _jobs.remove(documentId);
+        final stillInCurrentBatch =
+            _batch?.items.any((item) => identical(item, job)) ?? false;
+        if (!stillInCurrentBatch) _jobs.remove(documentId);
       } else {
         job
           ..state = SummaryGenerationState.failed

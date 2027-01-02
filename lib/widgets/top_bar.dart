@@ -43,10 +43,10 @@ class SepiaTopBar extends StatelessWidget {
             tween: Tween(end: highlighted ? 1 : 0),
             duration: context.motionDuration(SepiaMotion.standard),
             curve: SepiaMotion.curve,
-            child: SizedBox(
-              height: height,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: height),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 child: child,
               ),
             ),

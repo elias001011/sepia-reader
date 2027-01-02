@@ -58,13 +58,22 @@ Future<T?> showAppSheet<T>({
     ),
     // The keyboard inset is applied once, here: the sheet itself grows above
     // the keyboard instead of the fields scooting up inside a sheet that is
-    // still sitting behind it.
-    builder: (sheetContext) => Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-      ),
-      child: builder(sheetContext),
-    ),
+    // still sitting behind it. Isolating viewInsetsOf in its own widget stops
+    // keyboard animation frames from rebuilding the entire sheet body.
+    builder: (sheetContext) =>
+        _KeyboardInsetPadding(child: Builder(builder: builder)),
+  );
+}
+
+class _KeyboardInsetPadding extends StatelessWidget {
+  const _KeyboardInsetPadding({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: child,
   );
 }
 
@@ -210,7 +219,10 @@ class SheetScaffold extends StatelessWidget {
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
   }) : itemCount = null,
-       itemBuilder = null;
+       itemBuilder = null,
+       itemExtent = null,
+       prototypeItem = null,
+       cacheExtent = null;
 
   /// A sheet whose body is a long list, built lazily.
   ///
@@ -227,6 +239,9 @@ class SheetScaffold extends StatelessWidget {
     this.onClose,
     this.maxWidth = kSheetContentMaxWidth,
     this.scrollController,
+    this.itemExtent,
+    this.prototypeItem,
+    this.cacheExtent,
   }) : children = const [];
 
   final String title;
@@ -234,6 +249,9 @@ class SheetScaffold extends StatelessWidget {
   final List<Widget> children;
   final int? itemCount;
   final Widget? Function(BuildContext, int)? itemBuilder;
+  final double? itemExtent;
+  final Widget? prototypeItem;
+  final double? cacheExtent;
 
   /// Pinned below the scrolling body — a save button stays reachable however
   /// long the content is.
@@ -321,16 +339,37 @@ class SheetScaffold extends StatelessWidget {
                             children: [?intro, ...children],
                           ),
                         )
-                      : ListView.builder(
-                          controller: scrollController,
-                          padding: _bodyPadding,
-                          shrinkWrap: true,
-                          itemCount: itemCount! + (intro == null ? 0 : 1),
-                          itemBuilder: intro == null
-                              ? itemBuilder!
-                              : (context, index) => index == 0
-                                    ? intro
-                                    : itemBuilder!(context, index - 1),
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final totalCount =
+                                itemCount! + (intro == null ? 0 : 1);
+                            // Shrink-wrapping builds and measures every child
+                            // synchronously on frame 1, which freezes sheets
+                            // with dozens or hundreds of choices. Keep it only
+                            // for genuinely short lists (or unbounded tests);
+                            // long lists use a real lazy RenderViewport.
+                            final shrinkWrap =
+                                !constraints.hasBoundedHeight ||
+                                totalCount <= 8;
+                            return ListView.builder(
+                              controller: scrollController,
+                              padding: _bodyPadding,
+                              shrinkWrap: shrinkWrap,
+                              itemExtent: intro == null ? itemExtent : null,
+                              prototypeItem: intro == null
+                                  ? prototypeItem
+                                  : null,
+                              scrollCacheExtent: cacheExtent == null
+                                  ? null
+                                  : ScrollCacheExtent.pixels(cacheExtent!),
+                              itemCount: totalCount,
+                              itemBuilder: intro == null
+                                  ? itemBuilder!
+                                  : (context, index) => index == 0
+                                        ? intro
+                                        : itemBuilder!(context, index - 1),
+                            );
+                          },
                         ),
                 ),
                 if (footer != null)

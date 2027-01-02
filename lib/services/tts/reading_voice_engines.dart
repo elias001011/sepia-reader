@@ -27,7 +27,16 @@ class ReadingVoiceEngines {
   ReadingVoiceEngine backendFor(ReadingVoice voice) {
     if (voice.engine == ReadingVoiceEngine.neural &&
         (!supportsNeural || resolveVoice(voice.voiceId) == null)) {
-      return ReadingVoiceEngine.system;
+      return SystemTtsEngine.isSupportedOnPlatform
+          ? ReadingVoiceEngine.system
+          : ReadingVoiceEngine.remote;
+    }
+    if (voice.engine == ReadingVoiceEngine.system &&
+        !SystemTtsEngine.isSupportedOnPlatform) {
+      if (supportsNeural && resolveVoice(voice.voiceId) != null) {
+        return ReadingVoiceEngine.neural;
+      }
+      return ReadingVoiceEngine.remote;
     }
     return voice.engine;
   }

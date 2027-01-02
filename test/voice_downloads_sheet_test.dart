@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sepia_reader/widgets/sheet_choices.dart';
 import 'package:sepia_reader/l10n/app_localizations.dart';
 import 'package:sepia_reader/screens/voice_downloads_sheet.dart';
 import 'package:sepia_reader/services/tts/voice_catalog.dart';
@@ -57,7 +56,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('M2'), findsNWidgets(2));
+      expect(find.text('M2'), findsAtLeastNWidgets(1));
       expect(find.textContaining('Recomendada'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.ensureVisible(find.text('M2').first);
@@ -65,12 +64,30 @@ void main() {
       await tester.tap(find.text('Usar').first);
       await tester.pumpAndSettle();
       expect(selected, 'supertonic/3/M2');
-      await tester.ensureVisible(find.byType(SheetChoiceField<String>).first);
-      await tester.tap(find.byType(SheetChoiceField<String>).first);
+      final supertonicLanguage = find.byKey(const ValueKey('supertonic/3'));
+      await tester.scrollUntilVisible(
+        supertonicLanguage,
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(supertonicLanguage);
       await tester.pumpAndSettle();
       await tester.tap(find.text('English').last);
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('English · Recomendada'),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('English · Recomendada'), findsOneWidget);
+      // Scrolling down lazily builds the second Supertonic pack's voices too.
+      await tester.scrollUntilVisible(
+        find.text('Supertonic 3 INT8'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Supertonic 3 INT8'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

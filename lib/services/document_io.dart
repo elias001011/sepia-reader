@@ -78,6 +78,7 @@ Future<ExportOutcome> exportDocumentForTest(
     return ExportOutcome.saved;
   }
   final result = await FilePicker.saveFile(
+    dialogTitle: 'Sépia',
     fileName: fileName,
     bytes: bytes,
     mimeType: mimeType,

@@ -93,9 +93,21 @@ class ServerUpdateException implements Exception {
 /// no URL or code ever travels from here, which is what makes an endpoint
 /// that replaces code acceptable to expose to an authenticated admin.
 class ServerUpdater {
-  ServerUpdater({http.Client? client}) : _client = client ?? http.Client();
+  ServerUpdater({http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
   final http.Client _client;
+  final bool _ownsClient;
+
+  /// True when the last [requestUpdate] call already waited for the server to
+  /// come back as the target version (after a timeout or proxy 502/504), so
+  /// callers do not need to poll [waitForVersion] a second time.
+  bool lastUpdateConfirmed = false;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   Uri _uri(String serverUrl, String path) {
     final uri = serverUri(serverUrl, path);
@@ -183,6 +195,7 @@ class ServerUpdater {
     Duration ambiguousWaitTimeout = const Duration(minutes: 10),
     Duration waitInterval = const Duration(seconds: 2),
   }) async {
+    lastUpdateConfirmed = false;
     final http.Response response;
     try {
       response = await serverRequest(
@@ -206,6 +219,7 @@ class ServerUpdater {
         timeout: ambiguousWaitTimeout,
         interval: waitInterval,
       );
+      lastUpdateConfirmed = true;
       return null;
     } catch (_) {
       throw const ServerUpdateException(ServerUpdateErrorKind.unreachable);
@@ -234,6 +248,7 @@ class ServerUpdater {
         timeout: ambiguousWaitTimeout,
         interval: waitInterval,
       );
+      lastUpdateConfirmed = true;
       return null;
     }
     throw ServerUpdateException(switch (response.statusCode) {

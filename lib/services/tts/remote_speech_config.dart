@@ -75,10 +75,16 @@ class RemoteSpeechStore {
     if (_cached != null) return _cached!;
     // Browser credentials last only for this session; they never enter localStorage.
     if (kIsWeb) return _cached = const RemoteSpeechConfig();
-    final raw = await _storage.read(key: _key);
-    return _cached = raw == null
-        ? const RemoteSpeechConfig()
-        : RemoteSpeechConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    try {
+      final raw = await _storage.read(key: _key);
+      return _cached = raw == null
+          ? const RemoteSpeechConfig()
+          : RemoteSpeechConfig.fromJson(
+              jsonDecode(raw) as Map<String, dynamic>,
+            );
+    } catch (_) {
+      return _cached = const RemoteSpeechConfig();
+    }
   }
 
   Future<void> save(RemoteSpeechConfig config) async {

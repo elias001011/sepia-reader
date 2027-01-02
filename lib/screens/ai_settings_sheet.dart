@@ -139,7 +139,12 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
   }
 
   Future<void> _forget() async {
-    await widget.store.clear();
+    try {
+      await widget.store.clear();
+    } catch (_) {
+      if (mounted) setState(() => _error = context.l10n.remoteStorageError);
+      return;
+    }
     if (!mounted) return;
     _keyController.clear();
     _modelController.text = defaultGeminiSummaryModel;
@@ -263,7 +268,7 @@ class _AiSettingsSheetState extends State<AiSettingsSheet> {
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          Text(context.l10n.aiLocalInstalled),
+                          Expanded(child: Text(context.l10n.aiLocalInstalled)),
                         ],
                       ),
                       TextButton.icon(

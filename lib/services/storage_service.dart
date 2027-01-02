@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -73,7 +74,17 @@ typedef SyncTestResult = ({
 });
 
 class StorageService {
-  StorageService({http.Client? client}) : _client = client ?? http.Client();
+  StorageService({http.Client? client, FlutterSecureStorage? secureStorage})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null,
+      _secureStorage =
+          secureStorage ??
+          const FlutterSecureStorage(
+            aOptions: AndroidOptions(storageNamespace: 'sepia_sync'),
+            iOptions: IOSOptions(
+              accessibility: KeychainAccessibility.first_unlock_this_device,
+            ),
+          );
 
   static const _documentsKey = 'sepia.documents.v1';
   static const _settingsKey = 'sepia.settings.v1';
@@ -83,6 +94,7 @@ class StorageService {
   static const _summariesKey = 'sepia.summaries.v1';
   static const _aiChatsKey = 'sepia.aiChats.v1';
   static const _syncConfigKey = 'sepia.syncconfig.v1';
+  static const _syncTokenSecureKey = 'sepia.syncToken.v1';
   static const _lastSyncKey = 'sepia.lastsync.v1';
   static const _lastOpenedKey = 'sepia.lastOpened.v1';
 
@@ -98,6 +110,16 @@ class StorageService {
   };
 
   final http.Client _client;
+  final bool _ownsClient;
+  final FlutterSecureStorage _secureStorage;
+
+  void close() {
+    for (final pending in _coalescedPushes.values) {
+      pending.timer?.cancel();
+    }
+    _coalescedPushes.clear();
+    if (_ownsClient) _client.close();
+  }
 
   /// JSON for unchanged documents, keyed by the object that produced it.
   /// Autosave changes one record, so re-encoding every other large body on
@@ -116,6 +138,7 @@ class StorageService {
   List<LibraryDocument>? _lastDocumentsRecords;
 
   SyncConfig? _cachedSyncConfig;
+  bool _hasSecureToken = false;
   Future<void> _pendingPushes = Future.value();
   final _activePushes = <Future<http.Response>>{};
 
@@ -182,6 +205,29 @@ class StorageService {
     if (!written) throw StateError('could not save reading voice settings');
   }
 
+  Future<String?> _readSecureToken() async {
+    if (kIsWeb) return null;
+    try {
+      return await _secureStorage.read(key: _syncTokenSecureKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _writeSecureToken(String token) async {
+    if (kIsWeb) return false;
+    try {
+      if (token.isEmpty) {
+        await _secureStorage.delete(key: _syncTokenSecureKey);
+      } else {
+        await _secureStorage.write(key: _syncTokenSecureKey, value: token);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<SyncConfig> loadSyncConfig() async {
     final cached = _cachedSyncConfig;
     if (cached != null) return cached;
@@ -189,12 +235,39 @@ class StorageService {
     final raw = prefs.getString(_syncConfigKey);
     var config = const SyncConfig();
     if (raw != null) {
+      var hasSecureToken = false;
       try {
-        config = SyncConfig.fromJson(
-          Map<String, dynamic>.from(jsonDecode(raw) as Map),
-        );
+        final decoded = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+        hasSecureToken = decoded['hasSecureToken'] == true;
+        config = SyncConfig.fromJson(decoded);
       } catch (_) {
         config = const SyncConfig();
+      }
+      if (hasSecureToken) {
+        final secureToken = await _readSecureToken();
+        if (_cachedSyncConfig != null) return _cachedSyncConfig!;
+        if (secureToken != null && secureToken.isNotEmpty) {
+          _hasSecureToken = true;
+          config = SyncConfig(
+            enabled: config.enabled,
+            serverUrl: config.serverUrl,
+            token: secureToken,
+          );
+        }
+      } else if (config.token.isNotEmpty &&
+          await _writeSecureToken(config.token)) {
+        if (_cachedSyncConfig != null) return _cachedSyncConfig!;
+        _hasSecureToken = true;
+        // Migrate plaintext token out of SharedPreferences once safely stored
+        // in the platform keyring.
+        await prefs.setString(
+          _syncConfigKey,
+          jsonEncode({
+            'syncEnabled': config.enabled,
+            'syncServerUrl': config.serverUrl,
+            'hasSecureToken': true,
+          }),
+        );
       }
     } else {
       // `sepia.syncconfig.v1` was introduced after the sync preferences had
@@ -218,8 +291,24 @@ class StorageService {
           config = const SyncConfig();
         }
       }
-      await prefs.setString(_syncConfigKey, jsonEncode(config.toJson()));
+      final storedSecurely =
+          config.token.isNotEmpty && await _writeSecureToken(config.token);
+      if (_cachedSyncConfig != null) return _cachedSyncConfig!;
+      _hasSecureToken = storedSecurely;
+      await prefs.setString(
+        _syncConfigKey,
+        jsonEncode(
+          storedSecurely
+              ? {
+                  'syncEnabled': config.enabled,
+                  'syncServerUrl': config.serverUrl,
+                  'hasSecureToken': true,
+                }
+              : config.toJson(),
+        ),
+      );
     }
+    if (_cachedSyncConfig != null) return _cachedSyncConfig!;
     _cachedSyncConfig = config;
     return config;
   }
@@ -235,8 +324,29 @@ class StorageService {
       _connectionGeneration++;
     }
     _cachedSyncConfig = config;
+    final hadToken =
+        _hasSecureToken || (previous != null && previous.token.isNotEmpty);
+    var storedSecurely = false;
+    if (config.token.isNotEmpty) {
+      storedSecurely = await _writeSecureToken(config.token);
+      _hasSecureToken = storedSecurely;
+    } else if (hadToken) {
+      await _writeSecureToken('');
+      _hasSecureToken = false;
+    }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_syncConfigKey, jsonEncode(config.toJson()));
+    await prefs.setString(
+      _syncConfigKey,
+      jsonEncode(
+        storedSecurely
+            ? {
+                'syncEnabled': config.enabled,
+                'syncServerUrl': config.serverUrl,
+                'hasSecureToken': true,
+              }
+            : config.toJson(),
+      ),
+    );
   }
 
   Future<DateTime?> loadLastSyncAt() async {
@@ -779,10 +889,15 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     final remoteRaw = await _fetchJson(path);
     final remote = remoteRaw is List ? _decodeList(remoteRaw, decode) : null;
+    bool unchanged(List<T> a, List<T> b) =>
+        same?.call(a, b) ?? sameRecordVersions(a, b);
+    List<T> combine(List<T> a, List<T> b) =>
+        merge?.call(a, b) ?? mergeById(a, b);
 
-    Future<List<T>> reconcile() async {
-      // Re-read inside the write queue: a large encode can yield while an
-      // autosave arrives. Both operations must keep their issue order.
+    // Step 1: persist the local merge inside the per-collection write queue,
+    // then release the queue immediately so a slow or stalled network push
+    // can never block local autosaves for 30–150 seconds.
+    final localPass = await _enqueueWrite(key, () async {
       final raw = prefs.getString(key);
       List<T> local;
       try {
@@ -793,74 +908,73 @@ class StorageService {
         local = [];
       }
       final merged = purgeExpiredTombstones(
-        remote == null
-            ? local
-            : (merge?.call(local, remote) ?? mergeById(local, remote)),
+        remote == null ? local : combine(local, remote),
       );
-      bool unchanged(List<T> a, List<T> b) =>
-          same?.call(a, b) ?? sameRecordVersions(a, b);
       final localChanged = !unchanged(local, merged);
+      // Compare against purged remote records so expired tombstones (>30d)
+      // sitting on an older server do not trigger an infinite full-collection
+      // re-upload on every sync.
+      final purgedRemote = remote == null
+          ? null
+          : purgeExpiredTombstones(remote);
       final remoteChanged =
           remoteRaw is List &&
-          (remote == null ||
-              remote.length != remoteRaw.length ||
-              !unchanged(remote, merged));
-      var synced = remote != null && remote.length == remoteRaw.length;
-      var result = merged;
-      if (localChanged || remoteChanged) {
-        final encoded = merged.map(encode).toList(growable: false);
-        if (localChanged) {
-          await prefs.setString(key, await encodeStoredJson(encoded));
-        }
-        if (remoteChanged) {
-          // Awaited even without onSynced: the merge PUT answers with
-          // the union the server stored, and discarding it left this
-          // device missing whatever another device pushed between our
-          // GET and this PUT until some later sync happened to run.
-          final push = await _pushJsonWithBody(path, encoded);
-          synced = push.ok && synced;
-          if (push.ok && push.body is List) {
-            final union = _decodeList(push.body as List<dynamic>, decode);
-            List<T> combine(List<T> a, List<T> b) =>
-                merge?.call(a, b) ?? mergeById(a, b);
-            // Adopt the union by merging, never by replacing: a union
-            // that somehow omits a record must not delete it locally.
-            // Non-document collections are not behind the document
-            // write queue, so re-read local state first — an edit
-            // saved while the push was in flight is merged in too
-            // instead of being overwritten by the adopted union.
-            var base = merged;
-            if (key != _documentsKey) {
-              try {
-                final freshRaw = prefs.getString(key);
-                final fresh = freshRaw == null
-                    ? <T>[]
-                    : _decodeList(
-                        await decodeStoredJson(freshRaw) as List<dynamic>,
-                        decode,
-                      );
-                base = combine(fresh, merged);
-              } catch (_) {
-                // Unreadable fresh state: keep the snapshot we have.
-              }
-            }
-            result = purgeExpiredTombstones(combine(base, union));
-            if (!unchanged(merged, result)) {
-              await prefs.setString(
-                key,
-                await encodeStoredJson(
-                  result.map(encode).toList(growable: false),
-                ),
-              );
-            }
-          }
-        }
+          (purgedRemote == null || !unchanged(purgedRemote, merged));
+      final encoded = localChanged || remoteChanged
+          ? merged.map(encode).toList(growable: false)
+          : null;
+      if (localChanged && encoded != null) {
+        await prefs.setString(key, await encodeStoredJson(encoded));
       }
-      onSynced?.call(synced);
-      return result;
-    }
+      return (
+        merged: merged,
+        encoded: encoded,
+        remoteChanged: remoteChanged,
+        synced: remote != null && remote.length == remoteRaw.length,
+      );
+    });
 
-    return _enqueueWrite(key, reconcile);
+    var synced = localPass.synced;
+    var result = localPass.merged;
+    final encodedToPush = localPass.encoded;
+    if (localPass.remoteChanged && encodedToPush != null) {
+      // Step 2: network push runs outside the local write queue.
+      final push = await _pushJsonWithBody(path, encodedToPush);
+      synced = push.ok && synced;
+      if (push.ok && push.body is List) {
+        final union = _decodeList(push.body as List<dynamic>, decode);
+        // Step 3: re-enter the write queue to merge the server union with
+        // fresh local state so any autosave that landed while the push was
+        // in flight is preserved.
+        result = await _enqueueWrite(key, () async {
+          var base = localPass.merged;
+          try {
+            final freshRaw = prefs.getString(key);
+            if (freshRaw != null) {
+              final fresh = _decodeList(
+                await decodeStoredJson(freshRaw) as List<dynamic>,
+                decode,
+              );
+              base = combine(fresh, localPass.merged);
+            }
+          } catch (_) {
+            // Unreadable fresh state: keep the snapshot we have.
+          }
+          final adopted = purgeExpiredTombstones(combine(base, union));
+          if (!unchanged(base, adopted)) {
+            await prefs.setString(
+              key,
+              await encodeStoredJson(
+                adopted.map(encode).toList(growable: false),
+              ),
+            );
+          }
+          return adopted;
+        });
+      }
+    }
+    onSynced?.call(synced);
+    return result;
   }
 
   List<T> _decodeListRaw<T>(
@@ -931,7 +1045,6 @@ class StorageService {
 
   Future<AppSettings> loadSettings({void Function(bool)? onSynced}) async {
     final prefs = await SharedPreferences.getInstance();
-    final local = _decodeSettings(prefs.getString(_settingsKey));
     final remoteRaw = await _fetchJson('/api/settings');
     // Guard the remote decode the same way the local one is. The server
     // accepts any JSON object at /api/settings, so a malformed payload
@@ -939,28 +1052,34 @@ class StorageService {
     // whole four-endpoint Future.wait, failing pull-to-refresh outright.
     final remote = _decodeRemoteSettings(remoteRaw);
 
-    // With nothing stored locally there is nothing to protect: adopt the
-    // server's copy wholesale, the way a fresh install pointed at an existing
-    // library always has.
-    //
-    // Otherwise the server's copy only wins when it is genuinely newer. It
-    // used to win unconditionally, so a stale server copy (a push that had
-    // not landed yet when the app was killed or restarted for an upgrade)
-    // quietly reverted local appearance changes on the next launch.
-    if (remote != null &&
-        (local == null ||
-            _isNewer(remote.settingsUpdatedAt, local.settingsUpdatedAt))) {
-      await prefs.setString(_settingsKey, jsonEncode(remote.toJson()));
+    // Re-read and compare inside the settings write queue so a setting saved
+    // while the GET was in flight is never overwritten by an older remote copy.
+    final outcome = await _enqueueWrite(_settingsKey, () async {
+      final local = _decodeSettings(prefs.getString(_settingsKey));
+      if (remote != null &&
+          (local == null ||
+              _isNewer(remote.settingsUpdatedAt, local.settingsUpdatedAt))) {
+        final stored = Map<String, dynamic>.from(remote.toJson())
+          ..remove('syncEnabled')
+          ..remove('syncServerUrl')
+          ..remove('syncToken');
+        await prefs.setString(_settingsKey, jsonEncode(stored));
+        return (settings: remote, adoptedRemote: true, pushLocal: false);
+      }
+      final resolved = local ?? const AppSettings();
+      final pushLocal =
+          remote != null &&
+          _isNewer(resolved.settingsUpdatedAt, remote.settingsUpdatedAt);
+      return (settings: resolved, adoptedRemote: false, pushLocal: pushLocal);
+    });
+
+    if (outcome.adoptedRemote) {
       onSynced?.call(true);
-      return _withLocalSyncConfig(remote);
+      return _withLocalSyncConfig(outcome.settings);
     }
 
-    final resolved = local ?? const AppSettings();
-    // Local is at least as new as the server. If it is strictly newer and the
-    // server answered at all, push it up so the two converge.
-    if (remote != null &&
-        _isNewer(resolved.settingsUpdatedAt, remote.settingsUpdatedAt)) {
-      final remoteJson = Map<String, dynamic>.from(resolved.toJson())
+    if (outcome.pushLocal) {
+      final remoteJson = Map<String, dynamic>.from(outcome.settings.toJson())
         ..remove('syncEnabled')
         ..remove('syncServerUrl')
         ..remove('syncToken');
@@ -973,7 +1092,7 @@ class StorageService {
     } else {
       onSynced?.call(remote != null || (remoteRaw is Map && remoteRaw.isEmpty));
     }
-    return _withLocalSyncConfig(resolved);
+    return _withLocalSyncConfig(outcome.settings);
   }
 
   AppSettings? _decodeSettings(String? raw) {
@@ -1088,7 +1207,7 @@ class StorageService {
         }
       }
       json = merged.map(encode).toList(growable: false);
-      await prefs.setString(key, jsonEncode(json));
+      await prefs.setString(key, await encodeStoredJson(json));
     });
     if (changedJson != null) {
       if (changedJson.isNotEmpty) {
@@ -1426,27 +1545,31 @@ class StorageService {
   }
 
   Future<void> saveSettings(AppSettings settings) async {
-    final json = settings.toJson();
-    await (await SharedPreferences.getInstance()).setString(
-      _settingsKey,
-      jsonEncode(json),
-    );
-    // These two values configure this device, not the shared library. Keeping
-    // them out of the remote payload avoids leaking a device-only address and
-    // matches the local-authoritative contract enforced while loading.
-    final remoteJson = Map<String, dynamic>.from(json)
+    // Device-only sync fields (especially syncToken) live exclusively in
+    // loadSyncConfig / FlutterSecureStorage, never duplicated in settings.
+    final sanitized = Map<String, dynamic>.from(settings.toJson())
       ..remove('syncEnabled')
       ..remove('syncServerUrl')
       ..remove('syncToken');
-    unawaited(_pushJson('/api/settings', remoteJson));
+    await _enqueueWrite(_settingsKey, () async {
+      await (await SharedPreferences.getInstance()).setString(
+        _settingsKey,
+        jsonEncode(sanitized),
+      );
+    });
+    unawaited(_pushJson('/api/settings', sanitized));
   }
 
-  Future<void> saveFolders(List<LibraryFolder> folders) => _saveCollection(
+  Future<void> saveFolders(
+    List<LibraryFolder> folders, {
+    List<LibraryFolder>? changed,
+  }) => _saveCollection(
     key: _foldersKey,
     path: '/api/folders',
     items: folders,
     encode: (folder) => folder.toJson(),
     decode: _decodeFolders,
+    changed: changed,
   );
 
   /// Reconciles every collection with the server on demand, behind the

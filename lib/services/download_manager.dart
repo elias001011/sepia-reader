@@ -45,6 +45,7 @@ abstract class DownloadManager<T, J extends DownloadJob>
   bool _draining = false;
   bool _loadedInstalled = false;
   bool _disposed = false;
+  final Set<String> _removing = {};
 
   /// Bumped whenever this manager itself changes what is installed
   /// (a download landing, a removal, a cancelled cleanup), so a
@@ -56,9 +57,13 @@ abstract class DownloadManager<T, J extends DownloadJob>
 
   @override
   void dispose() {
-    // A download in flight keeps reporting progress after the owner is
-    // gone; notifying then throws "used after being disposed".
+    // Cancel active/queued downloads so the drain loop does not keep
+    // launching work after the manager's owner is gone.
     _disposed = true;
+    for (final job in _jobs.values) {
+      job.requestCancel();
+    }
+    _queue.clear();
     super.dispose();
   }
 
@@ -145,11 +150,17 @@ abstract class DownloadManager<T, J extends DownloadJob>
   /// Queues an item. Asking twice is a no-op rather than a second
   /// download.
   void enqueue(T item) {
-    if (!isSupported || _installed.contains(idOf(item))) return;
-    final existing = _jobs[idOf(item)];
+    final id = idOf(item);
+    if (_disposed ||
+        !isSupported ||
+        _installed.contains(id) ||
+        _removing.contains(id)) {
+      return;
+    }
+    final existing = _jobs[id];
     if (existing != null && existing.state != DownloadJobState.failed) return;
-    _jobs[idOf(item)] = createJob(item);
-    _queue.addLast(idOf(item));
+    _jobs[id] = createJob(item);
+    _queue.addLast(id);
     notifyListeners();
     unawaited(_drain());
   }
@@ -178,24 +189,29 @@ abstract class DownloadManager<T, J extends DownloadJob>
   }
 
   Future<void> remove(T item) async {
-    // Never delete files out from under a queued/running install:
-    // the drain would finish writing into an item just removed (and
-    // mark it installed). Cancel first, then remove. A failed job
-    // is dismissed along with the files it half-wrote.
-    final job = _jobs[idOf(item)];
-    if (job != null && job.state != DownloadJobState.failed) return;
-    if (job != null) _jobs.remove(idOf(item));
-    await performRemove(item);
-    _installed.remove(idOf(item));
-    _installedGeneration++;
-    notifyListeners();
+    final id = idOf(item);
+    // Never delete files out from under a queued/running install or double-remove.
+    final job = _jobs[id];
+    if ((job != null && job.state != DownloadJobState.failed) ||
+        !_removing.add(id)) {
+      return;
+    }
+    if (job != null) _jobs.remove(id);
+    try {
+      await performRemove(item);
+      _installed.remove(id);
+      _installedGeneration++;
+      notifyListeners();
+    } finally {
+      _removing.remove(id);
+    }
   }
 
   Future<void> _drain() async {
-    if (_draining) return;
+    if (_draining || _disposed) return;
     _draining = true;
     try {
-      while (_queue.isNotEmpty) {
+      while (!_disposed && _queue.isNotEmpty) {
         final id = _queue.removeFirst();
         final job = _jobs[id];
         if (job == null || job.cancelRequested) continue;
@@ -203,6 +219,9 @@ abstract class DownloadManager<T, J extends DownloadJob>
         notifyListeners();
         try {
           await performDownload(job);
+          if (job.cancelRequested || _disposed) {
+            throw const DownloadCancelled();
+          }
           _installed.add(id);
           _installedGeneration++;
           _jobs.remove(id);

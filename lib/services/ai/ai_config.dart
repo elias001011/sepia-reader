@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Where document summaries are generated: nowhere, on this device with a
 /// downloaded model, or at Google with the user's own Gemini key. The Lite
@@ -143,6 +144,7 @@ class AiSummaryConfigStore {
           );
   final FlutterSecureStorage _storage;
   static const _key = 'sepia.ai-summary.v1';
+  static const _prefsKey = 'sepia.ai-summary-prefs.v1';
   AiSummaryConfig? _cached;
 
   /// Whether a configuration was ever stored (or explicitly saved /
@@ -158,17 +160,48 @@ class AiSummaryConfigStore {
     // Browser credentials last only for this session; they never enter
     // localStorage.
     if (kIsWeb) return _cached = const AiSummaryConfig();
-    final raw = await _storage.read(key: _key);
+    String? raw;
+    try {
+      raw = await _storage.read(key: _key);
+    } catch (_) {
+      // On minimal Linux desktops without an unlocked libsecret keyring,
+      // fall back to non-secret preferences so keyless Local AI still works.
+      raw = null;
+    }
+    String? prefsRaw;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      prefsRaw = prefs.getString(_prefsKey);
+    } catch (_) {
+      prefsRaw = null;
+    }
     // A save that landed while this read was in flight is newer
     // than whatever the read found: never let the stale read
     // overwrite its cache (a revocation would silently un-revoke).
     if (_cached != null) return _cached!;
-    if (raw == null) return _cached = const AiSummaryConfig();
+    if (raw == null && prefsRaw == null) {
+      return _cached = const AiSummaryConfig();
+    }
     _hasStoredConfig = true;
+    final merged = <String, dynamic>{};
+    if (raw != null) {
+      try {
+        merged.addAll(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+      } catch (_) {}
+    }
+    if (prefsRaw != null) {
+      try {
+        final prefsMap = Map<String, dynamic>.from(jsonDecode(prefsRaw) as Map)
+          ..remove('geminiApiKey');
+        // Non-secret prefs are authoritative over a possibly stale keyring.
+        merged.addAll(prefsMap);
+      } catch (_) {}
+    }
+    if (merged.isEmpty) {
+      return _cached = const AiSummaryConfig();
+    }
     try {
-      return _cached = AiSummaryConfig.fromJson(
-        Map<String, dynamic>.from(jsonDecode(raw) as Map),
-      );
+      return _cached = AiSummaryConfig.fromJson(merged);
     } catch (_) {
       return _cached = const AiSummaryConfig();
     }
@@ -178,13 +211,27 @@ class AiSummaryConfigStore {
     // The cache moves before the storage write, not after: the
     // send guard revalidates through [load] before every Gemini
     // request, and a revocation (or a key/mode change) whose write
-    // is still in flight must already stop the next send. If the
-    // write then fails, the error still reaches the caller and the
-    // session keeps honoring the newest config it was handed.
+    // is still in flight must already stop the next send.
     _cached = config;
     _hasStoredConfig = true;
     if (!kIsWeb) {
-      await _storage.write(key: _key, value: jsonEncode(config.toJson()));
+      // Non-secret preferences live in SharedPreferences so Local AI mode
+      // remains usable even if the Linux libsecret keyring is unavailable.
+      final nonSecret = Map<String, Object>.from(config.toJson())
+        ..remove('geminiApiKey');
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefsKey, jsonEncode(nonSecret));
+      } catch (_) {}
+      try {
+        await _storage.write(key: _key, value: jsonEncode(config.toJson()));
+      } catch (_) {
+        // Only fail when the user actually asked to persist a Gemini API key.
+        if (config.geminiApiKey.trim().isNotEmpty ||
+            config.mode == AiSummaryMode.gemini) {
+          rethrow;
+        }
+      }
     }
   }
 
@@ -193,6 +240,14 @@ class AiSummaryConfigStore {
     // send, even while the delete is still in flight.
     _cached = const AiSummaryConfig();
     _hasStoredConfig = true;
-    if (!kIsWeb) await _storage.delete(key: _key);
+    if (!kIsWeb) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_prefsKey);
+      } catch (_) {}
+      try {
+        await _storage.delete(key: _key);
+      } catch (_) {}
+    }
   }
 }

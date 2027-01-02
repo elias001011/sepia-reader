@@ -57,29 +57,77 @@ abstract class SpeechAudioOutput {
 
 class _DeviceAudioOutput implements SpeechAudioOutput {
   final _player = AudioPlayer();
+  final _completed = StreamController<void>.broadcast();
+  StreamSubscription<void>? _completeSub;
+  StreamSubscription<PlayerState>? _stateSub;
+  bool _playing = false;
+
   @override
-  Stream<void> get completed => _player.onPlayerComplete;
+  Stream<void> get completed => _completed.stream;
+
   @override
   Future<void> prepare() async {
     await _player.setReleaseMode(ReleaseMode.stop);
-    await _player.setAudioContext(
-      AudioContext(
-        android: const AudioContextAndroid(
-          contentType: AndroidContentType.speech,
+    // AudioContext is only supported on Android/iOS; calling it on Linux
+    // emits noisy warnings on every playback start.
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS)) {
+      await _player.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: false,
+            stayAwake: false,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.media,
+            audioFocus: AndroidAudioFocus.gain,
+          ),
         ),
-      ),
-    );
+      );
+    }
+    _completeSub ??= _player.onPlayerComplete.listen((_) {
+      _playing = false;
+      if (!_completed.isClosed) _completed.add(null);
+    });
+    // If the OS steals audio focus or the audio route drops without firing
+    // onPlayerComplete, release the playback future promptly instead of
+    // hanging for minutes until the safety timeout fires.
+    _stateSub ??= _player.onPlayerStateChanged.listen((state) {
+      if (state == PlayerState.playing) {
+        _playing = true;
+      } else if (_playing &&
+          (state == PlayerState.stopped || state == PlayerState.disposed)) {
+        _playing = false;
+        if (!_completed.isClosed) _completed.add(null);
+      }
+    });
   }
 
   @override
   Future<void> setSource(String path) =>
       _player.setSource(DeviceFileSource(path));
   @override
-  Future<void> resume() => _player.resume();
+  Future<void> resume() {
+    _playing = true;
+    return _player.resume();
+  }
+
   @override
-  Future<void> stop() => _player.stop();
+  Future<void> stop() {
+    _playing = false;
+    return _player.stop();
+  }
+
   @override
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() async {
+    _playing = false;
+    await _completeSub?.cancel();
+    await _stateSub?.cancel();
+    _completeSub = null;
+    _stateSub = null;
+    await _completed.close();
+    await _player.dispose();
+  }
 }
 
 /// Speech from a neural model running on the device.
@@ -172,10 +220,11 @@ class NeuralTtsEngine extends TtsEngine {
   Future<void> prepare() async {
     await _releasing;
     if (_completionSubscription != null) {
-      if (_workerError != null) {
-        throw StateError('speech worker failed: $_workerError');
-      }
-      return;
+      if (_workerError == null) return;
+      // The native ONNX worker crashed or exited (e.g. Android memory
+      // pressure). Tear it down and respawn cleanly instead of staying
+      // permanently broken until the user closes the document.
+      await _destroy();
     }
     return _preparing ??= _prepare()
         .catchError((Object error, StackTrace stack) async {
@@ -278,6 +327,9 @@ class NeuralTtsEngine extends TtsEngine {
         'unicodeIndexer': at('unicode_indexer.bin'),
         'voiceStyle': at('voice.bin'),
         'lang': voice.language.split('-').first,
+        // INT8 quantized Supertonic runs much faster and more reliably on
+        // mobile CPUs at 5 denoising steps; full FP32 keeps 8 steps.
+        'numSteps': pack.prepackedSupertonic ? 5 : 8,
       };
     }
     if (pack.isKokoro) {
@@ -333,7 +385,14 @@ class NeuralTtsEngine extends TtsEngine {
         outputPath: '${_scratch!.path}/$id.wav',
       ),
     );
-    return completer.future;
+    return completer.future.timeout(
+      const Duration(seconds: 45),
+      onTimeout: () {
+        _pending.remove(id);
+        _workerError = StateError('speech synthesis timed out');
+        throw TimeoutException('speech synthesis timed out');
+      },
+    );
   }
 
   void _deleteRendered(String? path) {
@@ -369,13 +428,20 @@ class NeuralTtsEngine extends TtsEngine {
     await prepare();
     await _audioOperations;
     if (epoch != _epoch) return;
-    final path = await _audio.obtain(text);
+    var path = await _audio.obtain(text);
+    // If an in-flight buffer clear evicted our request right before this
+    // epoch started, retry once rather than returning silently and letting
+    // the playback loop skip the sentence.
+    if (path == null && epoch == _epoch) {
+      path = await _audio.obtain(text);
+    }
     if (epoch != _epoch || path == null) return;
+    final resolvedPath = path;
     final playback = Completer<void>();
     await _withPlayer(() async {
       if (epoch != _epoch) return;
       _playback = playback;
-      await _player!.setSource(path);
+      await _player!.setSource(resolvedPath);
       if (epoch != _epoch) return;
       await _player!.resume();
       if (epoch == _epoch && nextText != null) unawaitedPrime(nextText);
@@ -544,16 +610,22 @@ void _synthesisWorker(_WorkerBootstrap bootstrap) {
     try {
       final engine = tts ??= create();
       final isSupertonic = bootstrap.config['kind'] == 'supertonic';
-      final text = RegExp(r'[.!?;:…]["”’»)]?$').hasMatch(message.text)
-          ? message.text
-          : '${message.text}.';
+      // Do not force a full stop onto a comma-split mid-sentence fragment,
+      // which imposes a jarring falling sentence-end intonation mid-clause.
+      final trimmed = message.text.trim();
+      final text =
+          RegExp(r'[.!?;:…,"”’»)]?$').hasMatch(trimmed) &&
+              RegExp(r'[.!?;:…,"”’»)]')
+                  .hasMatch(trimmed.isEmpty ? '' : trimmed[trimmed.length - 1])
+          ? trimmed
+          : '$trimmed.';
       final audio = isSupertonic
           ? engine.generateWithConfig(
               text: text,
               config: sherpa.OfflineTtsGenerationConfig(
                 sid: message.speakerId,
                 speed: message.speed,
-                numSteps: 8,
+                numSteps: (bootstrap.config['numSteps'] as int?) ?? 8,
                 extra: {'lang': bootstrap.config['lang'] as String, 'seed': 42},
               ),
             )
@@ -565,17 +637,14 @@ void _synthesisWorker(_WorkerBootstrap bootstrap) {
       if (audio.samples.isEmpty) {
         throw StateError('the model produced no audio for this text');
       }
+      // Keep a short 30 ms lead-in and 30 ms tail instead of 300 ms of dead
+      // air on every 200-char utterance so consecutive clauses flow smoothly.
+      final leadIn = audio.sampleRate * 3 ~/ 100;
+      final tail = audio.sampleRate * 3 ~/ 100;
       sherpa.writeWave(
         filename: message.outputPath,
-        // Give the audio route a short silent lead-in so opening/restarting
-        // a track cannot swallow the first consonant. Never trim model audio.
-        samples:
-            Float32List(audio.samples.length + audio.sampleRate * 30 ~/ 100)
-              ..setRange(
-                audio.sampleRate * 16 ~/ 100,
-                audio.sampleRate * 16 ~/ 100 + audio.samples.length,
-                audio.samples,
-              ),
+        samples: Float32List(audio.samples.length + leadIn + tail)
+          ..setRange(leadIn, leadIn + audio.samples.length, audio.samples),
         sampleRate: audio.sampleRate,
       );
       bootstrap.reply.send(

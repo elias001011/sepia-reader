@@ -315,35 +315,10 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
   }
 
   Future<void> _editExcerpt() async {
-    final controller = TextEditingController(text: _excerpt ?? '');
     final result = await showAppSheet<String>(
       context: context,
-      builder: (sheetContext) => SheetPrompt(
-        title: sheetContext.l10n.aiChatExcerpt,
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          minLines: 3,
-          maxLines: 8,
-          // No border override: the theme's filled, radius-16 field.
-          decoration: InputDecoration(
-            hintText: sheetContext.l10n.aiChatExcerptHint,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(sheetContext),
-            child: Text(sheetContext.l10n.cancel),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(sheetContext, controller.text.trim()),
-            child: Text(sheetContext.l10n.aiSave),
-          ),
-        ],
-      ),
+      builder: (_) => _ExcerptEntrySheet(initialValue: _excerpt ?? ''),
     );
-    controller.dispose();
     if (result != null && mounted) {
       setState(() => _excerpt = result.isEmpty ? null : result);
     }
@@ -406,6 +381,15 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
           _seenMessageCount = messageCount;
           if (firstBuild || _stickToBottom) _scheduleScrollToEnd();
         }
+        AiChatMessage? lastAssistant;
+        if (chat != null) {
+          for (var i = chat.messages.length - 1; i >= 0; i--) {
+            if (chat.messages[i].role == AiChatRole.assistant) {
+              lastAssistant = chat.messages[i];
+              break;
+            }
+          }
+        }
         // Item builders, not widgets: a long chat builds only the
         // bubbles on screen (Markdown included), not the whole
         // conversation in the frame the sheet opens.
@@ -451,13 +435,9 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
                   // Escalation re-asks the last question, so its
                   // button only lives on the latest answer: an old
                   // one would escalate whatever was asked since.
-                  isLatestAnswer: identical(
-                    message,
-                    chat.messages.lastWhere(
-                      (m) => m.role == AiChatRole.assistant,
-                      orElse: () => message,
-                    ),
-                  ),
+                  isLatestAnswer:
+                      lastAssistant != null &&
+                      identical(message, lastAssistant),
                 ),
             if (generating)
               (_) => Padding(
@@ -656,13 +636,22 @@ class _DocumentAiChatSheetState extends State<DocumentAiChatSheet>
               ),
             ),
             const SizedBox(width: 8),
-            FilledButton.icon(
-              onPressed: aiReady && !generating && !_sending
-                  ? () => _send(document)
-                  : null,
-              icon: const Icon(Icons.send_rounded, size: 18),
-              label: Text(l10n.aiChatSend),
-            ),
+            if (MediaQuery.sizeOf(context).width < 380)
+              IconButton.filled(
+                tooltip: l10n.aiChatSend,
+                onPressed: aiReady && !generating && !_sending
+                    ? () => _send(document)
+                    : null,
+                icon: const Icon(Icons.send_rounded, size: 18),
+              )
+            else
+              FilledButton.icon(
+                onPressed: aiReady && !generating && !_sending
+                    ? () => _send(document)
+                    : null,
+                icon: const Icon(Icons.send_rounded, size: 18),
+                label: Text(l10n.aiChatSend),
+              ),
           ],
         ),
       ],
@@ -910,4 +899,49 @@ class _AiChatContextPickerState extends State<_AiChatContextPicker> {
       },
     );
   }
+}
+
+/// Owns the excerpt [TextEditingController] across the modal sheet's closing
+/// animation so keyboard-inset rebuilds never touch a disposed controller.
+class _ExcerptEntrySheet extends StatefulWidget {
+  const _ExcerptEntrySheet({required this.initialValue});
+
+  final String initialValue;
+
+  @override
+  State<_ExcerptEntrySheet> createState() => _ExcerptEntrySheetState();
+}
+
+class _ExcerptEntrySheetState extends State<_ExcerptEntrySheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SheetPrompt(
+    title: context.l10n.aiChatExcerpt,
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      minLines: 3,
+      maxLines: 8,
+      decoration: InputDecoration(hintText: context.l10n.aiChatExcerptHint),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(context.l10n.cancel),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text.trim()),
+        child: Text(context.l10n.aiSave),
+      ),
+    ],
+  );
 }

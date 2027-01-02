@@ -24,6 +24,11 @@ abstract class TtsEngine {
   /// Neural text frontends may interpret typographic pauses themselves.
   bool get preserveSpeechPunctuation => false;
   int get utteranceLimit => 240;
+
+  /// When true, consecutive short paragraphs (such as dialogue turns) are
+  /// grouped into one larger utterance up to [utteranceLimit] so expressive
+  /// cloud models keep consistent speaker identity across lines.
+  bool get coalesceShortParagraphs => false;
   Duration get utteranceGap => Duration.zero;
 
   /// Whether this engine can be used on the current device at all.
@@ -56,6 +61,14 @@ abstract class TtsEngine {
     if (nextText != null) unawaitedPrime(nextText);
     await current;
   }
+
+  /// Speaks [text] with optional surrounding context so generative cloud
+  /// voices maintain consistent speaker identity and prosody across chunks.
+  Future<void> speakWithContext(
+    String text, {
+    String? previousText,
+    String? nextText,
+  }) => speakWithLookAhead(text, nextText);
 
   void unawaitedPrime(String text) {
     // A speculative failure must never abort current playback.

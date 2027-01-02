@@ -164,10 +164,12 @@ class MergeSettingsTest(unittest.TestCase):
         self.assertEqual(merge_settings(newer, older), newer)
 
     def test_missing_timestamp_falls_back_to_last_writer(self):
+        # Neither side stamped: plain last-writer fallback.
+        self.assertEqual(merge_settings({"seedColor": 1}, {"seedColor": 2}), {"seedColor": 2})
+        # Stamped server settings must not be clobbered by an unstamped client.
         stored = {"seedColor": 1, "settingsUpdatedAt": "2026-08-27T03:00:00"}
         incoming = {"seedColor": 2}
-
-        self.assertEqual(merge_settings(stored, incoming), incoming)
+        self.assertEqual(merge_settings(stored, incoming), stored)
 
     def test_equal_timestamp_keeps_the_stored_copy(self):
         stored = {"seedColor": 1, "settingsUpdatedAt": "2026-08-27T03:00:00"}
@@ -1755,6 +1757,79 @@ class ServerUpdateEndpointTest(unittest.TestCase):
         self.assertEqual(status, 411)
         with open(os.path.join(main.DATA_DIR, "documents.json")) as fh:
             self.assertEqual(json.load(fh), documents)
+
+    def _raw_http(self, method, path, body=None, headers=None):
+        import http.client
+
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=5
+        )
+        try:
+            connection.request(
+                method, path, body=body, headers=headers or {}
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_corrupt_json_on_disk_returns_500_and_preserves_file(self):
+        main.TOKEN = ""
+        os.makedirs(main.DATA_DIR, exist_ok=True)
+        path = os.path.join(main.DATA_DIR, "documents.json")
+        with open(path, "w") as fh:
+            fh.write("{not valid json")
+        get_status, _ = self._raw_http("GET", "/api/documents")
+        self.assertEqual(get_status, 500)
+        put_status, _ = self._raw_http(
+            "PUT",
+            "/api/documents",
+            b'[{"id": "new", "updatedAt": "2026-08-27T01:00:00"}]',
+            {"Content-Type": "application/json", "X-Sepia-Write-Mode": "merge"},
+        )
+        self.assertEqual(put_status, 500)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), "{not valid json")
+
+    def test_empty_put_body_is_rejected_and_preserves_collection(self):
+        main.TOKEN = ""
+        os.makedirs(main.DATA_DIR, exist_ok=True)
+        documents = [{"id": "keep", "updatedAt": "2026-08-27T01:00:00"}]
+        path = os.path.join(main.DATA_DIR, "documents.json")
+        with open(path, "w") as fh:
+            json.dump(documents, fh)
+        status, _ = self._raw_http(
+            "PUT",
+            "/api/documents",
+            b"",
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        with open(path) as fh:
+            self.assertEqual(json.load(fh), documents)
+
+    def test_merge_records_purges_expired_tombstones(self):
+        existing = [
+            {
+                "id": "expired",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "deletedAt": "2026-01-01T00:00:00Z",
+            },
+            {
+                "id": "recent-del",
+                "updatedAt": "2026-08-25T00:00:00Z",
+                "deletedAt": "2026-08-25T00:00:00Z",
+            },
+            {
+                "id": "live-old",
+                "updatedAt": "2025-01-01T00:00:00Z",
+            },
+        ]
+        cutoff = main.datetime(2026, 7, 25, tzinfo=main.timezone.utc)
+        merged = main.merge_records(existing, [], purge_before=cutoff)
+        ids = {item["id"] for item in merged}
+        self.assertEqual(ids, {"recent-del", "live-old"})
+
 
 if __name__ == "__main__":
     unittest.main()
