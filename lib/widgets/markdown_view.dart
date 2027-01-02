@@ -368,6 +368,7 @@ class DocumentView extends StatelessWidget {
         searchMatch: searchMatch,
         searchLineKey: searchLineKey,
         onAskAiAboutSelection: onAskAiAboutSelection,
+        uiScale: settings.uiScale,
       );
     }
     final scheme = Theme.of(context).colorScheme;
@@ -556,6 +557,10 @@ class DocumentView extends StatelessWidget {
       child: ReaderSelection(
         source: document.content,
         onAskAi: onAskAiAboutSelection,
+        // Against the paper, not the theme: the default pale highlight
+        // washed cream text on the brown paper to near-zero contrast.
+        selectionColor: accent.withValues(alpha: .28),
+        uiScale: settings.uiScale,
         builder: (selecting) => Padding(
           padding: EdgeInsets.only(left: padding.left, right: padding.right),
           child: Center(
@@ -783,6 +788,7 @@ class CodeViewer extends StatelessWidget {
     this.searchMatch,
     this.searchLineKey,
     this.onAskAiAboutSelection,
+    this.uiScale = 1,
   });
 
   final LibraryDocument document;
@@ -792,6 +798,7 @@ class CodeViewer extends StatelessWidget {
   final DocumentMatch? searchMatch;
   final GlobalKey? searchLineKey;
   final void Function(String excerpt)? onAskAiAboutSelection;
+  final double uiScale;
 
   @override
   Widget build(BuildContext context) {
@@ -809,6 +816,8 @@ class CodeViewer extends StatelessWidget {
       child: ReaderSelection(
         source: document.content,
         onAskAi: onAskAiAboutSelection,
+        selectionColor: scheme.primary.withValues(alpha: .35),
+        uiScale: uiScale,
         builder: (selecting) => ScrollablePositionedList.builder(
           itemScrollController: itemScrollController,
           itemPositionsListener: itemPositionsListener,

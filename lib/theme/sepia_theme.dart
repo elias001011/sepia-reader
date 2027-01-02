@@ -75,6 +75,13 @@ ThemeData buildSepiaTheme(AppSettings settings, Brightness brightness) {
     // every button, ListTile and Chip with no way to get the old spacing
     // back.
     visualDensity: _densityFor(settings.uiScale),
+    // Explicit, so selection is picked against our surfaces instead of
+    // the framework default.
+    textSelectionTheme: TextSelectionThemeData(
+      selectionColor: scheme.primary.withValues(alpha: .35),
+      selectionHandleColor: scheme.primary,
+      cursorColor: scheme.primary,
+    ),
     appBarTheme: AppBarTheme(
       backgroundColor: background,
       surfaceTintColor: Colors.transparent,
