@@ -13,9 +13,20 @@ class ReaderSelection extends StatefulWidget {
     required this.source,
     required this.builder,
     this.onAskAi,
+    this.selectionColor,
+    this.uiScale = 1,
   });
   final String source;
   final Widget Function(ValueListenable<bool> selecting) builder;
+
+  /// Highlight for the selected passage, chosen against the paper it sits
+  /// on. The theme default, picked against the theme rather than the
+  /// paper, washed the reader's cream-on-brown paper out.
+  final Color? selectionColor;
+
+  /// The app's own interface scale, so the menu can drop exactly that
+  /// factor and keep the platform's accessibility scale untouched.
+  final double uiScale;
 
   /// Ask the AI about the selected passage. Null hides the menu item
   /// (editor preview, for example, is not reading mode).
@@ -36,13 +47,15 @@ class _ReaderSelectionState extends State<ReaderSelection> {
   }
 
   @override
-  Widget build(BuildContext context) => SelectionArea(
-    onSelectionChanged: (selection) {
-      _selectedText = selection?.plainText ?? '';
-      final active = selection != null && selection.plainText.isNotEmpty;
-      if (_selecting.value != active) _selecting.value = active;
-    },
-    contextMenuBuilder: (context, state) =>
+  Widget build(BuildContext context) {
+    final selection = SelectionArea(
+      onSelectionChanged: (selection) {
+        _selectedText = selection?.plainText ?? '';
+        final active = selection != null && selection.plainText.isNotEmpty;
+        if (_selecting.value != active) _selecting.value = active;
+      },
+      contextMenuBuilder: (context, state) => _normalSizedMenu(
+        context,
         AdaptiveTextSelectionToolbar.buttonItems(
           anchors: state.contextMenuAnchors,
           buttonItems: [
@@ -94,8 +107,38 @@ class _ReaderSelectionState extends State<ReaderSelection> {
             ),
           ],
         ),
-    child: widget.builder(_selecting),
-  );
+      ),
+      child: widget.builder(_selecting),
+    );
+    final color = widget.selectionColor;
+    if (color == null) return selection;
+    return TextSelectionTheme(
+      data: TextSelectionThemeData(
+        selectionColor: color,
+        selectionHandleColor: color.withValues(alpha: 1),
+      ),
+      child: selection,
+    );
+  }
+
+  /// The selection menu is a system-like surface: it must not inherit the
+  /// app's interface scale twice over (text scaler plus visual density),
+  /// which inflated its buttons far past the platform size. Drop exactly
+  /// the app factor — the platform's accessibility scale stays — and use
+  /// the platform density, so the menu is the size the system shows.
+  Widget _normalSizedMenu(BuildContext context, Widget menu) {
+    final media = MediaQuery.of(context);
+    final scale = media.textScaler.scale(1);
+    final platformScale = widget.uiScale > 0 ? scale / widget.uiScale : scale;
+    return MediaQuery(
+      data: media.copyWith(textScaler: TextScaler.linear(platformScale)),
+      child: Theme(
+        data: Theme.of(context)
+            .copyWith(visualDensity: VisualDensity.adaptivePlatformDensity),
+        child: menu,
+      ),
+    );
+  }
 }
 
 class SelectionBlock extends StatefulWidget {
