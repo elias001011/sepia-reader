@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
@@ -359,7 +360,9 @@ class SheetScaffold extends StatelessWidget {
                               prototypeItem: intro == null
                                   ? prototypeItem
                                   : null,
-                              cacheExtent: cacheExtent,
+                              scrollCacheExtent: cacheExtent == null
+                                  ? null
+                                  : ScrollCacheExtent.pixels(cacheExtent!),
                               itemCount: totalCount,
                               itemBuilder: intro == null
                                   ? itemBuilder!
