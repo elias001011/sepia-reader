@@ -359,9 +359,7 @@ class SheetScaffold extends StatelessWidget {
                               prototypeItem: intro == null
                                   ? prototypeItem
                                   : null,
-                              scrollCacheExtent: cacheExtent == null
-                                  ? null
-                                  : ScrollCacheExtent.pixels(cacheExtent!),
+                              cacheExtent: cacheExtent,
                               itemCount: totalCount,
                               itemBuilder: intro == null
                                   ? itemBuilder!
